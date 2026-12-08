@@ -108,7 +108,7 @@
       - `getTaskUrlForBranch(branchName, ctx)` -> returns task URL or `null`.
     - *Optional capabilities (declared by provider; UI exposes controls automatically when supported):*
       - `getTaskDetails(key, ctx)` -> full task card (description, assignee, priority, checklist, links) rendered inline without leaving GitQuay.
-      - `getTransitions(key, ctx)` & `transitionTask(key, transitionId, ctx)` -> workflow status transitions from context menu or smart prompts (e.g., move to *In Progress* on branch creation, *Review*/*Testing* after push/integrate).
+      - `getTransitions(key, ctx)` & `transitionTask(key, transitionId, fields?, ctx)` -> workflow status transitions from context menu or smart prompts (e.g., move to *In Progress* on branch creation, *Review*/*Testing* after push/integrate). `getTransitions` includes transition screen field descriptors (`{ id, label, type, required, options?, defaultValue? }`, e.g., via Jira `expand=transitions.fields`). If a transition has required fields or fails server-side validation, GitQuay opens a **Task Transition Dialog** exposing all transition fields for the user to fill manually (with optional pre-filled values from an MCP agent) plus an *"Open in Browser"* fallback link for exotic custom tracker widgets.
       - `addComment(key, text, ctx)` -> post quick comment or attach commit/branch reference.
       - `getBranchNameForTask(task, ctx)` -> custom branch name suggestion (complements/integrates with `branchNaming` rules).
       - `getCommitPrefix(branchName, task, ctx)` -> default commit message prefix (e.g., `PROJ-123 #comment ` or `Fixes #42 `).
