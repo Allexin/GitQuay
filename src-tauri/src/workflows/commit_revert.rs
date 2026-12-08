@@ -44,6 +44,10 @@ use crate::project::{
 use crate::tx::journal::{gitquay_dir, read_journal};
 use crate::tx::preflight::{check_index_lock, detect_external_git_state};
 use crate::ue_plugin::DiffAssetsParams;
+use crate::workflows::lfs_locks::{
+    auto_unlock_affected_paths_unlocked, should_auto_unlock_on_commit,
+    should_auto_unlock_on_revert,
+};
 
 /// Maximum text diff payload size returned inline (512 KiB) to keep IPC responsive.
 pub const MAX_INLINE_DIFF_BYTES: usize = 512 * 1024;
@@ -255,6 +259,9 @@ pub struct CommitRequest {
     /// Optional explicit commit prefix override (e.g., `"Fixes #42 "` from a task tracker).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_prefix: Option<String>,
+    /// Optional override for automatic Git LFS unlock on committed paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_unlock_lfs: Option<bool>,
 }
 
 /// Outcome returned by [`commit_only`].
@@ -270,6 +277,10 @@ pub struct CommitResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied_prefix: Option<String>,
     pub committed_paths: Vec<String>,
+    #[serde(default)]
+    pub unlocked_lfs_paths: Vec<String>,
+    #[serde(default)]
+    pub lfs_unlock_warnings: Vec<AppError>,
 }
 
 /// Request payload for [`push_unpushed`].
@@ -322,6 +333,9 @@ pub struct CommitAndPushRequest {
     pub remote: Option<String>,
     #[serde(default = "default_true")]
     pub set_upstream_if_missing: bool,
+    /// Optional override for automatic Git LFS unlock after commit & push succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_unlock_lfs: Option<bool>,
 }
 
 /// Combined outcome returned by [`commit_and_push`].
@@ -344,6 +358,9 @@ pub struct RevertLocalChangesRequest {
     /// Allows explicitly overriding the `EngineAdapter::is_editor_running` guard when `true`.
     #[serde(default)]
     pub allow_while_editor_running: bool,
+    /// Optional override for automatic Git LFS unlock on reverted tracked paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_unlock_lfs: Option<bool>,
 }
 
 /// Outcome returned by [`revert_local_changes`].
@@ -353,6 +370,10 @@ pub struct RevertLocalChangesResult {
     pub project_id: String,
     pub reverted_tracked_paths: Vec<String>,
     pub deleted_untracked_paths: Vec<String>,
+    #[serde(default)]
+    pub unlocked_lfs_paths: Vec<String>,
+    #[serde(default)]
+    pub lfs_unlock_warnings: Vec<AppError>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1636,7 +1657,10 @@ pub async fn commit_only(
         .run_mutation(
             MutationOperation::Commit,
             MutationContentionPolicy::Reject,
-            || async move { perform_commit_unlocked(ctx, &req).await },
+            || async move {
+                let (result, _) = perform_commit_unlocked(ctx, &req, true).await?;
+                Ok(result)
+            },
         )
         .await
 }
@@ -1683,6 +1707,7 @@ pub async fn commit_and_push(
         auto_prefix: request.auto_prefix,
         task_key: request.task_key.clone(),
         commit_prefix: request.commit_prefix.clone(),
+        auto_unlock_lfs: request.auto_unlock_lfs,
     };
     let remote = request.remote.clone();
     let set_upstream_if_missing = request.set_upstream_if_missing;
@@ -1697,7 +1722,8 @@ pub async fn commit_and_push(
                 validate_push_preconditions(ctx, remote.as_deref(), set_upstream_if_missing)
                     .await?;
 
-                let commit = perform_commit_unlocked(ctx, &commit_req).await?;
+                let (mut commit, affected_paths) =
+                    perform_commit_unlocked(ctx, &commit_req, false).await?;
                 let push = perform_push_unlocked(
                     ctx,
                     remote.as_deref(),
@@ -1714,6 +1740,32 @@ pub async fn commit_and_push(
                         &commit.short_hash,
                     )
                 })?;
+
+                // Auto-unlock committed LFS files (including rename source paths) ONLY after push
+                // succeeds so locks remain held if the push is rejected or fails.
+                let repo_path = ctx.handle.repo_path();
+                let git_dir = ctx.handle.git_dir();
+                let repo_lfs = load_repo_config(repo_path, git_dir)
+                    .ok()
+                    .and_then(|loaded| loaded.config.lfs_locks);
+                if should_auto_unlock_on_commit(
+                    commit_req.auto_unlock_lfs,
+                    repo_lfs.as_ref(),
+                    &ctx.project.settings,
+                ) {
+                    let (unlocked, warnings) = auto_unlock_affected_paths_unlocked(
+                        ctx.handle.git_runner(),
+                        repo_path,
+                        git_dir,
+                        &affected_paths,
+                        Some(push.remote.as_str()),
+                        "commit_and_push.lfs_unlock",
+                    )
+                    .await;
+                    commit.unlocked_lfs_paths = unlocked;
+                    commit.lfs_unlock_warnings = warnings;
+                }
+
                 Ok(CommitAndPushResult { commit, push })
             },
         )
@@ -1723,7 +1775,8 @@ pub async fn commit_and_push(
 async fn perform_commit_unlocked(
     ctx: &WorkflowContext,
     request: &CommitRequest,
-) -> Result<CommitResult, AppError> {
+    run_auto_unlock: bool,
+) -> Result<(CommitResult, Vec<String>), AppError> {
     if request.message.trim().is_empty() {
         return Err(AppError::invalid_input(
             "commit.validate",
@@ -1938,15 +1991,45 @@ async fn perform_commit_unlocked(
         .trim()
         .to_string();
 
-    Ok(CommitResult {
-        project_id: ctx.handle.project_id().to_string(),
-        commit_hash,
-        short_hash,
-        branch: status.branch.head,
-        message: final_message,
-        applied_prefix,
-        committed_paths: resolved_paths.display_paths,
-    })
+    let (unlocked_lfs_paths, lfs_unlock_warnings) = if run_auto_unlock {
+        let repo_lfs = load_repo_config(repo_path, git_dir)
+            .ok()
+            .and_then(|loaded| loaded.config.lfs_locks);
+        if should_auto_unlock_on_commit(
+            request.auto_unlock_lfs,
+            repo_lfs.as_ref(),
+            &ctx.project.settings,
+        ) {
+            auto_unlock_affected_paths_unlocked(
+                git,
+                repo_path,
+                git_dir,
+                &resolved_paths.commit_pathspecs,
+                None,
+                "commit.lfs_unlock",
+            )
+            .await
+        } else {
+            (Vec::new(), Vec::new())
+        }
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    Ok((
+        CommitResult {
+            project_id: ctx.handle.project_id().to_string(),
+            commit_hash,
+            short_hash,
+            branch: status.branch.head,
+            message: final_message,
+            applied_prefix,
+            committed_paths: resolved_paths.display_paths,
+            unlocked_lfs_paths,
+            lfs_unlock_warnings,
+        },
+        resolved_paths.commit_pathspecs,
+    ))
 }
 
 struct ResolvedCommitPaths {
@@ -2451,6 +2534,7 @@ pub async fn revert_local_changes(
     }
 
     let allow_while_editor_running = request.allow_while_editor_running;
+    let auto_unlock_override = request.auto_unlock_lfs;
     let adapter = ctx.adapter();
     let project_ctx = ctx.project.clone();
 
@@ -2626,10 +2710,34 @@ pub async fn revert_local_changes(
                     delete_worktree_file_safely(&abs, rel).await?;
                 }
 
+                // 4. Optional standard Git LFS auto-unlock on reverted tracked paths.
+                let repo_lfs = load_repo_config(repo_path, git_dir)
+                    .ok()
+                    .and_then(|loaded| loaded.config.lfs_locks);
+                let (unlocked_lfs_paths, lfs_unlock_warnings) = if should_auto_unlock_on_revert(
+                    auto_unlock_override,
+                    repo_lfs.as_ref(),
+                    &project_ctx.settings,
+                ) {
+                    auto_unlock_affected_paths_unlocked(
+                        git,
+                        repo_path,
+                        git_dir,
+                        &reverted_tracked_paths,
+                        None,
+                        "revert.lfs_unlock",
+                    )
+                    .await
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+
                 Ok(RevertLocalChangesResult {
                     project_id: ctx.handle.project_id().to_string(),
                     reverted_tracked_paths,
                     deleted_untracked_paths,
+                    unlocked_lfs_paths,
+                    lfs_unlock_warnings,
                 })
             },
         )

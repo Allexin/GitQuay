@@ -16,19 +16,25 @@ pub mod tx;
 pub mod ue_plugin;
 pub mod workflows;
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tauri::Manager;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::adapter::{AdapterRegistry, ProjectContext};
-use crate::config::{load_app_settings, load_projects_registry, ConfigPaths};
+use crate::adapter::{AdapterRegistry, DetectedProject, ProjectContext};
+use crate::config::{
+    load_app_settings, load_projects_registry, save_projects_registry, ConfigPaths, ProjectEntry,
+    DEFAULT_ADAPTER_ID,
+};
 use crate::error::AppError;
 use crate::git::GitRunner;
 use crate::project::ProjectManager;
 use crate::ue_plugin::{UePluginService, UePluginServiceConfig};
-use crate::workflows::WorkflowContext;
+use crate::workflows::{
+    CloneManager, CloneProgressSink, CloneRepositoryRequest, CloneRepositoryResult, WorkflowContext,
+};
 
 /// Shared backend services initialized during desktop startup and torn down on app exit.
 ///
@@ -40,6 +46,7 @@ pub struct DesktopServices {
     pub plugin_service: Arc<UePluginService>,
     pub adapter_registry: Arc<AdapterRegistry>,
     pub project_manager: Arc<ProjectManager>,
+    pub clone_manager: Arc<CloneManager>,
     project_open_lock: AsyncMutex<()>,
 }
 
@@ -63,11 +70,13 @@ impl DesktopServices {
             &plugin_service,
         )));
         let project_manager = Arc::new(ProjectManager::new());
+        let clone_manager = Arc::new(CloneManager::new());
         let services = Self {
             config_paths,
             plugin_service,
             adapter_registry,
             project_manager,
+            clone_manager,
             project_open_lock: AsyncMutex::new(()),
         };
         let _ = services.open_registered_projects().await;
@@ -185,11 +194,170 @@ impl DesktopServices {
         ))
     }
 
-    /// Gracefully shuts down all open project actors and the shared plugin IPC service.
+    /// Resolves a [`GitRunner`] honoring `AppSettings::git_path_override`.
+    pub async fn resolve_git_runner(&self) -> Result<GitRunner, AppError> {
+        let settings = load_app_settings(self.config_paths.app_dir())?;
+        let git_override = settings
+            .git_path_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        GitRunner::resolve_default(git_override).await
+    }
+
+    /// Executes a cancellable clone and (when `request.register_project` is `true`) registers and
+    /// opens the project inside the same single-terminal-event lifecycle.
+    pub async fn clone_repository_with_registration(
+        self: &Arc<Self>,
+        request: &CloneRepositoryRequest,
+        progress_sink: Option<CloneProgressSink>,
+    ) -> Result<CloneRepositoryResult, AppError> {
+        let git = self.resolve_git_runner().await?;
+        let register_project = request.register_project;
+        let services = Arc::clone(self);
+
+        workflows::clone_repository_with_post_hook(
+            &git,
+            &self.adapter_registry,
+            &self.clone_manager,
+            request,
+            progress_sink,
+            move |repo_path, detected| async move {
+                if register_project {
+                    let id = services
+                        .register_cloned_project(&repo_path, detected.as_ref())
+                        .await?;
+                    Ok(Some(id))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .await
+    }
+
+    /// Registers a freshly cloned repository in `<config_dir>/GitQuay/projects.json` (reusing an
+    /// existing entry if the normalized path is already registered) and opens it in
+    /// [`Self::project_manager`].
+    ///
+    /// Any persistence or actor-open failure is surfaced with the cloned `repo_path` so the user
+    /// can add/open the existing checkout without recloning.
+    pub async fn register_cloned_project(
+        &self,
+        repo_path: &Path,
+        detected: Option<&DetectedProject>,
+    ) -> Result<String, AppError> {
+        self.register_cloned_project_inner(repo_path, detected)
+            .await
+            .map_err(|err| annotate_post_clone_registration_error(err, repo_path))
+    }
+
+    async fn register_cloned_project_inner(
+        &self,
+        repo_path: &Path,
+        detected: Option<&DetectedProject>,
+    ) -> Result<String, AppError> {
+        let _guard = self.project_open_lock.lock().await;
+        let mut registry = load_projects_registry(self.config_paths.app_dir())?;
+        let repo_str = repo_path.display().to_string();
+
+        let project_id = if let Some(existing) = registry.find_by_path(&repo_str) {
+            existing.id.clone()
+        } else {
+            let name = detected
+                .map(|d| d.project_name.clone())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    repo_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_else(|| "Project".to_string());
+
+            let base_slug: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '-'
+                    }
+                })
+                .collect();
+            let base_slug = base_slug.trim_matches('-').to_string();
+            let base_slug = if base_slug.is_empty() {
+                "project".to_string()
+            } else {
+                base_slug
+            };
+
+            let mut candidate_id = base_slug.clone();
+            let mut suffix = 2u32;
+            while registry.get(&candidate_id).is_some() {
+                candidate_id = format!("{base_slug}-{suffix}");
+                suffix = suffix.saturating_add(1);
+            }
+
+            let adapter_id = detected
+                .map(|d| d.adapter_id.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_ADAPTER_ID.to_string());
+            let project_file = detected.and_then(|d| d.project_file.clone());
+
+            registry.add(ProjectEntry {
+                id: candidate_id.clone(),
+                name,
+                path: repo_str.clone(),
+                project_file,
+                adapter_id,
+                engine_path_override: None,
+                custom_overrides: BTreeMap::new(),
+            })?;
+            save_projects_registry(self.config_paths.app_dir(), &registry)?;
+            candidate_id
+        };
+
+        if self.project_manager.get_project(&project_id).await.is_none() {
+            let settings = load_app_settings(self.config_paths.app_dir())?;
+            let git_override = settings
+                .git_path_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let git_runner = GitRunner::resolve_default(git_override).await?;
+            self.project_manager
+                .open_project_with_settings(&project_id, repo_path, git_runner, &settings)
+                .await?;
+        }
+
+        Ok(project_id)
+    }
+
+    /// Gracefully shuts down all active clone operations, open project actors, and the shared
+    /// plugin IPC service.
     pub async fn shutdown(&self) {
+        self.clone_manager.cancel_all();
         self.project_manager.shutdown_all().await;
         self.plugin_service.shutdown().await;
     }
+}
+
+fn annotate_post_clone_registration_error(mut err: AppError, repo_path: &Path) -> AppError {
+    let repo_display = repo_path.display().to_string();
+    err.stage = "clone.register_project".to_string();
+    err.title = "Cloned Repository Registration Failed".to_string();
+    if !err.message.contains(&repo_display) {
+        err.message = format!(
+            "The repository was cloned to '{repo_display}', but registering or opening it failed: {}. You can add the existing folder without recloning.",
+            err.message
+        );
+    }
+    err.technical.file_path = Some(repo_display);
+    err
 }
 
 /// Launches the GitQuay Tauri desktop application.

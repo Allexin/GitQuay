@@ -713,6 +713,7 @@ async fn commit_only_supports_selective_pathspecs_local_ignore_and_auto_prefixin
             auto_prefix: Some(true),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -732,6 +733,7 @@ async fn commit_only_supports_selective_pathspecs_local_ignore_and_auto_prefixin
             auto_prefix: None, // Uses AppSettings default (true)
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -779,6 +781,7 @@ async fn commit_only_supports_selective_pathspecs_local_ignore_and_auto_prefixin
             auto_prefix: Some(true),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -797,6 +800,7 @@ async fn commit_only_supports_selective_pathspecs_local_ignore_and_auto_prefixin
             auto_prefix: Some(true),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -814,6 +818,7 @@ async fn commit_only_supports_selective_pathspecs_local_ignore_and_auto_prefixin
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -896,6 +901,7 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             commit_prefix: None,
             remote: None,
             set_upstream_if_missing: true,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -922,6 +928,7 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -937,6 +944,7 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -986,6 +994,7 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1036,6 +1045,7 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             commit_prefix: None,
             remote: None,
             set_upstream_if_missing: true,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1069,6 +1079,7 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             commit_prefix: None,
             remote: None,
             set_upstream_if_missing: true,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1167,6 +1178,7 @@ async fn guarded_safe_revert_enforces_confirmation_and_editor_guard_and_reverts_
             paths: target_paths.clone(),
             confirmed: false,
             allow_while_editor_running: false,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1183,6 +1195,7 @@ async fn guarded_safe_revert_enforces_confirmation_and_editor_guard_and_reverts_
             paths: target_paths.clone(),
             confirmed: true,
             allow_while_editor_running: false,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1209,6 +1222,7 @@ async fn guarded_safe_revert_enforces_confirmation_and_editor_guard_and_reverts_
             paths: vec![".git/config".to_string()],
             confirmed: true,
             allow_while_editor_running: true,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1223,6 +1237,7 @@ async fn guarded_safe_revert_enforces_confirmation_and_editor_guard_and_reverts_
             paths: target_paths,
             confirmed: true,
             allow_while_editor_running: true,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1383,6 +1398,7 @@ async fn desktop_services_resolves_project_context_and_enforces_mutation_lane() 
             auto_prefix: None,
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1408,6 +1424,7 @@ async fn desktop_services_resolves_project_context_and_enforces_mutation_lane() 
             auto_prefix: None,
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1476,6 +1493,7 @@ async fn local_changes_surfaces_unmerged_files_and_commit_rejects_conflicted_tre
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1540,6 +1558,7 @@ async fn handles_unborn_branch_commits_renames_deletions_and_detached_head_push(
             paths: vec!["revert_me.txt".to_string()],
             confirmed: true,
             allow_while_editor_running: false,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1557,6 +1576,7 @@ async fn handles_unborn_branch_commits_renames_deletions_and_detached_head_push(
             auto_prefix: Some(true),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1583,6 +1603,7 @@ async fn handles_unborn_branch_commits_renames_deletions_and_detached_head_push(
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1602,6 +1623,7 @@ async fn handles_unborn_branch_commits_renames_deletions_and_detached_head_push(
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1717,6 +1739,7 @@ async fn desktop_services_opens_registered_projects_and_runs_workflows_through_p
             auto_prefix: None,
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1787,6 +1810,7 @@ async fn unborn_selective_commit_preserves_exact_staged_blobs_on_success_and_fai
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1823,6 +1847,7 @@ async fn unborn_selective_commit_preserves_exact_staged_blobs_on_success_and_fai
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1894,6 +1919,7 @@ async fn safe_revert_resolves_restore_delete_collisions_for_recreated_renamed_an
             paths: vec!["a.txt".to_string(), "b.txt".to_string()],
             confirmed: true,
             allow_while_editor_running: false,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -1919,6 +1945,7 @@ async fn safe_revert_resolves_restore_delete_collisions_for_recreated_renamed_an
             paths: vec!["c.txt".to_string()],
             confirmed: true,
             allow_while_editor_running: false,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -2117,6 +2144,7 @@ async fn local_ignore_blocks_default_commit_when_renaming_out_of_ignored_directo
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -2134,6 +2162,7 @@ async fn local_ignore_blocks_default_commit_when_renaming_out_of_ignored_directo
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -2264,6 +2293,7 @@ async fn commit_and_push_validates_push_target_before_commit_and_reports_local_c
             commit_prefix: None,
             remote: None,
             set_upstream_if_missing: true,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -2288,6 +2318,7 @@ async fn commit_and_push_validates_push_target_before_commit_and_reports_local_c
             commit_prefix: None,
             remote: None,
             set_upstream_if_missing: true,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -2321,6 +2352,7 @@ async fn commit_and_push_validates_push_target_before_commit_and_reports_local_c
             commit_prefix: None,
             remote: None,
             set_upstream_if_missing: true,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -2613,6 +2645,7 @@ async fn rename_destination_only_rejects_unselected_replacement_in_commit_and_re
             auto_prefix: Some(false),
             task_key: None,
             commit_prefix: None,
+            auto_unlock_lfs: None,
         },
     )
     .await
@@ -2637,6 +2670,7 @@ async fn rename_destination_only_rejects_unselected_replacement_in_commit_and_re
             paths: vec!["b.txt".to_string()],
             confirmed: true,
             allow_while_editor_running: false,
+            auto_unlock_lfs: None,
         },
     )
     .await

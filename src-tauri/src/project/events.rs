@@ -22,6 +22,7 @@ pub enum MutationOperation {
     Transaction,
     Reset,
     Revert,
+    LfsLock,
     Build,
     Script,
 }

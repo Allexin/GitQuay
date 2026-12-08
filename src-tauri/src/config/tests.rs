@@ -42,6 +42,8 @@ fn app_settings_defaults_round_trip_and_unknown_fields_degrade_cleanly() {
         auto_regen_sln: false,
         auto_prefix_commit_message: true,
         branch_user_handle: Some("Allex".to_string()),
+        lfs_auto_unlock_on_commit: true,
+        lfs_auto_unlock_on_revert: false,
         tray: TraySettings {
             minimize_to_tray: true,
             start_minimized: false,
@@ -188,6 +190,7 @@ fn repo_config_loads_gitquay_json_dgs_fallback_and_cached_copy() {
         Some(LfsLocksConfig {
             enabled: true,
             unlock_on_commit: true,
+            unlock_on_revert: false,
         })
     );
     let tracker = from_dgs

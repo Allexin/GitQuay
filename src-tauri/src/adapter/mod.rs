@@ -357,6 +357,13 @@ pub trait EngineAdapter: Send + Sync {
     /// Inspects `repo_path` and returns `Some(DetectedProject)` if this adapter recognizes it.
     fn detect(&self, repo_path: &Path) -> Option<DetectedProject>;
 
+    /// Inspects a repository file tree (such as paths returned by `git ls-tree -r -z --name-only`)
+    /// and returns all candidate project roots recognized by this adapter without requiring a
+    /// working-tree checkout.
+    fn detect_from_tree(&self, _repo_name: &str, _tree_paths: &[String]) -> Vec<DetectedProject> {
+        Vec::new()
+    }
+
     /// Detects whether an editor process associated with `project` is currently running.
     async fn is_editor_running(
         &self,

@@ -374,12 +374,214 @@ async resumeTransaction(projectId: string) : Promise<Result<TransactionStepResul
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Lists paginated `--first-parent` commit history for `HEAD` or an explicit branch/revision.
+ */
+async listCommitHistory(request: CommitHistoryRequest) : Promise<Result<CommitHistoryResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_commit_history", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Fetches full commit metadata, parent OIDs, and changed files list for a single commit.
+ */
+async getCommitDetails(request: CommitDetailsRequest) : Promise<Result<CommitDetailsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_commit_details", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Computes the aggregated changed files list across a single commit or contiguous
+ * `--first-parent` commit range for Code Review.
+ */
+async getCodeReviewDiff(request: CodeReviewRangeRequest) : Promise<Result<CodeReviewDiffResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_code_review_diff", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Retrieves an inline unified text/code diff preview for one file across a Code Review range.
+ */
+async getCodeReviewFileDiff(request: CodeReviewFileDiffRequest) : Promise<Result<CodeReviewFileDiffResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_code_review_file_diff", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Launches an external text diff tool or engine-native asset diff (live `GitQuayEditorPlugin`
+ * or `gitquay merge-proxy`) for one file across a Code Review range.
+ */
+async launchCodeReviewFileDiff(request: LaunchCodeReviewFileDiffRequest) : Promise<Result<LaunchFileDiffResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("launch_code_review_file_diff", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Safely resets the current branch HEAD and staging index (`git reset --mixed <commit>`),
+ * preserving all working-tree files, guarded by confirmation and editor-running checks.
+ */
+async resetToCommit(request: ResetToCommitRequest) : Promise<Result<ResetToCommitResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reset_to_commit", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Parses and classifies a Git clone URL (SSH, HTTPS, Git, file, or clipboard `git clone` snippet),
+ * extracting host, repo name, provider classification, and SSH settings deep link.
+ */
+async parseCloneUrl(url: string) : Promise<Result<ParsedGitUrl, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("parse_clone_url", { url }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Discovers SSH keys under `~/.ssh` (`id_*` and `.pub` keypairs) and checks whether an optional
+ * target host is already configured in `~/.ssh/config`.
+ */
+async listSshKeys(host: string | null) : Promise<Result<SshKeyDiscoveryResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_ssh_keys", { host }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Generates a new `ed25519` SSH keypair via `ssh-keygen`, optionally configures `~/.ssh/config`
+ * for a target host, and returns the public key text for copying.
+ */
+async generateSshKey(request: GenerateSshKeyRequest) : Promise<Result<GenerateSshKeyResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("generate_ssh_key", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Non-destructively creates or updates a `Host` block in `~/.ssh/config`, preserving all
+ * existing entries and comments.
+ */
+async setupSshConfigHost(request: SetupSshConfigRequest) : Promise<Result<SetupSshConfigResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("setup_ssh_config_host", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists remote branches for a Git repository URL via `git ls-remote --symref`.
+ */
+async listRemoteBranches(request: ListRemoteBranchesRequest) : Promise<Result<ListRemoteBranchesResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_remote_branches", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Detects candidate project roots on a remote branch via shallow blobless `git ls-tree`
+ * combined with all registered `EngineAdapter`s (e.g. `.uproject` for Unreal, repo root for Generic).
+ */
+async detectCloneProjectRoots(request: DetectProjectRootsRequest) : Promise<Result<DetectProjectRootsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("detect_clone_project_roots", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Clones a Git repository with real-time `CloneProgressEvent` streaming, cancellation support
+ * (`cancel_clone`), repo-local identity configuration, and optional project registration.
+ */
+async cloneRepository(request: CloneRepositoryRequest) : Promise<Result<CloneRepositoryResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clone_repository", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Cancels an active clone operation by `clone_id`, cleanly terminating its Git process tree.
+ */
+async cancelClone(cloneId: string) : Promise<Result<CancelCloneResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_clone", { cloneId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists active Git LFS locks via standard `git lfs locks --json` (with optional `--verify`,
+ * `--local`, `--cached`, `--remote`).
+ */
+async listLfsLocks(request: ListLfsLocksRequest) : Promise<Result<LfsLocksResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_lfs_locks", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Locks selected repository files via standard `git lfs lock --json`.
+ */
+async lockLfsFiles(request: LfsLockFilesRequest) : Promise<Result<LfsLockFilesResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("lock_lfs_files", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Unlocks selected repository files or lock IDs via standard `git lfs unlock` (with optional `--force`).
+ */
+async unlockLfsFiles(request: LfsUnlockFilesRequest) : Promise<Result<LfsUnlockFilesResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("unlock_lfs_files", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
 /** user-defined events **/
 
 
+export const events = __makeEvents__<{
+cloneProgressEvent: CloneProgressEvent
+}>({
+cloneProgressEvent: "clone-progress-event"
+})
 
 /** user-defined constants **/
 
@@ -536,6 +738,10 @@ export type BranchTreeResponse = { projectId: string; currentBranch?: string | n
  */
 favoriteNames: string[] }
 /**
+ * Outcome returned by [`cancel_clone`].
+ */
+export type CancelCloneResult = { cloneId: string; cancelled: boolean }
+/**
  * Request payload for cancelling/rolling back an active or interrupted transaction.
  */
 export type CancelTransactionRequest = { projectId: string;
@@ -548,13 +754,142 @@ transactionId?: string | null }
  */
 export type ChangeCategory = "CONTENT" | "SOURCE" | "OTHER" | "LOCAL_IGNORE"
 /**
+ * Real-time progress event emitted during [`clone_repository`].
+ */
+export type CloneProgressEvent = { cloneId: string; stage: CloneStage; progress?: GitProgress | null; message?: string | null }
+/**
+ * Request payload for executing a cancellable repository clone.
+ */
+export type CloneRepositoryRequest = {
+/**
+ * Optional client-supplied clone ID used to match progress events and invoke [`cancel_clone`].
+ */
+cloneId?: string | null; url: string;
+/**
+ * Target directory path to clone into (must not exist yet or must be an empty directory).
+ */
+destinationDir: string; branch?: string | null;
+/**
+ * Optional repo-local `user.name` (written strictly with `--local`, never `~/.gitconfig`).
+ */
+userName?: string | null;
+/**
+ * Optional repo-local `user.email` (written strictly with `--local`, never `~/.gitconfig`).
+ */
+userEmail?: string | null;
+/**
+ * Optional per-invocation SSH private key override (`-c core.sshCommand=...`).
+ */
+sshKeyPath?: string | null;
+/**
+ * Optional shallow clone depth (`--depth <N>`).
+ */
+depth?: number | null;
+/**
+ * Optional adapter ID chosen in Step 3 of the Clone Wizard.
+ */
+adapterId?: string | null;
+/**
+ * Optional repository-relative project descriptor file chosen in Step 3 (e.g., `"Game/MyGame.uproject"`).
+ */
+projectFile?: string | null;
+/**
+ * Whether to register the cloned repository in `projects.json` and open it (defaults to `true`).
+ */
+registerProject?: boolean }
+/**
+ * Outcome returned when [`clone_repository`] completes successfully.
+ */
+export type CloneRepositoryResult = { cloneId: string; repoPath: string; branch?: string | null; headOid?: string | null; detectedProject?: DetectedProject | null; registeredProjectId?: string | null; progressEventsCount: number }
+/**
+ * High-level lifecycle stage of a clone operation emitted in [`CloneProgressEvent`].
+ */
+export type CloneStage = "PREPARING" | "CLONING" | "CONFIGURING" | "DETECTING_PROJECT" | "COMPLETED" | "CANCELLED" | "FAILED"
+/**
+ * Protocol detected from a Git clone URL.
+ */
+export type CloneUrlProtocol = "SSH" | "HTTPS" | "HTTP" | "GIT" | "FILE" | "LOCAL"
+/**
+ * Aggregated Code Review response listing the commits in range and combined changed files.
+ */
+export type CodeReviewDiffResponse = { projectId: string; branch?: string | null; oldestCommit: string; newestCommit: string;
+/**
+ * Baseline OID (`oldest_commit^1`), or `None` when `oldest_commit` is a root commit.
+ */
+baseOid?: string | null; commits: CommitInfo[]; files: HistoryDiffFileItem[]; totalCount: number }
+/**
+ * Request payload for retrieving an inline text/code diff preview for one file in a Code Review range.
+ */
+export type CodeReviewFileDiffRequest = { projectId: string; branch?: string | null; oldestCommit: string; newestCommit: string; path: string; oldPath?: string | null }
+/**
+ * Inline text/code diff preview for one file across a Code Review commit range.
+ */
+export type CodeReviewFileDiffResponse = { projectId: string; oldestCommit: string; newestCommit: string; baseOid?: string | null; path: string; patch: string; isBinary: boolean; truncated: boolean; diffTool: DiffMergeTool }
+/**
+ * Request payload for computing an aggregated Code Review diff across a contiguous
+ * `--first-parent` commit range (inclusive of both `oldest_commit` and `newest_commit`).
+ */
+export type CodeReviewRangeRequest = { projectId: string;
+/**
+ * Optional branch context to validate the selected commit range against.
+ */
+branch?: string | null;
+/**
+ * Earliest commit included in the review (inclusive).
+ */
+oldestCommit: string;
+/**
+ * Latest commit included in the review (inclusive; may equal `oldest_commit`).
+ */
+newestCommit: string }
+/**
  * Request payload for [`commit_and_push`].
  */
-export type CommitAndPushRequest = { projectId: string; message: string; paths?: string[] | null; autoPrefix?: boolean | null; taskKey?: string | null; commitPrefix?: string | null; remote?: string | null; setUpstreamIfMissing?: boolean }
+export type CommitAndPushRequest = { projectId: string; message: string; paths?: string[] | null; autoPrefix?: boolean | null; taskKey?: string | null; commitPrefix?: string | null; remote?: string | null; setUpstreamIfMissing?: boolean;
+/**
+ * Optional override for automatic Git LFS unlock after commit & push succeeds.
+ */
+autoUnlockLfs?: boolean | null }
 /**
  * Combined outcome returned by [`commit_and_push`].
  */
 export type CommitAndPushResult = { commit: CommitResult; push: PushUnpushedResult }
+/**
+ * Request payload for inspecting a single commit's metadata and changed files ([`get_commit_details`]).
+ */
+export type CommitDetailsRequest = { projectId: string; commit: string }
+/**
+ * Detailed commit metadata, parent hashes, and changed files list.
+ */
+export type CommitDetailsResponse = { projectId: string; commit: CommitInfo; parents: string[]; isRootCommit: boolean; isMergeCommit: boolean;
+/**
+ * First parent commit OID used as diff baseline, or `None` for a root commit.
+ */
+baseOid?: string | null; files: HistoryDiffFileItem[]; totalCount: number }
+/**
+ * Request payload for paginated `--first-parent` commit history ([`list_commit_history`]).
+ */
+export type CommitHistoryRequest = { projectId: string;
+/**
+ * Optional branch or revision to walk (defaults to `HEAD`).
+ */
+branch?: string | null;
+/**
+ * Maximum commits to return (defaults to 50, capped at 500).
+ */
+limit?: number | null;
+/**
+ * Number of `--first-parent` commits to skip for pagination (defaults to 0).
+ */
+skip?: number | null }
+/**
+ * Paginated `--first-parent` commit history response.
+ */
+export type CommitHistoryResponse = { projectId: string; branch?: string | null; resolvedOid?: string | null; commits: CommitInfo[]; skip: number; limit: number; hasMore: boolean }
+/**
+ * Single commit parsed from `git log --first-parent` using [`LOG_COMMIT_FORMAT`].
+ */
+export type CommitInfo = { hash: string; shortHash: string; authorName: string; authorEmail: string; authoredAt: string; subject: string; body: string }
 /**
  * Suggested commit message prefix metadata derived from the current branch or explicit task key.
  */
@@ -582,11 +917,15 @@ taskKey?: string | null;
 /**
  * Optional explicit commit prefix override (e.g., `"Fixes #42 "` from a task tracker).
  */
-commitPrefix?: string | null }
+commitPrefix?: string | null;
+/**
+ * Optional override for automatic Git LFS unlock on committed paths.
+ */
+autoUnlockLfs?: boolean | null }
 /**
  * Outcome returned by [`commit_only`].
  */
-export type CommitResult = { projectId: string; commitHash: string; shortHash: string; branch?: string | null; message: string; appliedPrefix?: string | null; committedPaths: string[] }
+export type CommitResult = { projectId: string; commitHash: string; shortHash: string; branch?: string | null; message: string; appliedPrefix?: string | null; committedPaths: string[]; unlockedLfsPaths?: string[]; lfsUnlockWarnings?: AppError[] }
 /**
  * Metadata describing a single unmerged file in the active transaction.
  */
@@ -673,6 +1012,42 @@ force?: boolean }
  */
 export type DeleteLocalBranchResult = { projectId: string; branchName: string; deletedOid: string; forced: boolean }
 /**
+ * Request payload for smart project root detection prior to full clone.
+ */
+export type DetectProjectRootsRequest = { url: string; branch?: string | null; sshKeyPath?: string | null; repoName?: string | null }
+/**
+ * Result returned by [`detect_clone_project_roots`].
+ */
+export type DetectProjectRootsResponse = { url: string; branch?: string | null; candidates: ProjectRootCandidate[]; inspectedFileCount: number; usedBloblessFilter: boolean }
+/**
+ * Result produced when an [`EngineAdapter`] recognizes a project inside a repository.
+ */
+export type DetectedProject = {
+/**
+ * Identifier of the adapter that detected this project (e.g. `"unreal"`, `"generic"`).
+ */
+adapterId: string;
+/**
+ * Human-readable project name (e.g. `.uproject` stem or repository directory name).
+ */
+projectName: string;
+/**
+ * Directory containing the project root (often the repo root or a subfolder).
+ */
+projectRoot: string;
+/**
+ * Optional primary project descriptor file (e.g. path to `MyGame.uproject`).
+ */
+projectFile?: string | null;
+/**
+ * Optional engine association identifier (e.g. `"5.4"` or `"{GUID}"` for Unreal).
+ */
+engineAssociation?: string | null;
+/**
+ * Additional adapter-specific key/value metadata.
+ */
+metadata: Partial<{ [key in string]: string }> }
+/**
  * Single file entry parsed from `git diff --name-status -z`.
  */
 export type DiffEntry = { status: DiffStatus;
@@ -738,6 +1113,10 @@ export type DiffStatus = "ADDED" | "COPIED" | "DELETED" | "MODIFIED" | "RENAMED"
  */
 export type EditorProcess = { pid: number; name: string; exePath?: string | null; projectFile?: string | null }
 /**
+ * Effective Git LFS locking policy resolved from `gitquay.json` / `dgs.json` and `AppSettings`.
+ */
+export type EffectiveLfsLockPolicy = { enabled: boolean; autoUnlockOnCommit: boolean; autoUnlockOnRevert: boolean }
+/**
  * High-level error classification for UI presentation and recovery routing.
  */
 export type ErrorCategory = "GIT_REPO_OWNERSHIP" | "GIT_AUTH_SSH" | "GIT_AUTH_HTTPS" | "GIT_PUSH_REJECTED" | "GIT_COMMAND_FAILED" | "FS_FILE_LOCKED" | "EDITOR_RUNNING" | "TRANSACTION_FAILED" | "NETWORK" | "IO" | "KEYRING" | "PLATFORM" | "CANCELLED" | "INVALID_INPUT" | "INTERNAL"
@@ -791,6 +1170,73 @@ changedFiles: DiffEntry[];
  */
 afterUpdateWarning?: AppError | null }
 /**
+ * Request payload for generating a new `ed25519` SSH keypair via `ssh-keygen`.
+ *
+ * Generates standard passwordless `ed25519` keys (`-N ""`) so no secret passphrase is ever
+ * passed in process arguments.
+ */
+export type GenerateSshKeyRequest = {
+/**
+ * Key filename under `~/.ssh` (defaults to `"id_ed25519"`).
+ */
+keyName?: string | null;
+/**
+ * Key comment (typically the user's email; defaults to `"gitquay"`).
+ */
+comment?: string | null;
+/**
+ * Must be `true` to replace an existing key file with the same name.
+ */
+overwrite?: boolean;
+/**
+ * Optional SSH host to configure automatically in `~/.ssh/config` using the new key.
+ */
+configureHost?: string | null; port?: number | null; user?: string | null }
+/**
+ * Result returned after generating an `ed25519` SSH keypair.
+ */
+export type GenerateSshKeyResult = { key: SshKeyInfo; sshConfigUpdated: boolean; sshConfigPath?: string | null; hostEntryStatus?: SshConfigUpdateStatus | null }
+/**
+ * Recognized Git hosting provider for SSH settings deep links.
+ */
+export type GitHostingProvider = "GIT_HUB" | "GIT_LAB" | "BITBUCKET" | "AZURE_DEV_OPS" | "GITEA_OR_FORGEJO" | "CUSTOM"
+/**
+ * Structured progress event parsed from Git's `stderr --progress` output.
+ */
+export type GitProgress = {
+/**
+ * Human-readable phase name (e.g., `"Receiving objects"`, `"Resolving deltas"`).
+ */
+phase: string;
+/**
+ * Percentage completion (`0..=100`) when reported by Git.
+ */
+percent: number | null;
+/**
+ * Current item count (e.g. `42` in `(42/100)`), if present.
+ */
+current: number | null;
+/**
+ * Total item count (e.g. `100` in `(42/100)`), if present.
+ */
+total: number | null;
+/**
+ * Optional transfer size/rate suffix (e.g. `"1.25 MiB | 512.00 KiB/s"`).
+ */
+throughput: string | null;
+/**
+ * Whether this line marks completion of the phase (`, done.`).
+ */
+done: boolean;
+/**
+ * Trimmed raw line from stderr.
+ */
+raw: string }
+/**
+ * Single changed file entry reported for a commit or Code Review range.
+ */
+export type HistoryDiffFileItem = { path: string; oldPath?: string | null; status: DiffStatus; score?: number | null; category: ChangeCategory; isBinaryAsset: boolean }
+/**
  * Request payload for *Integrate Branch into Current* via the Zero-Stash Transaction Engine.
  */
 export type IntegrateBranchIntoCurrentRequest = { projectId: string; sourceBranch: string;
@@ -840,6 +1286,10 @@ export type IntegratePreflightResult = { projectId: string; currentBranch?: stri
  */
 export type LaunchBranchFileDiffRequest = { projectId: string; targetBranch: string; baseBranch?: string | null; threeDot?: boolean; path: string; oldPath?: string | null }
 /**
+ * Request payload for launching an external or engine-native diff tool for one file in a Code Review range.
+ */
+export type LaunchCodeReviewFileDiffRequest = { projectId: string; branch?: string | null; oldestCommit: string; newestCommit: string; path: string; oldPath?: string | null }
+/**
  * Mechanism selected to launch the external/engine diff.
  */
 export type LaunchDiffMethod =
@@ -863,6 +1313,70 @@ export type LaunchFileDiffRequest = { projectId: string; path: string }
  * Outcome returned when launching an external or engine diff tool.
  */
 export type LaunchFileDiffResult = { projectId: string; path: string; method: LaunchDiffMethod; diffTool: DiffMergeTool; pid?: number | null }
+/**
+ * Per-target failure entry when locking or unlocking multiple files partially succeeds.
+ */
+export type LfsLockFailure = { target: string; error: AppError }
+/**
+ * Request payload for locking one or more repository files via standard `git lfs lock`.
+ */
+export type LfsLockFilesRequest = { projectId: string; paths: string[]; remote?: string | null }
+/**
+ * Outcome returned by [`lock_lfs_files`].
+ */
+export type LfsLockFilesResult = { projectId: string; locked: LfsLockItem[]; failed?: LfsLockFailure[] }
+/**
+ * Normalized LFS lock entry returned to the frontend.
+ */
+export type LfsLockItem = { id: string; path: string; owner?: string | null; lockedAt: string;
+/**
+ * `Some(true)` / `Some(false)` when queried with `--verify` or `--local`; `None` otherwise.
+ */
+isMine?: boolean | null }
+/**
+ * Response payload returned by [`list_lfs_locks`].
+ */
+export type LfsLocksResponse = { projectId: string; locks: LfsLockItem[]; totalCount: number; verified: boolean; policy: EffectiveLfsLockPolicy }
+/**
+ * Request payload for unlocking repository files or lock IDs via standard `git lfs unlock`.
+ */
+export type LfsUnlockFilesRequest = { projectId: string; paths?: string[]; ids?: string[];
+/**
+ * Passes `--force` to `git lfs unlock` (overrides dirty status or another owner's lock).
+ */
+force?: boolean; remote?: string | null }
+/**
+ * Outcome returned by [`unlock_lfs_files`].
+ */
+export type LfsUnlockFilesResult = { projectId: string; unlockedPaths: string[]; unlockedIds: string[]; forced: boolean; failed?: LfsLockFailure[] }
+/**
+ * Request payload for listing active Git LFS locks ([`list_lfs_locks`]).
+ */
+export type ListLfsLocksRequest = { projectId: string; remote?: string | null;
+/**
+ * When `true`, runs `git lfs locks --verify --json` to identify which locks belong to us.
+ */
+verify?: boolean;
+/**
+ * When `true`, runs `git lfs locks --local --json` (local cache of our own locks only).
+ */
+localOnly?: boolean;
+/**
+ * When `true`, runs `git lfs locks --cached --json` (last known cached locks offline).
+ */
+cachedOnly?: boolean }
+/**
+ * Request payload for listing remote branches via `git ls-remote`.
+ */
+export type ListRemoteBranchesRequest = { url: string;
+/**
+ * Optional per-invocation SSH private key override (`-c core.sshCommand=...`).
+ */
+sshKeyPath?: string | null }
+/**
+ * Result returned by [`list_remote_branches`].
+ */
+export type ListRemoteBranchesResponse = { url: string; defaultBranch?: string | null; branches: RemoteBranchInfo[] }
 /**
  * Single working-tree entry returned by [`list_local_changes`].
  */
@@ -947,6 +1461,10 @@ sourceCommittedAt: string;
  */
 ageDeltaSecs: number }
 /**
+ * Structured result of parsing and analyzing a Git clone URL.
+ */
+export type ParsedGitUrl = { originalUrl: string; normalizedUrl: string; protocol: CloneUrlProtocol; host?: string | null; port?: number | null; user?: string | null; owner?: string | null; repoName: string; suggestedFolderName: string; provider: GitHostingProvider; sshSettingsUrl?: string | null; requiresSshSetup: boolean }
+/**
  * Request payload for live Create Branch preview & validation ([`preview_branch_name`]).
  */
 export type PreviewBranchNameRequest = { projectId: string;
@@ -971,6 +1489,18 @@ user?: string | null;
  * Optional `YYYYMMDD` override for `{date}`; defaults to current UTC date.
  */
 date?: string | null }
+/**
+ * Candidate project root discovered via `git ls-tree` + registered `EngineAdapter`s.
+ */
+export type ProjectRootCandidate = { adapterId: string; adapterDisplayName: string; projectName: string;
+/**
+ * Repository-relative project root (`"."` for repository root, or subfolder such as `"Game"`).
+ */
+projectRoot: string;
+/**
+ * Optional repository-relative descriptor file (e.g., `"MyGame.uproject"`).
+ */
+projectFile?: string | null; isRecommended: boolean; metadata: Partial<{ [key in string]: string }> }
 /**
  * Status flag for a single ref update in `git push --porcelain`.
  */
@@ -1114,6 +1644,10 @@ export type RecoveryState =
  */
 { kind: "EXTERNAL_GIT_STATE"; state: ExternalGitState }
 /**
+ * Single remote branch advertised by `git ls-remote`.
+ */
+export type RemoteBranchInfo = { name: string; refname: string; oid: string; isDefault: boolean }
+/**
  * Indicates which file supplied the loaded [`RepoConfig`].
  */
 export type RepoConfigSource =
@@ -1135,6 +1669,26 @@ export type RepoConfigSource =
  */
 "DEFAULT"
 /**
+ * Request payload for Safe Reset to Commit (`git reset --mixed <commit>`).
+ */
+export type ResetToCommitRequest = { projectId: string; targetCommit: string;
+/**
+ * Explicit confirmation guard — MUST be `true` or the operation is refused.
+ */
+confirmed: boolean;
+/**
+ * Allows explicitly overriding the `EngineAdapter::is_editor_running` guard when `true`.
+ */
+allowWhileEditorRunning?: boolean }
+/**
+ * Outcome returned by [`reset_to_commit`].
+ */
+export type ResetToCommitResult = { projectId: string; branch?: string | null; previousHead: string; newHead: string; shortHash: string;
+/**
+ * Always `"mixed"` — GitQuay's Safe Reset preserves working-tree files.
+ */
+mode: string }
+/**
  * Request payload for resolving one or more conflicted files in the active transaction.
  */
 export type ResolveTransactionConflictRequest = { projectId: string; transactionId: string; paths: string[]; resolution: ConflictResolution }
@@ -1153,11 +1707,65 @@ confirmed: boolean;
 /**
  * Allows explicitly overriding the `EngineAdapter::is_editor_running` guard when `true`.
  */
-allowWhileEditorRunning?: boolean }
+allowWhileEditorRunning?: boolean;
+/**
+ * Optional override for automatic Git LFS unlock on reverted tracked paths.
+ */
+autoUnlockLfs?: boolean | null }
 /**
  * Outcome returned by [`revert_local_changes`].
  */
-export type RevertLocalChangesResult = { projectId: string; revertedTrackedPaths: string[]; deletedUntrackedPaths: string[] }
+export type RevertLocalChangesResult = { projectId: string; revertedTrackedPaths: string[]; deletedUntrackedPaths: string[]; unlockedLfsPaths?: string[]; lfsUnlockWarnings?: AppError[] }
+/**
+ * Request payload for non-destructively setting up a `Host` block in `~/.ssh/config`.
+ */
+export type SetupSshConfigRequest = {
+/**
+ * Target hostname (written to `HostName` and default `Host`).
+ */
+host: string;
+/**
+ * Path to the SSH private key (`IdentityFile`).
+ */
+identityFile: string;
+/**
+ * Optional SSH `User` (defaults to `"git"`).
+ */
+user?: string | null;
+/**
+ * Optional custom SSH port.
+ */
+port?: number | null;
+/**
+ * Optional `Host` alias (defaults to `host`).
+ */
+hostAlias?: string | null;
+/**
+ * Whether to write `IdentitiesOnly yes` (defaults to `true`).
+ */
+identitiesOnly?: boolean;
+/**
+ * When `false` (default), existing `IdentityFile` entries in a matching `Host` block are
+ * preserved and the new key is appended if absent. Set `true` to explicitly replace existing
+ * `IdentityFile` lines in that `Host` block.
+ */
+replaceExistingIdentity?: boolean }
+/**
+ * Result returned by [`setup_ssh_config_host`].
+ */
+export type SetupSshConfigResult = { configPath: string; host: string; identityFile: string; status: SshConfigUpdateStatus }
+/**
+ * Outcome of non-destructively configuring a `Host` entry in `~/.ssh/config`.
+ */
+export type SshConfigUpdateStatus = "CREATED" | "UPDATED" | "ALREADY_CONFIGURED"
+/**
+ * Result of discovering SSH keys in `~/.ssh` and checking `~/.ssh/config` for an optional host.
+ */
+export type SshKeyDiscoveryResponse = { sshDir: string; sshConfigPath: string; keys: SshKeyInfo[]; hostConfiguredInSshConfig: boolean; configuredIdentityFile?: string | null }
+/**
+ * Metadata for a discovered or newly generated SSH keypair in `~/.ssh`.
+ */
+export type SshKeyInfo = { name: string; privateKeyPath: string; publicKeyPath?: string | null; keyType: string; publicKeyText?: string | null; comment?: string | null; hasPublicKey: boolean }
 /**
  * High-level classification of a `git status --porcelain=v2` entry.
  */

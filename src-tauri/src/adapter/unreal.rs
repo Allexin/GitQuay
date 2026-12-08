@@ -1447,6 +1447,67 @@ impl EngineAdapter for UnrealAdapter {
         })
     }
 
+    fn detect_from_tree(&self, _repo_name: &str, tree_paths: &[String]) -> Vec<DetectedProject> {
+        let mut matches: Vec<(usize, String)> = tree_paths
+            .iter()
+            .filter_map(|raw| {
+                let norm = raw.replace('\\', "/");
+                let norm = norm.trim_start_matches("./");
+                if norm.is_empty() {
+                    return None;
+                }
+                let segments: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+                let filename = *segments.last()?;
+                let has_uproject_ext = Path::new(filename)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("uproject"));
+                if !has_uproject_ext {
+                    return None;
+                }
+                // Skip build/cache/VCS directories.
+                if segments[..segments.len().saturating_sub(1)]
+                    .iter()
+                    .any(|dir| SKIP_SCAN_DIRS.iter().any(|skip| skip.eq_ignore_ascii_case(dir)))
+                {
+                    return None;
+                }
+                Some((segments.len().saturating_sub(1), norm.to_string()))
+            })
+            .collect();
+
+        matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        matches.dedup_by(|a, b| a.1 == b.1);
+
+        matches
+            .into_iter()
+            .map(|(_, rel_file)| {
+                let path = Path::new(&rel_file);
+                let project_name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("UnrealProject")
+                    .to_string();
+                let project_root = path
+                    .parent()
+                    .and_then(|p| p.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(".")
+                    .to_string();
+
+                DetectedProject {
+                    adapter_id: UNREAL_ADAPTER_ID.to_string(),
+                    project_name,
+                    project_root,
+                    project_file: Some(rel_file),
+                    engine_association: None,
+                    metadata: BTreeMap::new(),
+                }
+            })
+            .collect()
+    }
+
     async fn is_editor_running(
         &self,
         project: &ProjectContext,

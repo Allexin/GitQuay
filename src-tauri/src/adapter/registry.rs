@@ -122,6 +122,22 @@ impl AdapterRegistry {
             .collect()
     }
 
+    /// Runs tree-based project root detection across every registered adapter in priority order
+    /// (specialized adapters such as Unreal before the `GenericGitAdapter` repo-root fallback).
+    pub fn detect_all_from_tree(
+        &self,
+        repo_name: &str,
+        tree_paths: &[String],
+    ) -> Vec<(Arc<dyn EngineAdapter>, DetectedProject)> {
+        let mut results = Vec::new();
+        for adapter in &self.adapters {
+            for detected in adapter.detect_from_tree(repo_name, tree_paths) {
+                results.push((Arc::clone(adapter), detected));
+            }
+        }
+        results
+    }
+
     /// Resolves the adapter to use for a project:
     /// 1. Explicit `adapter_id` if present in the registry and non-empty.
     /// 2. Auto-detection on `repo_path`.

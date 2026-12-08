@@ -110,13 +110,15 @@ pub struct BranchNamingConfig {
 }
 
 /// Optional Git LFS locking policy (`docs/SPECIFICATION.md` §2.1 & §8).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LfsLocksConfig {
     #[serde(alias = "Enabled", default)]
     pub enabled: bool,
     #[serde(alias = "UnlockOnCommit", default)]
     pub unlock_on_commit: bool,
+    #[serde(alias = "UnlockOnRevert", default)]
+    pub unlock_on_revert: bool,
 }
 
 /// Repository-level configuration loaded from `<Repo>/gitquay.json` or `<Repo>/dgs.json`.

@@ -2,17 +2,23 @@
 //! [`crate::adapter::AdapterRegistry`].
 //!
 //! Each workflow enforces dual-lane isolation (`docs/SPECIFICATION.md` §3.2):
-//! - Exclusive Mutation Lane for commit, push, revert, branch creation/deletion, switch, and integrate.
-//! - Cancellable Background Read-Only Lane for status/branch listing, naming preview, pre-flight,
-//!   diff previews, and diff launches.
+//! - Exclusive Mutation Lane for commit, push, revert, reset, LFS lock/unlock, branch creation/deletion,
+//!   switch, and integrate.
+//! - Cancellable Background Read-Only Lane for status/branch listing, history/code review, naming
+//!   preview, pre-flight, diff previews, diff launches, and LFS lock listing.
 
 pub mod branch_naming;
 pub mod branches;
+pub mod clone_wizard;
 pub mod commit_revert;
+pub mod history_review;
+pub mod lfs_locks;
 pub mod transactions;
 
 #[cfg(test)]
 mod branch_tests;
+#[cfg(test)]
+mod history_clone_lfs_tests;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +43,19 @@ pub use branches::{
     SwitchBranchPreflightRequest, SwitchBranchPreflightResult, SwitchBranchRequest,
     SwitchBranchResult, ToggleFavoriteBranchRequest, ToggleFavoriteBranchResult,
 };
+pub use clone_wizard::{
+    build_project_root_candidates, cancel_clone, clone_repository, clone_repository_with_post_hook,
+    detect_clone_project_roots,
+    generate_ssh_key, generate_ssh_key_in_dir, list_remote_branches, list_ssh_keys,
+    list_ssh_keys_in_dir, parse_clone_url, resolve_default_ssh_dir, setup_ssh_config_host,
+    setup_ssh_config_host_in_dir, CancelCloneResult, CloneManager, CloneProgressEvent,
+    CloneProgressSink, CloneRegistrationGuard, CloneRepositoryRequest, CloneRepositoryResult,
+    CloneStage, CloneUrlProtocol, DetectProjectRootsRequest, DetectProjectRootsResponse,
+    GenerateSshKeyRequest, GenerateSshKeyResult, GitHostingProvider, ListRemoteBranchesRequest,
+    ListRemoteBranchesResponse, ParsedGitUrl, ProjectRootCandidate, RemoteBranchInfo,
+    SetupSshConfigRequest, SetupSshConfigResult, SshConfigUpdateStatus, SshKeyDiscoveryResponse,
+    SshKeyInfo,
+};
 pub use commit_revert::{
     add_local_ignore, apply_commit_prefix, categorize_change_path, commit_and_push, commit_only,
     derive_commit_prefix, derive_task_key_from_branch, format_default_commit_prefix, get_file_diff,
@@ -47,6 +66,20 @@ pub use commit_revert::{
     FileDiffResponse, FileDiffScope, LaunchDiffMethod, LaunchFileDiffRequest, LaunchFileDiffResult,
     LocalChangeItem, LocalChangesResponse, LocalIgnoreUpdateRequest, PushUnpushedRequest,
     PushUnpushedResult, RevertLocalChangesRequest, RevertLocalChangesResult, WorkflowContext,
+};
+pub use history_review::{
+    get_code_review_diff, get_code_review_file_diff, get_commit_details,
+    launch_code_review_file_diff, list_commit_history, reset_to_commit, CodeReviewDiffResponse,
+    CodeReviewFileDiffRequest, CodeReviewFileDiffResponse, CodeReviewRangeRequest,
+    CommitDetailsRequest, CommitDetailsResponse, CommitHistoryRequest, CommitHistoryResponse,
+    HistoryDiffFileItem, LaunchCodeReviewFileDiffRequest, ResetToCommitRequest,
+    ResetToCommitResult, DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT,
+};
+pub use lfs_locks::{
+    list_lfs_locks, lock_lfs_files, resolve_effective_lfs_policy, should_auto_unlock_on_commit,
+    should_auto_unlock_on_revert, unlock_lfs_files, EffectiveLfsLockPolicy, LfsLockFailure,
+    LfsLockFilesRequest, LfsLockFilesResult, LfsLockItem, LfsLocksResponse, LfsUnlockFilesRequest,
+    LfsUnlockFilesResult, ListLfsLocksRequest,
 };
 pub use transactions::{
     apply_transaction, cancel_transaction_workflow, continue_transaction, get_transaction_state,

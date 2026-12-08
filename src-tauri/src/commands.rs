@@ -4,25 +4,35 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_specta::Event;
 
 use crate::error::AppError;
 use crate::tx::{FinalizedTransaction, TransactionJournal, TransactionStepResult};
 use crate::workflows::{
     self, ApplyTransactionRequest, BranchDiffRequest, BranchDiffResponse, BranchFileDiffRequest,
     BranchFileDiffResponse, BranchNamePreview, BranchNamingRulesResponse, BranchTreeResponse,
-    CancelTransactionRequest, CommitAndPushRequest, CommitAndPushResult, CommitPrefixSuggestion,
-    CommitRequest, CommitResult, ContinueTransactionRequest, CreateBranchRequest,
-    CreateBranchResult, DeleteLocalBranchRequest, DeleteLocalBranchResult, FileDiffRequest,
-    FileDiffResponse, IntegrateBranchIntoCurrentRequest, IntegrateBranchIntoCurrentResult,
+    CancelCloneResult, CancelTransactionRequest, CloneProgressEvent, CloneProgressSink,
+    CloneRepositoryRequest, CloneRepositoryResult, CodeReviewDiffResponse,
+    CodeReviewFileDiffRequest, CodeReviewFileDiffResponse, CodeReviewRangeRequest,
+    CommitAndPushRequest, CommitAndPushResult, CommitDetailsRequest, CommitDetailsResponse,
+    CommitHistoryRequest, CommitHistoryResponse, CommitPrefixSuggestion, CommitRequest,
+    CommitResult, ContinueTransactionRequest, CreateBranchRequest, CreateBranchResult,
+    DeleteLocalBranchRequest, DeleteLocalBranchResult, DetectProjectRootsRequest,
+    DetectProjectRootsResponse, FileDiffRequest, FileDiffResponse, GenerateSshKeyRequest,
+    GenerateSshKeyResult, IntegrateBranchIntoCurrentRequest, IntegrateBranchIntoCurrentResult,
     IntegrateCurrentIntoBranchRequest, IntegrateCurrentIntoBranchResult,
     IntegratePreflightRequest, IntegratePreflightResult, LaunchBranchFileDiffRequest,
-    LaunchFileDiffRequest, LaunchFileDiffResult, LocalChangesResponse, LocalIgnoreUpdateRequest,
-    PreviewBranchNameRequest, PushUnpushedRequest, PushUnpushedResult,
-    ResolveTransactionConflictRequest, RevertLocalChangesRequest, RevertLocalChangesResult,
-    SwitchBranchPreflightRequest, SwitchBranchPreflightResult, SwitchBranchRequest,
-    SwitchBranchResult, ToggleFavoriteBranchRequest, ToggleFavoriteBranchResult,
-    TransactionStatusResponse,
+    LaunchCodeReviewFileDiffRequest, LaunchFileDiffRequest, LaunchFileDiffResult,
+    LfsLockFilesRequest, LfsLockFilesResult, LfsLocksResponse, LfsUnlockFilesRequest,
+    LfsUnlockFilesResult, ListLfsLocksRequest, ListRemoteBranchesRequest,
+    ListRemoteBranchesResponse, LocalChangesResponse, LocalIgnoreUpdateRequest, ParsedGitUrl,
+    PreviewBranchNameRequest, PushUnpushedRequest, PushUnpushedResult, ResetToCommitRequest,
+    ResetToCommitResult, ResolveTransactionConflictRequest, RevertLocalChangesRequest,
+    RevertLocalChangesResult, SetupSshConfigRequest, SetupSshConfigResult,
+    SshKeyDiscoveryResponse, SwitchBranchPreflightRequest, SwitchBranchPreflightResult,
+    SwitchBranchRequest, SwitchBranchResult, ToggleFavoriteBranchRequest,
+    ToggleFavoriteBranchResult, TransactionStatusResponse,
 };
 use crate::DesktopServices;
 
@@ -453,6 +463,227 @@ pub async fn resume_transaction(
 ) -> Result<TransactionStepResult, AppError> {
     let ctx = services.resolve_workflow_context(&project_id).await?;
     workflows::resume_transaction_workflow(&ctx).await
+}
+
+// ---------------------------------------------------------------------------
+// Commit History, Code Review & Safe Reset to Commit
+// ---------------------------------------------------------------------------
+
+/// Lists paginated `--first-parent` commit history for `HEAD` or an explicit branch/revision.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_commit_history(
+    request: CommitHistoryRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CommitHistoryResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::list_commit_history(&ctx, &request).await
+}
+
+/// Fetches full commit metadata, parent OIDs, and changed files list for a single commit.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_commit_details(
+    request: CommitDetailsRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CommitDetailsResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::get_commit_details(&ctx, &request).await
+}
+
+/// Computes the aggregated changed files list across a single commit or contiguous
+/// `--first-parent` commit range for Code Review.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_code_review_diff(
+    request: CodeReviewRangeRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CodeReviewDiffResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::get_code_review_diff(&ctx, &request).await
+}
+
+/// Retrieves an inline unified text/code diff preview for one file across a Code Review range.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_code_review_file_diff(
+    request: CodeReviewFileDiffRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CodeReviewFileDiffResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::get_code_review_file_diff(&ctx, &request).await
+}
+
+/// Launches an external text diff tool or engine-native asset diff (live `GitQuayEditorPlugin`
+/// or `gitquay merge-proxy`) for one file across a Code Review range.
+#[tauri::command]
+#[specta::specta]
+pub async fn launch_code_review_file_diff(
+    request: LaunchCodeReviewFileDiffRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<LaunchFileDiffResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::launch_code_review_file_diff(&ctx, &request).await
+}
+
+/// Safely resets the current branch HEAD and staging index (`git reset --mixed <commit>`),
+/// preserving all working-tree files, guarded by confirmation and editor-running checks.
+#[tauri::command]
+#[specta::specta]
+pub async fn reset_to_commit(
+    request: ResetToCommitRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ResetToCommitResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::reset_to_commit(&ctx, &request).await
+}
+
+// ---------------------------------------------------------------------------
+// Clone Project Wizard
+// ---------------------------------------------------------------------------
+
+/// Parses and classifies a Git clone URL (SSH, HTTPS, Git, file, or clipboard `git clone` snippet),
+/// extracting host, repo name, provider classification, and SSH settings deep link.
+#[tauri::command]
+#[specta::specta]
+pub fn parse_clone_url(url: String) -> Result<ParsedGitUrl, AppError> {
+    workflows::parse_clone_url(&url)
+}
+
+/// Discovers SSH keys under `~/.ssh` (`id_*` and `.pub` keypairs) and checks whether an optional
+/// target host is already configured in `~/.ssh/config`.
+#[tauri::command]
+#[specta::specta]
+pub fn list_ssh_keys(host: Option<String>) -> Result<SshKeyDiscoveryResponse, AppError> {
+    workflows::list_ssh_keys(host.as_deref())
+}
+
+/// Generates a new `ed25519` SSH keypair via `ssh-keygen`, optionally configures `~/.ssh/config`
+/// for a target host, and returns the public key text for copying.
+#[tauri::command]
+#[specta::specta]
+pub async fn generate_ssh_key(
+    request: GenerateSshKeyRequest,
+) -> Result<GenerateSshKeyResult, AppError> {
+    workflows::generate_ssh_key(&request).await
+}
+
+/// Non-destructively creates or updates a `Host` block in `~/.ssh/config`, preserving all
+/// existing entries and comments.
+#[tauri::command]
+#[specta::specta]
+pub fn setup_ssh_config_host(
+    request: SetupSshConfigRequest,
+) -> Result<SetupSshConfigResult, AppError> {
+    workflows::setup_ssh_config_host(&request)
+}
+
+/// Lists remote branches for a Git repository URL via `git ls-remote --symref`.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_remote_branches(
+    request: ListRemoteBranchesRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ListRemoteBranchesResponse, AppError> {
+    let git = services.resolve_git_runner().await?;
+    workflows::list_remote_branches(&git, &request, None).await
+}
+
+/// Detects candidate project roots on a remote branch via shallow blobless `git ls-tree`
+/// combined with all registered `EngineAdapter`s (e.g. `.uproject` for Unreal, repo root for Generic).
+#[tauri::command]
+#[specta::specta]
+pub async fn detect_clone_project_roots(
+    request: DetectProjectRootsRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<DetectProjectRootsResponse, AppError> {
+    let git = services.resolve_git_runner().await?;
+    workflows::detect_clone_project_roots(&git, &services.adapter_registry, &request, None).await
+}
+
+/// Clones a Git repository with real-time `CloneProgressEvent` streaming, cancellation support
+/// (`cancel_clone`), repo-local identity configuration, and optional project registration.
+#[tauri::command]
+#[specta::specta]
+pub async fn clone_repository(
+    request: CloneRepositoryRequest,
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CloneRepositoryResult, AppError> {
+    let sink: CloneProgressSink = Arc::new(move |event: CloneProgressEvent| {
+        let _ = event.emit(&app);
+    });
+
+    services
+        .inner()
+        .clone_repository_with_registration(&request, Some(sink))
+        .await
+}
+
+/// Cancels an active clone operation by `clone_id`, cleanly terminating its Git process tree.
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_clone(
+    clone_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CancelCloneResult, AppError> {
+    Ok(workflows::cancel_clone(&services.clone_manager, &clone_id))
+}
+
+// ---------------------------------------------------------------------------
+// Standard Git LFS Locks
+// ---------------------------------------------------------------------------
+
+/// Lists active Git LFS locks via standard `git lfs locks --json` (with optional `--verify`,
+/// `--local`, `--cached`, `--remote`).
+#[tauri::command]
+#[specta::specta]
+pub async fn list_lfs_locks(
+    request: ListLfsLocksRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<LfsLocksResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::list_lfs_locks(&ctx, &request).await
+}
+
+/// Locks selected repository files via standard `git lfs lock --json`.
+#[tauri::command]
+#[specta::specta]
+pub async fn lock_lfs_files(
+    request: LfsLockFilesRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<LfsLockFilesResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::lock_lfs_files(&ctx, &request).await
+}
+
+/// Unlocks selected repository files or lock IDs via standard `git lfs unlock` (with optional `--force`).
+#[tauri::command]
+#[specta::specta]
+pub async fn unlock_lfs_files(
+    request: LfsUnlockFilesRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<LfsUnlockFilesResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::unlock_lfs_files(&ctx, &request).await
 }
 
 #[cfg(test)]

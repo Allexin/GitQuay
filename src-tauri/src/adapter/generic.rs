@@ -85,6 +85,23 @@ impl EngineAdapter for GenericGitAdapter {
         })
     }
 
+    fn detect_from_tree(&self, repo_name: &str, _tree_paths: &[String]) -> Vec<DetectedProject> {
+        let project_name = repo_name.trim();
+        let project_name = if project_name.is_empty() {
+            "Repository".to_string()
+        } else {
+            project_name.to_string()
+        };
+        vec![DetectedProject {
+            adapter_id: GENERIC_ADAPTER_ID.to_string(),
+            project_name,
+            project_root: ".".to_string(),
+            project_file: None,
+            engine_association: None,
+            metadata: BTreeMap::new(),
+        }]
+    }
+
     async fn is_editor_running(
         &self,
         _project: &ProjectContext,

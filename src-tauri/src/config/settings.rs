@@ -121,6 +121,12 @@ pub struct AppSettings {
     /// Optional user handle override for `{user}` branch naming templates.
     #[serde(default)]
     pub branch_user_handle: Option<String>,
+    /// Automatically unlock Git LFS locks on committed files (standard Git LFS).
+    #[serde(default)]
+    pub lfs_auto_unlock_on_commit: bool,
+    /// Automatically unlock Git LFS locks on reverted files (standard Git LFS).
+    #[serde(default)]
+    pub lfs_auto_unlock_on_revert: bool,
     #[serde(default)]
     pub tray: TraySettings,
     #[serde(default)]
@@ -140,6 +146,8 @@ impl Default for AppSettings {
             auto_regen_sln: true,
             auto_prefix_commit_message: true,
             branch_user_handle: None,
+            lfs_auto_unlock_on_commit: false,
+            lfs_auto_unlock_on_revert: false,
             tray: TraySettings::default(),
             update_channel: UpdateChannel::default(),
         }

@@ -2347,7 +2347,102 @@ pub async fn launch_branch_file_diff(
         .await
 }
 
-async fn materialize_rev_blob(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RevFilterAttribute {
+    /// `<rev>` explicitly sets `filter=lfs` for this path.
+    Lfs,
+    /// `<rev>` explicitly has no filter (`unspecified` or `unset`).
+    None,
+    /// `<rev>` uses a non-LFS custom filter.
+    Other,
+    /// Could not resolve per-revision attributes (e.g., Git < 2.40 without `check-attr --source`).
+    Unknown,
+}
+
+async fn check_rev_filter_attribute(
+    git: &GitRunner,
+    repo_path: &Path,
+    rev: &str,
+    norm_path: &str,
+    cancel: Option<CancellationToken>,
+) -> Result<RevFilterAttribute, AppError> {
+    let source_arg = format!("--source={rev}");
+    match git
+        .run(
+            GitCommand::new("check-attr")
+                .cwd(repo_path)
+                .literal_pathspecs()
+                .args([&source_arg, "-z", "filter", "--", norm_path])
+                .stage("branch.diff.check_attr")
+                .maybe_cancel_token(cancel),
+        )
+        .await
+    {
+        Ok(out) => {
+            // `check-attr -z` outputs `<path>\0<attr>\0<value>\0`.
+            let tokens: Vec<&[u8]> = out.stdout.split(|&b| b == 0).collect();
+            if tokens.len() >= 3 {
+                let value = String::from_utf8_lossy(tokens[2]);
+                if value.eq_ignore_ascii_case("lfs") {
+                    return Ok(RevFilterAttribute::Lfs);
+                }
+                if value.eq_ignore_ascii_case("unspecified") || value.eq_ignore_ascii_case("unset")
+                {
+                    return Ok(RevFilterAttribute::None);
+                }
+                return Ok(RevFilterAttribute::Other);
+            }
+            Ok(RevFilterAttribute::Unknown)
+        }
+        Err(err) if err.category == ErrorCategory::Cancelled => Err(err),
+        Err(_) => Ok(RevFilterAttribute::Unknown),
+    }
+}
+
+async fn smudge_lfs_pointer_bytes(
+    git: &GitRunner,
+    repo_path: &Path,
+    rev: &str,
+    norm_path: &str,
+    pointer_bytes: Vec<u8>,
+    cancel: Option<CancellationToken>,
+) -> Result<Vec<u8>, AppError> {
+    let output = git
+        .run(
+            GitCommand::new("lfs")
+                .cwd(repo_path)
+                .args(["smudge", norm_path])
+                .stdin_bytes(pointer_bytes)
+                .stage("branch.diff.lfs_smudge")
+                .maybe_cancel_token(cancel),
+        )
+        .await
+        .map_err(|err| {
+            if err.category == ErrorCategory::Cancelled {
+                return err;
+            }
+            AppError::new(
+                ErrorCategory::Platform,
+                "branch.diff.lfs_smudge",
+                "Git LFS Asset Content Unavailable",
+                format!(
+                    "Could not smudge Git LFS object for '{norm_path}' at revision '{rev}'. Ensure Git LFS is installed and the LFS object is available locally."
+                ),
+                (*err.technical).with_file_path(norm_path),
+                vec![
+                    RecoveryAction::Retry,
+                    RecoveryAction::OpenSettings {
+                        section: Some("git".to_string()),
+                    },
+                    RecoveryAction::CopyDiagnosticBundle,
+                ],
+                true,
+            )
+        })?;
+    Ok(output.stdout)
+}
+
+pub(crate) async fn materialize_rev_blob(
     git: &GitRunner,
     repo_path: &Path,
     rev: &str,
@@ -2370,37 +2465,77 @@ async fn materialize_rev_blob(
         Err(err) => return Err(err),
     }
 
-    let output = git
-        .run(
-            GitCommand::new("cat-file")
-                .cwd(repo_path)
-                .args(["--filters", &spec])
-                .stage("branch.diff.materialize_blob")
-                .maybe_cancel_token(cancel),
-        )
-        .await
-        .map_err(|err| {
-            if err.category == ErrorCategory::Cancelled {
-                return err;
-            }
-            AppError::new(
-                err.category,
-                "branch.diff.materialize_blob",
-                "Failed to Materialize File Revision",
-                format!(
-                    "Could not materialize revision '{rev}' of '{norm_path}' through Git filters."
-                ),
-                (*err.technical).with_file_path(norm_path),
-                vec![
-                    RecoveryAction::Retry,
-                    RecoveryAction::OpenSettings {
-                        section: Some("git".to_string()),
-                    },
-                    RecoveryAction::CopyDiagnosticBundle,
-                ],
-                true,
+    // Resolve `.gitattributes` against the reviewed revision `<rev>` rather than the currently
+    // checked-out working tree:
+    // - When `<rev>` marks `norm_path` with `filter=lfs`, read the raw blob and explicitly smudge
+    //   Git LFS pointers via `git lfs smudge` so cross-branch LFS review succeeds even when the
+    //   checked-out branch has no LFS attributes.
+    // - For non-LFS paths (`RevFilterAttribute::None`) or non-pointer blobs, ALWAYS run
+    //   `git cat-file --filters` (with `GIT_ATTR_SOURCE=<rev>` and per-invocation LFS smudge
+    //   bypass) so Git checkout conversions (`working-tree-encoding`, `eol`, `ident`) are preserved!
+    let attr = check_rev_filter_attribute(git, repo_path, rev, norm_path, cancel.clone()).await?;
+    if attr == RevFilterAttribute::Lfs {
+        let raw = git
+            .run(
+                GitCommand::new("cat-file")
+                    .cwd(repo_path)
+                    .args(["blob", &spec])
+                    .stage("branch.diff.read_blob")
+                    .maybe_cancel_token(cancel.clone()),
             )
-        })?;
+            .await?
+            .stdout;
+        if is_git_lfs_pointer(&raw) {
+            let smudged =
+                smudge_lfs_pointer_bytes(git, repo_path, rev, norm_path, raw, cancel).await?;
+            return Ok(Some(smudged));
+        }
+    }
+
+    let mut filter_cmd = GitCommand::new("cat-file")
+        .cwd(repo_path)
+        .env("GIT_ATTR_SOURCE", rev)
+        .args(["--filters", &spec])
+        .stage("branch.diff.materialize_blob")
+        .maybe_cancel_token(cancel.clone());
+
+    if attr == RevFilterAttribute::None {
+        // Disable ONLY the LFS smudge filter on non-LFS revisions so working-tree LFS attributes
+        // (on older Git without `GIT_ATTR_SOURCE`) cannot interfere, while preserving every other
+        // checkout conversion (`working-tree-encoding`, `eol`, `ident`).
+        filter_cmd = filter_cmd
+            .config("filter.lfs.smudge", "cat")
+            .config("filter.lfs.process", "");
+    }
+
+    let output = git.run(filter_cmd).await.map_err(|err| {
+        if err.category == ErrorCategory::Cancelled {
+            return err;
+        }
+        AppError::new(
+            err.category,
+            "branch.diff.materialize_blob",
+            "Failed to Materialize File Revision",
+            format!(
+                "Could not materialize revision '{rev}' of '{norm_path}' through Git filters."
+            ),
+            (*err.technical).with_file_path(norm_path),
+            vec![
+                RecoveryAction::Retry,
+                RecoveryAction::OpenSettings {
+                    section: Some("git".to_string()),
+                },
+                RecoveryAction::CopyDiagnosticBundle,
+            ],
+            true,
+        )
+    })?;
+
+    if attr == RevFilterAttribute::Unknown && is_git_lfs_pointer(&output.stdout) {
+        let smudged =
+            smudge_lfs_pointer_bytes(git, repo_path, rev, norm_path, output.stdout, cancel).await?;
+        return Ok(Some(smudged));
+    }
 
     Ok(Some(output.stdout))
 }
@@ -3046,7 +3181,7 @@ async fn collect_preflight_blocking_issues(
     Ok((issues, editor_running))
 }
 
-fn validate_ref_argument(raw: &str, stage: &str) -> Result<(), AppError> {
+pub(crate) fn validate_ref_argument(raw: &str, stage: &str) -> Result<(), AppError> {
     if raw.is_empty() {
         return Err(AppError::invalid_input(stage, "Branch or ref name must not be empty."));
     }
@@ -3113,7 +3248,7 @@ async fn resolve_ref_optional(
     }
 }
 
-async fn resolve_commit_oid(
+pub(crate) async fn resolve_commit_oid(
     git: &GitRunner,
     repo_path: &Path,
     rev: &str,
@@ -3171,7 +3306,7 @@ async fn resolve_merge_base(
 
 /// Resolves a branch selection exclusively within branch namespaces (`refs/heads/...` or
 /// `refs/remotes/...`) so a same-named Git tag (`refs/tags/<name>`) can never shadow a branch.
-async fn resolve_branch_selection(
+pub(crate) async fn resolve_branch_selection(
     git: &GitRunner,
     repo_path: &Path,
     raw_branch: &str,
@@ -3204,7 +3339,7 @@ async fn resolve_branch_selection(
 /// Resolves a branch name or general commit revision (such as `HEAD` or a commit SHA),
 /// always preferring exact branch refs (`refs/heads/...` then `refs/remotes/...`) over
 /// same-named tags.
-async fn resolve_branch_or_revision_oid(
+pub(crate) async fn resolve_branch_or_revision_oid(
     git: &GitRunner,
     repo_path: &Path,
     raw_rev: &str,

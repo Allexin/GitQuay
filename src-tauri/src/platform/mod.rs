@@ -7,6 +7,7 @@
 pub mod console;
 pub mod display;
 pub mod file_lock;
+pub mod fs_ops;
 pub mod keyring;
 pub mod process;
 pub mod process_tree;
