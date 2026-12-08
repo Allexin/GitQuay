@@ -141,6 +141,21 @@
   - GitHub Actions workflow (`.github/workflows/release.yml`) triggered by release tags: builds & signs artifacts for Windows / macOS / Linux, generates channel `latest.json`, and attaches binaries + generated release notes to the GitHub Release automatically.
 - **Themes & Localization:** Dark & Light themes; English (`en`) and Russian (`ru`) localization.
 
+### 2.6. MCP Server (`gitquay mcp` — Human-in-the-Loop AI Integration)
+GitQuay exposes a built-in **Model Context Protocol (MCP)** server (`gitquay.exe mcp`, stdio transport; connects to the running GitQuay GUI instance via localhost IPC so interactive UI prompts open directly in the user's window):
+
+- **Read-Only Inspection Tools:**
+  - `list_projects` — registered projects, active branch, ahead/behind, online & editor plugin state.
+  - `list_tasks` & `get_task_details` — query tasks and full task cards from the project's configured external Task Tracker provider.
+  - `get_status` & `get_branch_naming_rules` — working tree changes, LFS locks, and `branchNaming` templates.
+  - `get_world_partition_info` — query UE `__ExternalActors__` / `__ExternalObjects__` metadata via `GitQuayEditorPlugin`.
+- **Human-in-the-Loop Interactive UI Tools (Agent prepares, Human reviews & confirms):**
+  - `prepare_create_branch({ project, branchName, taskKey?, transitionToInProgress? })` — focuses GitQuay and opens the **Create Branch** UI pre-filled with the suggested branch name (validated against `branchNaming`) and optional task status transition; returns `{ status: "created" | "cancelled", branchName }` once the user clicks **Create** or **Cancel**.
+  - `prepare_commit({ project, files[], message, push? })` — focuses GitQuay and opens the **Changes & Commit** view with the exact `files` pre-checked and `message` pre-filled (with tracker prefix); the user inspects inline diffs, adjusts if needed, and clicks **Commit / Send**. Returns `{ status: "committed" | "pushed" | "cancelled", commitHash? }`.
+  - `show_diff({ project, filePath })` — opens the file's diff in GitQuay (or live UE Editor diff for `.uasset`).
+  - `transition_task({ project, taskKey, transitionId })` & `add_task_comment({ project, taskKey, text })` — optional task lifecycle actions (configurable confirmation policy).
+- **End-to-End Flow Example:** *"Take the next task"* -> Agent calls `list_tasks` & `get_task_details` -> calls `prepare_create_branch` (user clicks **Create**) -> implements changes -> calls `prepare_commit` with exact files & commit message (user reviews diffs & clicks **Commit**).
+
 ---
 
 ## 3. System Architecture
@@ -157,6 +172,7 @@ flowchart TB
 
     subgraph Backend["Backend (Rust / Tauri v2 Core)"]
         IPC["Typed IPC Commands & Event Bus (tauri-specta)"]
+        MCP["MCP Server Bridge (gitquay mcp -> GUI IPC)"]
         PM["Project Manager (Per-Project Actor & Dual-Lane Lock)"]
         TX["Zero-Stash Transaction Engine"]
         WF["Workflow Services (Commit, Push, Branch, Clone, Review, Locks, Scripts)"]
@@ -173,6 +189,7 @@ flowchart TB
     end
 
     Frontend <-->|"Typed Commands + Streams"| IPC
+    MCP <-->|"Localhost IPC (UI-assisted prompts)"| PM
     IPC --> PM
     PM --> TX & WF & CFG
     TX & WF --> GIT & ENG & ERR
@@ -192,6 +209,7 @@ No global mutable state. Cancelling a background operation drops its Tokio cance
 The main executable `gitquay.exe` serves both the GUI app and helper CLI subcommands:
 - `gitquay.exe` -> Launches/focuses desktop GUI.
 - `gitquay.exe merge-proxy --editor <path> --project <path> --mode <diff|merge> --remote <f> --local <f> [--base <f> --merged <f>]` -> Headless UE asset diff/merge trampoline (no separate external proxy binary required).
+- `gitquay.exe mcp` -> Stdio MCP server bridging AI agents to the running GitQuay GUI instance for read-only inspection and Human-in-the-Loop UI workflows (`prepare_create_branch`, `prepare_commit`, `show_diff`).
 
 ---
 
@@ -425,4 +443,4 @@ To respect team muscle memory and avoid disruptive UX shock while still offering
 | **Phase 2** | **Zero-Stash Transaction Engine** | `refs/gitquay/tx/*` snapshot manager, atomic `transaction.json` journal, Pull/Integrate/Switch state machine, Rollback & Crash Recovery, **comprehensive automated Git integration test suite** (dirty trees, untracked collisions, local commits, simulated crashes, asserting `git stash list` is always empty) |
 | **Phase 3** | **Engine Adapter Layer & Unreal Integration** | `EngineAdapter` trait, `GenericGitAdapter`, `UnrealAdapter` (`.uproject`, Registry/picker, process guard, launchers, UBT, `gitquay merge-proxy` subcommand), `GitQuayEditorPlugin` (TCP JSON-RPC), Script runner with Windows Job Objects |
 | **Phase 4** | **Modern UI & Core Workflows** | App shell, Dashboard, Changes & Commit (inline diff), Conflict Resolver, Branch Manager, History & Review, World Partition view, Clone Wizard, Operation Drawer, Dark/Light themes, EN/RU i18n |
-| **Phase 5** | **Integrations & Release** | External Task Tracker Host (QuickJS + `providers/jira.js` + `v1` shim) & OS Keyring, Standard Git LFS Locks UI, Single-Instance IPC, System Tray & Autostart, GitHub Releases Stable/QA Updater (`tauri-plugin-updater` + Ed25519), Agent-Assisted Release Workflow (changelog from commits + `scripts/release.ps1`/`.sh` + GitHub Actions) |
+| **Phase 5** | **Integrations & Release** | External Task Tracker Host (QuickJS + `providers/jira.js` + `v1` shim) & OS Keyring, MCP Server (`gitquay mcp` + Human-in-the-Loop UI flows), Standard Git LFS Locks UI, Single-Instance IPC, System Tray & Autostart, GitHub Releases Stable/QA Updater (`tauri-plugin-updater` + Ed25519), Agent-Assisted Release Workflow (changelog from commits + `scripts/release.ps1`/`.sh` + GitHub Actions) |
