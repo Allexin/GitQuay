@@ -31,7 +31,7 @@
           "summary": "implements the task using Gemini 4 Neon; on later iterations fixes check failures or review findings",
           "cli": "antigravity",
           "model": "gemini-4-neon",
-          "effort": "medium",
+          "effort": "high",
           "role": "roles/implementer.md",
           "output": "implementerReport",
           "inputs": ["params.taskSpec", "params.acceptance"],
