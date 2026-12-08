@@ -1000,13 +1000,13 @@ fn trim_trailing_incomplete_utf8(bytes: &mut Vec<u8>) {
     }
 }
 
-fn detect_binary_diff_patch(patch: &str) -> bool {
+pub(crate) fn detect_binary_diff_patch(patch: &str) -> bool {
     patch.lines().any(|line| {
         (line.starts_with("Binary files ") && line.ends_with(" differ")) || line == "GIT binary patch"
     })
 }
 
-fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> (String, bool) {
+pub(crate) fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> (String, bool) {
     if input.len() <= max_bytes {
         return (input.to_string(), false);
     }
@@ -1325,7 +1325,7 @@ async fn materialize_head_blob(
 
 /// Detects an unsmudged Git LFS v1 pointer payload so binary asset diff tools never receive
 /// pointer metadata instead of real package bytes.
-fn is_git_lfs_pointer(bytes: &[u8]) -> bool {
+pub(crate) fn is_git_lfs_pointer(bytes: &[u8]) -> bool {
     if bytes.len() > 1024 {
         return false;
     }
@@ -1348,7 +1348,7 @@ fn is_git_lfs_pointer(bytes: &[u8]) -> bool {
     has_version && has_oid && has_size
 }
 
-fn write_diff_temp_file(
+pub(crate) fn write_diff_temp_file(
     git_dir: &Path,
     norm_path: &str,
     tag: &str,
@@ -1385,7 +1385,7 @@ fn write_diff_temp_file(
     Ok(target)
 }
 
-fn prune_stale_diff_temps(git_dir: &Path) {
+pub(crate) fn prune_stale_diff_temps(git_dir: &Path) {
     let root = gitquay_dir(git_dir).join(DIFF_TEMP_SUBDIR);
     let Ok(entries) = fs::read_dir(&root) else {
         return;
@@ -1403,7 +1403,7 @@ fn prune_stale_diff_temps(git_dir: &Path) {
     }
 }
 
-fn derive_ue_package_path(norm_path: &str) -> Option<String> {
+pub(crate) fn derive_ue_package_path(norm_path: &str) -> Option<String> {
     let lower = norm_path.to_ascii_lowercase();
     let content_idx = if lower.starts_with("content/") {
         Some(0)
@@ -1421,7 +1421,7 @@ fn derive_ue_package_path(norm_path: &str) -> Option<String> {
     Some(format!("/Game/{without_ext}"))
 }
 
-fn build_external_diff_invocation(
+pub(crate) fn build_external_diff_invocation(
     raw_command: &str,
     old_file: &Path,
     new_file: &Path,
@@ -2341,7 +2341,7 @@ async fn resolve_push_target(
     Ok((remote, refspec, set_upstream))
 }
 
-async fn git_config_get_optional(
+pub(crate) async fn git_config_get_optional(
     git: &GitRunner,
     repo_path: &Path,
     key: &str,
@@ -2364,7 +2364,7 @@ async fn git_config_get_optional(
     }
 }
 
-async fn resolve_default_remote(git: &GitRunner, repo_path: &Path) -> Result<String, AppError> {
+pub(crate) async fn resolve_default_remote(git: &GitRunner, repo_path: &Path) -> Result<String, AppError> {
     let output = git
         .run(
             GitCommand::new("remote")
@@ -2648,7 +2648,7 @@ async fn path_exists_in_head(git: &GitRunner, repo_path: &Path, norm_path: &str)
     .is_ok()
 }
 
-async fn ensure_no_blocking_git_state(
+pub(crate) async fn ensure_no_blocking_git_state(
     git_dir: &Path,
     stage: &str,
     action_gerund: &str,

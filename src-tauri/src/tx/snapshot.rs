@@ -224,7 +224,7 @@ pub async fn begin_transaction(
     let lock = worktree_lock(&git_dirs.git_dir);
     let _guard = lock.lock().await;
 
-    begin_transaction_locked(runner, repo_path, git_dirs, request, preflight_options).await
+    begin_transaction_locked(runner, repo_path, git_dirs, request, None, preflight_options).await
 }
 
 /// Internal entry point for [`begin_transaction`] when the caller already holds
@@ -234,13 +234,14 @@ pub(crate) async fn begin_transaction_locked(
     repo_path: &Path,
     git_dirs: GitDirs,
     request: &SnapshotRequest,
+    create_tracking_from_ref: Option<&str>,
     preflight_options: PreflightOptions<'_>,
 ) -> Result<StartedTransaction, AppError> {
     let cancel = preflight_options.cancel.clone();
 
     validate_preflight_for_dirs(repo_path, &git_dirs, preflight_options.editor_guard).await?;
 
-    let (journal, fingerprint) = create_snapshot_internal(
+    let (mut journal, fingerprint) = create_snapshot_internal(
         runner,
         repo_path,
         &git_dirs,
@@ -249,6 +250,7 @@ pub(crate) async fn begin_transaction_locked(
         cancel.clone(),
     )
     .await?;
+    journal.create_tracking_from_ref = create_tracking_from_ref.map(ToOwned::to_owned);
 
     // If cancellation was requested before journal publication, clean up all confirmed refs.
     if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
@@ -495,23 +497,11 @@ async fn capture_with_tmp_index(
 
     // Inspect dirty state (including `--ignored=matching`) against the copied temp index
     // with `GIT_OPTIONAL_LOCKS=0` so the live `.git/index` is never locked or rewritten.
-    let status = read_status_on_temp_index(runner, repo_path, &tmp_index_str, cancel.clone()).await?;
+    let status = read_status_with_ignored(runner, repo_path, Some(&tmp_index_str), cancel.clone()).await?;
     let has_tracked_changes = status
         .entries
         .iter()
         .any(|e| !matches!(e.kind, StatusKind::Untracked | StatusKind::Ignored));
-    let untracked_paths: Vec<String> = status
-        .entries
-        .iter()
-        .filter(|e| e.kind == StatusKind::Untracked)
-        .map(|e| e.path.clone())
-        .collect();
-    let ignored_paths: Vec<String> = status
-        .entries
-        .iter()
-        .filter(|e| e.kind == StatusKind::Ignored)
-        .map(|e| e.path.clone())
-        .collect();
 
     // Compute incoming diff once for both untracked collision detection and clean-file EOL
     // raw-byte backup detection.
@@ -521,60 +511,16 @@ async fn capture_with_tmp_index(
 
     // Identify untracked AND ignored files colliding with `originalHead..<targetCommit>`
     // or paths tracked in `originalHead` (using the captured `originalHead` OID, never live HEAD).
-    let untracked_colliding = if untracked_paths.is_empty() && ignored_paths.is_empty() {
-        Vec::new()
-    } else {
-        let case_insensitive = read_repo_ignorecase(runner, repo_path, cancel.clone()).await?;
-        let head_paths =
-            list_tree_paths(runner, repo_path, &fingerprint.head, cancel.clone()).await?;
-
-        let mut colliding_set: BTreeSet<String> = find_colliding_untracked_with_head(
-            &untracked_paths,
-            &incoming_diff,
-            &head_paths,
-            case_insensitive,
-        )
-        .into_iter()
-        .collect();
-
-        if !ignored_paths.is_empty() {
-            let colliding_ignored = find_colliding_untracked_with_head(
-                &ignored_paths,
-                &incoming_diff,
-                &head_paths,
-                case_insensitive,
-            );
-            if !colliding_ignored.is_empty() {
-                let mut has_colliding_ignored_dir = false;
-                for path in colliding_ignored {
-                    if path.ends_with('/') {
-                        has_colliding_ignored_dir = true;
-                    } else {
-                        colliding_set.insert(path);
-                    }
-                }
-                if has_colliding_ignored_dir {
-                    let expanded = list_all_ignored_files(
-                        runner,
-                        repo_path,
-                        &tmp_index_str,
-                        cancel.clone(),
-                    )
-                    .await?;
-                    for file in find_colliding_untracked_with_head(
-                        &expanded,
-                        &incoming_diff,
-                        &head_paths,
-                        case_insensitive,
-                    ) {
-                        colliding_set.insert(file);
-                    }
-                }
-            }
-        }
-
-        colliding_set.into_iter().collect()
-    };
+    let untracked_colliding = detect_colliding_untracked_and_ignored(
+        runner,
+        repo_path,
+        &status,
+        &fingerprint.head,
+        &incoming_diff,
+        Some(&tmp_index_str),
+        cancel.clone(),
+    )
+    .await?;
 
     let has_local_changes = has_tracked_changes || !untracked_colliding.is_empty();
 
@@ -674,6 +620,7 @@ async fn capture_with_tmp_index(
         expected_head: Some(fingerprint.head.clone()),
         expected_review_index_tree: None,
         pending_phase2_marker_cleanup: false,
+        create_tracking_from_ref: None,
         snapshots: TransactionSnapshots {
             index_tree,
             index_ref,
@@ -933,30 +880,114 @@ pub(crate) async fn verify_repo_consistency(
     Ok(())
 }
 
-async fn read_status_on_temp_index(
+/// Runs `git status --porcelain=v2 -z --branch --untracked-files=all --ignored=matching`
+/// with `GIT_OPTIONAL_LOCKS=0` (and an optional `GIT_INDEX_FILE` override) so read-only
+/// inspection never locks or rewrites the live `.git/index`.
+pub(crate) async fn read_status_with_ignored(
     runner: &GitRunner,
     repo_path: &Path,
-    tmp_index_str: &str,
+    index_file_override: Option<&str>,
     cancel: Option<CancellationToken>,
 ) -> Result<GitStatus, AppError> {
-    let output = runner
-        .run(
-            GitCommand::new("status")
-                .cwd(repo_path)
-                .env("GIT_INDEX_FILE", tmp_index_str)
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .args([
-                    "--porcelain=v2",
-                    "-z",
-                    "--branch",
-                    "--untracked-files=all",
-                    "--ignored=matching",
-                ])
-                .stage("tx.snapshot.status")
-                .maybe_cancel_token(cancel),
-        )
-        .await?;
+    let mut cmd = GitCommand::new("status")
+        .cwd(repo_path)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ])
+        .stage("tx.snapshot.status")
+        .maybe_cancel_token(cancel);
+    if let Some(index_file) = index_file_override {
+        cmd = cmd.env("GIT_INDEX_FILE", index_file);
+    }
+    let output = runner.run(cmd).await?;
     parse_status_porcelain_v2_z(&output.stdout)
+}
+
+/// Identifies all untracked AND ignored files colliding with `incoming_diff` or paths tracked
+/// in `head_oid`, expanding colliding ignored directories via `git ls-files --others --ignored`.
+///
+/// Shared between snapshot capture and Switch Branch pre-flight so pre-flight reports the exact
+/// same colliding paths (including ignored files and ignored directories) as the transaction engine.
+pub(crate) async fn detect_colliding_untracked_and_ignored(
+    runner: &GitRunner,
+    repo_path: &Path,
+    status: &GitStatus,
+    head_oid: &str,
+    incoming_diff: &[DiffEntry],
+    index_file_override: Option<&str>,
+    cancel: Option<CancellationToken>,
+) -> Result<Vec<String>, AppError> {
+    let untracked_paths: Vec<String> = status
+        .entries
+        .iter()
+        .filter(|e| e.kind == StatusKind::Untracked)
+        .map(|e| e.path.clone())
+        .collect();
+    let ignored_paths: Vec<String> = status
+        .entries
+        .iter()
+        .filter(|e| e.kind == StatusKind::Ignored)
+        .map(|e| e.path.clone())
+        .collect();
+
+    if untracked_paths.is_empty() && ignored_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let case_insensitive = read_repo_ignorecase(runner, repo_path, cancel.clone()).await?;
+    let head_paths = list_tree_paths(runner, repo_path, head_oid, cancel.clone()).await?;
+
+    let mut colliding_set: BTreeSet<String> = find_colliding_untracked_with_head(
+        &untracked_paths,
+        incoming_diff,
+        &head_paths,
+        case_insensitive,
+    )
+    .into_iter()
+    .collect();
+
+    if !ignored_paths.is_empty() {
+        let colliding_ignored = find_colliding_untracked_with_head(
+            &ignored_paths,
+            incoming_diff,
+            &head_paths,
+            case_insensitive,
+        );
+        if !colliding_ignored.is_empty() {
+            let mut has_colliding_ignored_dir = false;
+            for path in colliding_ignored {
+                if path.ends_with('/') {
+                    has_colliding_ignored_dir = true;
+                } else {
+                    colliding_set.insert(path);
+                }
+            }
+            if has_colliding_ignored_dir {
+                let expanded = list_all_ignored_files(
+                    runner,
+                    repo_path,
+                    index_file_override,
+                    cancel.clone(),
+                )
+                .await?;
+                for file in find_colliding_untracked_with_head(
+                    &expanded,
+                    incoming_diff,
+                    &head_paths,
+                    case_insensitive,
+                ) {
+                    colliding_set.insert(file);
+                }
+            }
+        }
+    }
+
+    Ok(colliding_set.into_iter().collect())
 }
 
 /// Enumerates ignored files via NUL-delimited `git ls-files --others --ignored --exclude-standard -z`
@@ -965,19 +996,19 @@ async fn read_status_on_temp_index(
 async fn list_all_ignored_files(
     runner: &GitRunner,
     repo_path: &Path,
-    tmp_index_str: &str,
+    index_file_override: Option<&str>,
     cancel: Option<CancellationToken>,
 ) -> Result<Vec<String>, AppError> {
-    let output = runner
-        .run(
-            GitCommand::new("ls-files")
-                .cwd(repo_path)
-                .env("GIT_INDEX_FILE", tmp_index_str)
-                .args(["--others", "--ignored", "--exclude-standard", "-z"])
-                .stage("tx.snapshot.ignored_paths")
-                .maybe_cancel_token(cancel),
-        )
-        .await?;
+    let mut cmd = GitCommand::new("ls-files")
+        .cwd(repo_path)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["--others", "--ignored", "--exclude-standard", "-z"])
+        .stage("tx.snapshot.ignored_paths")
+        .maybe_cancel_token(cancel);
+    if let Some(index_file) = index_file_override {
+        cmd = cmd.env("GIT_INDEX_FILE", index_file);
+    }
+    let output = runner.run(cmd).await?;
     decode_nul_paths(&output.stdout, "tx.snapshot.ignored_paths", "ignored path")
 }
 

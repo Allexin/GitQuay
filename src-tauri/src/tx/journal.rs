@@ -138,6 +138,12 @@ pub struct TransactionJournal {
     /// (`CHERRY_PICK_HEAD` / `MERGE_MSG`) after durably persisting `READY_TO_REVIEW`.
     #[serde(default)]
     pub pending_phase2_marker_cleanup: bool,
+    /// Optional remote tracking ref (e.g., `refs/remotes/origin/feature/foo`) from which a
+    /// `SwitchBranch` transaction creates the new local branch `target_ref` inside the
+    /// transaction. On rollback or crash recovery, that newly created local branch and its
+    /// upstream tracking config are deleted when its OID still matches `target_commit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_tracking_from_ref: Option<String>,
     pub snapshots: TransactionSnapshots,
 }
 
@@ -879,6 +885,7 @@ mod tests {
             expected_head: Some("95cc36763c49bd05229c0f0db0451fbbddacf167".to_string()),
             expected_review_index_tree: None,
             pending_phase2_marker_cleanup: false,
+            create_tracking_from_ref: None,
             snapshots: TransactionSnapshots {
                 index_tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string(),
                 index_ref: Some("refs/gitquay/tx/20261208-120000-8f3a1c/index".to_string()),

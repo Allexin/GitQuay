@@ -55,6 +55,8 @@ pub struct ProjectActorCore {
     mutation_gate: AsyncMutex<()>,
     /// Serializes per-project `.git/gitquay/ignore` read-modify-write updates.
     local_ignore_lock: AsyncMutex<()>,
+    /// Serializes per-project `.git/gitquay/state.json` read-modify-write updates.
+    repo_state_lock: AsyncMutex<()>,
     /// Write lock = Exclusive Mutation Lane; Read lock = Background Read-Only Lane.
     lane_lock: Arc<RwLock<()>>,
     /// Fast lock-free check indicating whether a mutation is active or waiting to acquire the lane.
@@ -90,6 +92,7 @@ impl ProjectActorCore {
             git_dirs,
             mutation_gate: AsyncMutex::new(()),
             local_ignore_lock: AsyncMutex::new(()),
+            repo_state_lock: AsyncMutex::new(()),
             lane_lock: Arc::new(RwLock::new(())),
             mutation_active: AtomicBool::new(false),
             active_mutation: Mutex::new(None),
@@ -472,6 +475,45 @@ impl ProjectActorCore {
                 "Project Closed",
                 format!(
                     "Cannot update Local Ignore because project '{}' is closing.",
+                    self.project_id
+                ),
+                TechnicalDetails::default(),
+                Vec::new(),
+                false,
+            ));
+        }
+        f().await
+    }
+
+    /// Serializes per-project `.git/gitquay/state.json` read-modify-write updates so overlapping
+    /// requests (such as concurrent favorite branch toggles) never overwrite each other's edits.
+    pub async fn with_repo_state_lock<F, Fut, T>(&self, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, AppError>>,
+    {
+        if self.shutdown_token.is_cancelled() {
+            return Err(AppError::new(
+                ErrorCategory::Cancelled,
+                "project.repo_state.closed",
+                "Project Closed",
+                format!(
+                    "Cannot update repository state because project '{}' is closing.",
+                    self.project_id
+                ),
+                TechnicalDetails::default(),
+                Vec::new(),
+                false,
+            ));
+        }
+        let _guard = self.repo_state_lock.lock().await;
+        if self.shutdown_token.is_cancelled() {
+            return Err(AppError::new(
+                ErrorCategory::Cancelled,
+                "project.repo_state.closed",
+                "Project Closed",
+                format!(
+                    "Cannot update repository state because project '{}' is closing.",
                     self.project_id
                 ),
                 TechnicalDetails::default(),

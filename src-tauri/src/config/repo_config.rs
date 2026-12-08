@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use specta::Type;
 
 use crate::config::atomic::write_json_atomic;
 use crate::error::{AppError, ErrorCategory, TechnicalDetails};
@@ -77,7 +78,7 @@ pub struct TaskTrackerConfig {
 }
 
 /// Declarative branch naming rules (`docs/SPECIFICATION.md` §2.1).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BranchNamingConfig {
     #[serde(
@@ -159,7 +160,8 @@ pub struct RepoConfig {
 }
 
 /// Indicates which file supplied the loaded [`RepoConfig`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RepoConfigSource {
     /// Loaded from `<Repo>/gitquay.json`.
     GitQuayJson,

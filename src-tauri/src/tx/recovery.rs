@@ -309,6 +309,46 @@ pub(crate) async fn rollback_transaction(
     //      (e.g. `text eol=crlf`, `core.autocrlf`), syncing restored files and directories.
     restore_raw_worktree_files(repo_path, &git_dirs.git_dir, journal)?;
 
+    // 10e. If SwitchBranch created a brand-new local tracking branch inside this transaction,
+    //      remove that branch and its `[branch "<name>"]` tracking config after HEAD has been
+    //      re-attached to `original_branch`, provided its OID still matches `target_commit`.
+    if journal.operation == TransactionOperation::SwitchBranch
+        && journal.create_tracking_from_ref.is_some()
+    {
+        let created_branch = journal
+            .target_ref
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&journal.target_ref);
+        if journal.original_branch.as_deref() != Some(created_branch) {
+            let full_ref = format!("refs/heads/{created_branch}");
+            let current_oid = match runner
+                .run(
+                    GitCommand::new("rev-parse")
+                        .cwd(repo_path)
+                        .args(["--verify", "--quiet", &full_ref])
+                        .stage("tx.rollback.check_tracking_branch")
+                        .maybe_cancel_token(cancel.clone()),
+                )
+                .await
+            {
+                Ok(out) => Some(out.stdout_str().trim().to_string()),
+                Err(err) if err.technical.exit_code == Some(1) => None,
+                Err(err) => return Err(err),
+            };
+            if current_oid.as_deref() == Some(journal.target_commit.as_str()) {
+                runner
+                    .run(
+                        GitCommand::new("branch")
+                            .cwd(repo_path)
+                            .args(["-D", "--", created_branch])
+                            .stage("tx.rollback.delete_tracking_branch")
+                            .maybe_cancel_token(cancel.clone()),
+                    )
+                    .await?;
+            }
+        }
+    }
+
     // Flush live `.git/index` and `<git_dir>` before persisting `cleanup_only = true` so a
     // power loss cannot preserve the cleanup-only checkpoint while losing restored state.
     sync_file_if_exists(&git_dirs.git_dir.join("index"), "tx.rollback.sync_index")?;

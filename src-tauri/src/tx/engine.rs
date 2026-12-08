@@ -89,13 +89,33 @@ pub async fn execute_transaction(
     request: &SnapshotRequest,
     preflight_options: PreflightOptions<'_>,
 ) -> Result<TransactionStepResult, AppError> {
+    execute_transaction_with_tracking(runner, repo_path, request, None, preflight_options).await
+}
+
+/// Executes a Zero-Stash transaction with an optional `create_tracking_from_ref` (for
+/// `SwitchBranch` targeting a remote-only branch so creating the local tracking branch and
+/// upstream config happens atomically inside the transaction and is removed on rollback/recovery).
+pub async fn execute_transaction_with_tracking(
+    runner: &GitRunner,
+    repo_path: &Path,
+    request: &SnapshotRequest,
+    create_tracking_from_ref: Option<&str>,
+    preflight_options: PreflightOptions<'_>,
+) -> Result<TransactionStepResult, AppError> {
     let cancel = preflight_options.cancel.clone();
     let git_dirs = resolve_git_dirs(runner, repo_path, cancel.clone()).await?;
     let lock = worktree_lock(&git_dirs.git_dir);
     let _guard = lock.lock().await;
 
-    let started =
-        begin_transaction_locked(runner, repo_path, git_dirs, request, preflight_options).await?;
+    let started = begin_transaction_locked(
+        runner,
+        repo_path,
+        git_dirs,
+        request,
+        create_tracking_from_ref,
+        preflight_options,
+    )
+    .await?;
     let git_dirs = started.git_dirs;
     let mut journal = started.journal;
 
@@ -259,7 +279,8 @@ pub async fn execute_transaction(
         }
         TransactionOperation::SwitchBranch => {
             if let Err(switch_err) =
-                perform_switch_branch(runner, repo_path, &git_dirs, &journal, cancel.clone()).await
+                perform_switch_branch(runner, repo_path, &git_dirs, &mut journal, cancel.clone())
+                    .await
             {
                 return Err(
                     rollback_on_fatal(runner, repo_path, &git_dirs, &mut journal, switch_err).await,
@@ -952,13 +973,14 @@ async fn perform_switch_branch(
     runner: &GitRunner,
     repo_path: &Path,
     git_dirs: &GitDirs,
-    journal: &TransactionJournal,
+    journal: &mut TransactionJournal,
     cancel: Option<CancellationToken>,
 ) -> Result<(), AppError> {
     let short_branch = journal
         .target_ref
         .strip_prefix("refs/heads/")
-        .unwrap_or(&journal.target_ref);
+        .unwrap_or(&journal.target_ref)
+        .to_string();
     let full_local_ref = format!("refs/heads/{short_branch}");
 
     // Distinguish exact "ref missing" (exit code 1) from any real Git error.
@@ -976,6 +998,104 @@ async fn perform_switch_branch(
         Err(err) if err.technical.exit_code == Some(1) => None,
         Err(err) => return Err(err),
     };
+
+    if let Some(remote_ref) = journal.create_tracking_from_ref.clone() {
+        // Creating a brand-new local tracking branch inside the transaction: refuse if a local
+        // branch appeared concurrently (and clear `create_tracking_from_ref` first so rollback
+        // will never delete a branch that was created externally).
+        if local_branch_oid.is_some() {
+            journal.create_tracking_from_ref = None;
+            write_journal_atomic(&git_dirs.git_dir, journal)?;
+            return Err(AppError::transaction_failed(
+                "tx.engine.branch_exists",
+                format!(
+                    "Cannot create tracking branch '{short_branch}' because local branch '{short_branch}' already exists."
+                ),
+                TechnicalDetails::default(),
+            ));
+        }
+
+        let remote_oid = match runner
+            .run(
+                GitCommand::new("rev-parse")
+                    .cwd(repo_path)
+                    .args(["--verify", "--quiet", &remote_ref])
+                    .stage("tx.engine.switch_probe")
+                    .maybe_cancel_token(cancel.clone()),
+            )
+            .await
+        {
+            Ok(out) => Some(out.stdout_str().trim().to_string()),
+            Err(err) if err.technical.exit_code == Some(1) => None,
+            Err(err) => return Err(err),
+        };
+        if remote_oid.as_deref() != Some(journal.target_commit.as_str()) {
+            journal.create_tracking_from_ref = None;
+            write_journal_atomic(&git_dirs.git_dir, journal)?;
+            return Err(AppError::transaction_failed(
+                "tx.engine.target_moved",
+                format!(
+                    "Remote tracking ref '{remote_ref}' moved (expected snapshotted commit '{}'). Retry the operation.",
+                    journal.target_commit
+                ),
+                TechnicalDetails::default(),
+            ));
+        }
+
+        #[cfg(test)]
+        run_before_switch_hook(&git_dirs.git_dir);
+
+        // Create the new local branch from the PINNED `journal.target_commit` OID (NOT from
+        // `remote_ref`) so a concurrent background fetch advancing `remote_ref` between the
+        // pre-check and `git switch` can never check out an unsnapshotted commit or strand
+        // a branch at a different OID from `journal.target_commit`.
+        runner
+            .run(
+                GitCommand::new("switch")
+                    .cwd(repo_path)
+                    .args([
+                        "--no-overwrite-ignore",
+                        "--no-track",
+                        "-c",
+                        &short_branch,
+                        &journal.target_commit,
+                    ])
+                    .stage("tx.engine.switch")
+                    .maybe_cancel_token(cancel.clone()),
+            )
+            .await?;
+
+        // Configure upstream tracking to `remote_ref` inside the transaction. Because the branch
+        // is already pinned at `journal.target_commit`, any failure here (e.g. if `remote_ref`
+        // was concurrently deleted) triggers rollback which deletes both the branch and config.
+        let upstream_spec = format!("--set-upstream-to={remote_ref}");
+        runner
+            .run(
+                GitCommand::new("branch")
+                    .cwd(repo_path)
+                    .args([upstream_spec.as_str(), short_branch.as_str()])
+                    .stage("tx.engine.set_upstream")
+                    .maybe_cancel_token(cancel.clone()),
+            )
+            .await?;
+
+        let actual_head = rev_parse_head(runner, repo_path, cancel.clone()).await?;
+        let actual_branch = read_symbolic_branch(runner, repo_path, cancel).await?;
+        if actual_head != journal.target_commit
+            || actual_branch.as_deref() != Some(short_branch.as_str())
+        {
+            return Err(AppError::transaction_failed(
+                "tx.engine.target_moved",
+                format!(
+                    "New tracking branch '{short_branch}' moved concurrently during switch (expected commit '{}', checked out {:?} at '{actual_head}'). Rolling back safely.",
+                    journal.target_commit, actual_branch
+                ),
+                TechnicalDetails::default(),
+            ));
+        }
+
+        return Ok(());
+    }
 
     if let Some(ref branch_oid) = local_branch_oid {
         // Verify the named local branch still points to the snapshotted `target_commit`.
@@ -997,7 +1117,7 @@ async fn perform_switch_branch(
             .run(
                 GitCommand::new("switch")
                     .cwd(repo_path)
-                    .args(["--no-overwrite-ignore", short_branch])
+                    .args(["--no-overwrite-ignore", &short_branch])
                     .stage("tx.engine.switch")
                     .maybe_cancel_token(cancel.clone()),
             )
@@ -1007,7 +1127,9 @@ async fn perform_switch_branch(
         // process moved the branch between the pre-switch probe and `git switch`.
         let actual_head = rev_parse_head(runner, repo_path, cancel.clone()).await?;
         let actual_branch = read_symbolic_branch(runner, repo_path, cancel).await?;
-        if actual_head != journal.target_commit || actual_branch.as_deref() != Some(short_branch) {
+        if actual_head != journal.target_commit
+            || actual_branch.as_deref() != Some(short_branch.as_str())
+        {
             return Err(AppError::transaction_failed(
                 "tx.engine.target_moved",
                 format!(

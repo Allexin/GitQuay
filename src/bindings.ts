@@ -142,6 +142,238 @@ async revertLocalChanges(request: RevertLocalChangesRequest) : Promise<Result<Re
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Returns the repository's `branchNaming` rules (`gitquay.json` with `dgs.json` fallback),
+ * available templates, and resolved default `{user}` handle.
+ */
+async getBranchNamingRules(projectId: string) : Promise<Result<BranchNamingRulesResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_branch_naming_rules", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Renders and validates a candidate branch name against `branchNaming` templates,
+ * `validationRegex` / `strict` rules, and Git ref format constraints for the Create Branch dialog.
+ */
+async previewBranchName(request: PreviewBranchNameRequest) : Promise<Result<BranchNamePreview, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preview_branch_name", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists all repository branches via `git for-each-ref`, categorized into `Favorites`, `Local`,
+ * and `Remotes`.
+ */
+async listBranchTree(projectId: string) : Promise<Result<BranchTreeResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_branch_tree", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Pins, unpins, or toggles a favorite branch in per-repo `.git/gitquay/state.json`.
+ */
+async toggleFavoriteBranch(request: ToggleFavoriteBranchRequest) : Promise<Result<ToggleFavoriteBranchResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("toggle_favorite_branch", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Creates a local branch (enforcing `branchNaming` rules and Git ref format), optionally
+ * switches to it, and optionally pushes it with `--set-upstream`.
+ */
+async createBranch(request: CreateBranchRequest) : Promise<Result<CreateBranchResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("create_branch", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Deletes a local branch (`-d` safe or `-D` force), refusing to delete the current branch.
+ */
+async deleteLocalBranch(request: DeleteLocalBranchRequest) : Promise<Result<DeleteLocalBranchResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_local_branch", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Runs non-mutating Switch Branch pre-flight checks (editor guard, lock/tx state, and
+ * potential conflicts with uncommitted local changes).
+ */
+async preflightSwitchBranch(request: SwitchBranchPreflightRequest) : Promise<Result<SwitchBranchPreflightResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preflight_switch_branch", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Switches to a local or remote tracking branch using the Zero-Stash Transaction Engine
+ * (never invoking `git stash`).
+ */
+async switchBranch(request: SwitchBranchRequest) : Promise<Result<SwitchBranchResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("switch_branch", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Computes the file-level diff between two branches via `git diff --name-status -z`.
+ */
+async diffWithBranch(request: BranchDiffRequest) : Promise<Result<BranchDiffResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("diff_with_branch", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Retrieves an inline unified text diff preview for one file between two branches.
+ */
+async getBranchFileDiff(request: BranchFileDiffRequest) : Promise<Result<BranchFileDiffResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_branch_file_diff", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Launches an external or engine-native diff tool for one file between two branches.
+ */
+async launchBranchFileDiff(request: LaunchBranchFileDiffRequest) : Promise<Result<LaunchFileDiffResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("launch_branch_file_diff", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Runs non-mutating Integrate pre-flight checks, including optional "older file" warnings.
+ */
+async preflightIntegrateBranch(request: IntegratePreflightRequest) : Promise<Result<IntegratePreflightResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("preflight_integrate_branch", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Integrates a source branch into the current branch using the Zero-Stash Transaction Engine
+ * with optional "older file" warning detection (never invoking `git stash`).
+ */
+async integrateBranchIntoCurrent(request: IntegrateBranchIntoCurrentRequest) : Promise<Result<IntegrateBranchIntoCurrentResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("integrate_branch_into_current", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Integrates the current branch into a target remote branch via non-force push, guarded by
+ * explicit confirmation and structured non-fast-forward rejection handling.
+ */
+async integrateCurrentIntoBranch(request: IntegrateCurrentIntoBranchRequest) : Promise<Result<IntegrateCurrentIntoBranchResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("integrate_current_into_branch", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Inspects active Zero-Stash transaction, unresolved conflicts, and recovery state.
+ */
+async getTransactionState(projectId: string) : Promise<Result<TransactionStatusResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_transaction_state", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resolves one or more conflicted files in the active Zero-Stash transaction (Keep Local / Use
+ * Server) on the Exclusive Mutation Lane.
+ */
+async resolveTransactionConflict(request: ResolveTransactionConflictRequest) : Promise<Result<TransactionStepResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("resolve_transaction_conflict", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Advances a paused Zero-Stash transaction after all conflicts in the current phase are resolved,
+ * executing on the Exclusive Mutation Lane.
+ */
+async continueTransaction(request: ContinueTransactionRequest) : Promise<Result<TransactionStepResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("continue_transaction", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Applies (finalizes) a Zero-Stash transaction in `READY_TO_REVIEW` on the Exclusive Mutation Lane.
+ */
+async applyTransaction(request: ApplyTransactionRequest) : Promise<Result<FinalizedTransaction, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("apply_transaction", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Cancels and rolls back an active or interrupted Zero-Stash transaction to its exact
+ * pre-operation state on the Exclusive Mutation Lane.
+ */
+async cancelTransaction(request: CancelTransactionRequest) : Promise<Result<TransactionJournal, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_transaction", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resumes an interrupted Zero-Stash transaction (conflict resolution, review, or terminal cleanup)
+ * on the Exclusive Mutation Lane.
+ */
+async resumeTransaction(projectId: string) : Promise<Result<TransactionStepResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("resume_transaction", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -156,6 +388,10 @@ async revertLocalChanges(request: RevertLocalChangesRequest) : Promise<Result<Re
 /** user-defined types **/
 
 /**
+ * Ahead/behind commit counts relative to upstream.
+ */
+export type AheadBehind = { ahead: number; behind: number }
+/**
  * Structured error returned by all GitQuay Tauri commands.
  *
  * Custom [`Serialize`] guarantees that every field (`title`, `message`, `technical`,
@@ -166,6 +402,43 @@ export type AppError = { category: ErrorCategory; stage: string; title: string; 
  * Basic application and runtime environment metadata.
  */
 export type AppInfo = { name: string; version: string; os: string; arch: string }
+/**
+ * Request payload for applying/finalizing a transaction in `READY_TO_REVIEW`.
+ */
+export type ApplyTransactionRequest = { projectId: string; transactionId: string }
+/**
+ * Single changed file entry returned by [`diff_with_branch`].
+ */
+export type BranchDiffFileItem = { path: string; oldPath?: string | null; status: DiffStatus; score?: number | null; category: ChangeCategory; isBinaryAsset: boolean }
+/**
+ * Request payload for comparing two branches via `git diff --name-status -z` ([`diff_with_branch`]).
+ */
+export type BranchDiffRequest = { projectId: string;
+/**
+ * Target branch or ref to compare against `base_branch` (or `HEAD`).
+ */
+targetBranch: string;
+/**
+ * Optional base branch/ref (defaults to `"HEAD"`).
+ */
+baseBranch?: string | null;
+/**
+ * When `true`, compares from `merge-base(base, target)` to `target` (three-dot diff);
+ * when `false` (default), compares `base` directly to `target`.
+ */
+threeDot?: boolean }
+/**
+ * Aggregated diff summary between two branches returned by [`diff_with_branch`].
+ */
+export type BranchDiffResponse = { projectId: string; baseRef: string; baseOid: string; targetRef: string; targetOid: string; mergeBaseOid?: string | null; threeDot: boolean; aheadBehind: AheadBehind; files: BranchDiffFileItem[]; totalCount: number }
+/**
+ * Request payload for retrieving an inline text diff for one file between two branches.
+ */
+export type BranchFileDiffRequest = { projectId: string; targetBranch: string; baseBranch?: string | null; threeDot?: boolean; path: string; oldPath?: string | null }
+/**
+ * Inline unified text diff preview for a single file between two branches.
+ */
+export type BranchFileDiffResponse = { projectId: string; baseRef: string; targetRef: string; path: string; patch: string; isBinary: boolean; truncated: boolean; diffTool: DiffMergeTool }
 /**
  * Branch metadata parsed from `# branch.*` porcelain v2 headers.
  */
@@ -198,6 +471,78 @@ detached: boolean;
  * `true` when the repository has no commits yet (`# branch.oid (initial)`).
  */
 initial: boolean }
+/**
+ * Single branch item in the categorized Branch Tree (`Favorites`, `Local`, `Remotes`).
+ */
+export type BranchItem = {
+/**
+ * Display & short ref name (e.g. `"main"`, `"feature/PROJ-42"`, `"origin/main"`).
+ */
+name: string;
+/**
+ * Full Git ref name (e.g. `"refs/heads/main"`, `"refs/remotes/origin/main"`).
+ */
+refname: string;
+/**
+ * Commit OID currently pointed to by this branch.
+ */
+oid: string; kind: BranchKind;
+/**
+ * Remote name (e.g. `"origin"`) for `BranchKind::Remote` entries.
+ */
+remoteName?: string | null;
+/**
+ * Branch name stripped of remote prefix (e.g. `"main"` for `"origin/main"`).
+ */
+branchName: string;
+/**
+ * Upstream tracking ref for local branches (e.g. `"origin/main"`), if configured.
+ */
+upstream?: string | null; isCurrent: boolean; isFavorite: boolean;
+/**
+ * Optional tracker task key derived from `branch_name` (e.g. `"PROJ-42"`).
+ */
+taskKey?: string | null }
+/**
+ * Classification of a branch entry in [`BranchTreeResponse`].
+ */
+export type BranchKind = "LOCAL" | "REMOTE"
+/**
+ * Live preview & validation outcome returned by [`preview_branch_name`].
+ */
+export type BranchNamePreview = { projectId: string; candidate: string; selectedTemplateKey?: string | null; selectedTemplate?: string | null; usedFreeText: boolean; isConfigured: boolean; strict: boolean; isValidGitRef: boolean; matchesRegex: boolean; blockedByStrictRule: boolean; canCreate: boolean; missingPlaceholders: string[]; unknownPlaceholders: string[]; validationHint?: string | null; errors: string[]; warnings: string[] }
+/**
+ * Declarative branch naming rules (`docs/SPECIFICATION.md` §2.1).
+ */
+export type BranchNamingConfig = { defaultTemplate?: string | null; templates: Partial<{ [key in string]: string }>; validationRegex?: string | null; validationHint?: string | null; strict?: boolean }
+/**
+ * Loaded `branchNaming` rules and resolved defaults for the Create Branch dialog.
+ */
+export type BranchNamingRulesResponse = { projectId: string; isConfigured: boolean; configSource: RepoConfigSource; rules: BranchNamingConfig;
+/**
+ * Effective default handle for `{user}` (settings override -> git `user.name` -> OS user).
+ */
+resolvedUserHandle: string; availableTemplates: BranchNamingTemplateEntry[] }
+/**
+ * Named template option exposed to the Create Branch dialog.
+ */
+export type BranchNamingTemplateEntry = { key: string; template: string; isDefault: boolean }
+/**
+ * Categorized branch tree (`Favorites`, `Local`, `Remotes`) returned by [`list_branch_tree`].
+ */
+export type BranchTreeResponse = { projectId: string; currentBranch?: string | null; detached: boolean; headOid?: string | null; favorites: BranchItem[]; local: BranchItem[]; remotes: BranchItem[];
+/**
+ * Raw favorite branch names persisted in `.git/gitquay/state.json`.
+ */
+favoriteNames: string[] }
+/**
+ * Request payload for cancelling/rolling back an active or interrupted transaction.
+ */
+export type CancelTransactionRequest = { projectId: string;
+/**
+ * Optional expected transaction ID (validated when supplied; omit for crash recovery rollback).
+ */
+transactionId?: string | null }
 /**
  * UI grouping category for a working-tree change (`docs/SPECIFICATION.md` §2.1 & §9.2).
  */
@@ -243,6 +588,107 @@ commitPrefix?: string | null }
  */
 export type CommitResult = { projectId: string; commitHash: string; shortHash: string; branch?: string | null; message: string; appliedPrefix?: string | null; committedPaths: string[] }
 /**
+ * Metadata describing a single unmerged file in the active transaction.
+ */
+export type ConflictEntry = { path: string; phase: ConflictPhase; kind: ConflictKind; hasBase: boolean; hasLocal: boolean; hasServer: boolean }
+/**
+ * Classification of an unmerged file expressed in user-facing Local vs Server terms.
+ */
+export type ConflictKind = "BOTH_MODIFIED" | "BOTH_ADDED" | "DELETED_BY_LOCAL" | "DELETED_BY_SERVER" | "BOTH_DELETED"
+/**
+ * Conflict phase determining how Git's stage 2 (`--ours`) and stage 3 (`--theirs`)
+ * map to user-facing **Local** vs **Server** versions.
+ */
+export type ConflictPhase =
+/**
+ * Phase 1: unpushed local commits (`--ours` / stage 2) vs incoming remote (`--theirs` / stage 3).
+ */
+"MERGE_CONFLICTS" |
+/**
+ * Phase 2: updated server HEAD (`--ours` / stage 2) vs local dirty worktree (`--theirs` / stage 3).
+ */
+"LOCAL_CONFLICTS"
+/**
+ * User-facing conflict resolution direction (consistent across Phase 1 and Phase 2).
+ */
+export type ConflictResolution =
+/**
+ * Keep the user's local version (stage 2 in Phase 1, stage 3 in Phase 2).
+ */
+"KEEP_LOCAL" |
+/**
+ * Use the incoming server/target version (stage 3 in Phase 1, stage 2 in Phase 2).
+ */
+"USE_SERVER"
+/**
+ * Request payload for advancing a transaction after all conflicts in the current phase are resolved.
+ */
+export type ContinueTransactionRequest = { projectId: string; transactionId: string }
+/**
+ * Request payload for [`create_branch`].
+ */
+export type CreateBranchRequest = { projectId: string;
+/**
+ * Optional literal branch name. When `None`, rendered via `branchNaming` rules.
+ */
+branchName?: string | null; templateKey?: string | null; taskType?: string | null; taskKey?: string | null; name?: string | null; user?: string | null;
+/**
+ * Optional start-point ref or commit OID (defaults to `HEAD`).
+ */
+startPoint?: string | null;
+/**
+ * Switch to the newly created branch immediately (defaults to `true`).
+ */
+checkout?: boolean;
+/**
+ * Push the newly created branch to remote and set upstream (defaults to `false`).
+ */
+push?: boolean;
+/**
+ * Optional target remote when `push == true` (defaults to `"origin"` / sole remote).
+ */
+remote?: string | null;
+/**
+ * Allows overriding `EngineAdapter::is_editor_running` when checking out a different commit.
+ */
+allowWhileEditorRunning?: boolean }
+/**
+ * Outcome returned by [`create_branch`].
+ */
+export type CreateBranchResult = { projectId: string; branchName: string; oid: string; checkedOut: boolean; pushed: boolean; remote?: string | null; upstream?: string | null; pushResult?: PushResult | null;
+/**
+ * Soft-mode naming warnings (when `branchNaming.strict == false` and regex did not match).
+ */
+warnings: string[] }
+/**
+ * Request payload for [`delete_local_branch`].
+ */
+export type DeleteLocalBranchRequest = { projectId: string; branchName: string;
+/**
+ * `false` = safe delete (`git branch -d`); `true` = force delete (`git branch -D`).
+ */
+force?: boolean }
+/**
+ * Outcome returned by [`delete_local_branch`].
+ */
+export type DeleteLocalBranchResult = { projectId: string; branchName: string; deletedOid: string; forced: boolean }
+/**
+ * Single file entry parsed from `git diff --name-status -z`.
+ */
+export type DiffEntry = { status: DiffStatus;
+/**
+ * Similarity score (`0..=100`) for `Renamed` and `Copied` entries.
+ */
+score: number | null;
+/**
+ * Current / destination path.
+ */
+path: string;
+/**
+ * Original path for `Renamed` and `Copied` entries.
+ */
+oldPath: string | null }
+/**
  * Resolved diff/merge tool descriptor for a specific repository file.
  */
 export type DiffMergeTool = { kind: DiffMergeToolKind;
@@ -284,9 +730,29 @@ export type DiffMergeToolKind =
  */
 "UNREAL_ASSET"
 /**
+ * File change type reported by `git diff --name-status -z`.
+ */
+export type DiffStatus = "ADDED" | "COPIED" | "DELETED" | "MODIFIED" | "RENAMED" | "TYPE_CHANGED" | "UNMERGED" | "UNKNOWN"
+/**
+ * Structured information about a currently running engine editor process.
+ */
+export type EditorProcess = { pid: number; name: string; exePath?: string | null; projectFile?: string | null }
+/**
  * High-level error classification for UI presentation and recovery routing.
  */
 export type ErrorCategory = "GIT_REPO_OWNERSHIP" | "GIT_AUTH_SSH" | "GIT_AUTH_HTTPS" | "GIT_PUSH_REJECTED" | "GIT_COMMAND_FAILED" | "FS_FILE_LOCKED" | "EDITOR_RUNNING" | "TRANSACTION_FAILED" | "NETWORK" | "IO" | "KEYRING" | "PLATFORM" | "CANCELLED" | "INVALID_INPUT" | "INTERNAL"
+/**
+ * Structured result describing an external in-progress Git operation.
+ */
+export type ExternalGitState = { kind: ExternalGitStateKind;
+/**
+ * Path to the Git marker file or directory (e.g. `.git/MERGE_HEAD`).
+ */
+markerPath: string }
+/**
+ * Kind of external in-progress Git state detected in a repository's Git directory.
+ */
+export type ExternalGitStateKind = "MERGE" | "REBASE" | "CHERRY_PICK" | "REVERT" | "BISECT" | "SEQUENCER"
 /**
  * Request payload for retrieving an inline text diff for a single repository file.
  */
@@ -311,6 +777,68 @@ export type FileDiffScope =
  * Diff unstaged working-tree changes against the index (`git diff`).
  */
 "UNSTAGED"
+/**
+ * Result returned when a transaction completes `FINALIZING` (user clicked **Apply**).
+ */
+export type FinalizedTransaction = { journal: TransactionJournal;
+/**
+ * Files changed between `originalHead` and the final `HEAD`.
+ */
+changedFiles: DiffEntry[];
+/**
+ * Non-fatal structured warning if the post-update hook (e.g. `.sln` regeneration) failed
+ * after the Git transaction was already applied and its journal/refs were removed.
+ */
+afterUpdateWarning?: AppError | null }
+/**
+ * Request payload for *Integrate Branch into Current* via the Zero-Stash Transaction Engine.
+ */
+export type IntegrateBranchIntoCurrentRequest = { projectId: string; sourceBranch: string;
+/**
+ * When `true` (default), detects files whose incoming revision is older than current HEAD.
+ */
+checkOlderFiles?: boolean;
+/**
+ * When `false` (default), pauses in `READY_TO_REVIEW` so the user can inspect changes and
+ * older-file warnings before clicking **Apply** or **Cancel & Rollback**.
+ */
+autoFinalize?: boolean; allowWhileEditorRunning?: boolean }
+/**
+ * Outcome returned by [`integrate_branch_into_current`].
+ */
+export type IntegrateBranchIntoCurrentResult = { projectId: string; currentBranch?: string | null; sourceBranch: string; sourceCommit: string; olderFileWarnings: OlderFileWarning[]; finalized: boolean; step: TransactionStepResult; finalizedResult?: FinalizedTransaction | null }
+/**
+ * Request payload for *Integrate Current into Branch* (push current branch to target remote branch).
+ */
+export type IntegrateCurrentIntoBranchRequest = { projectId: string;
+/**
+ * Target remote branch (e.g. `"main"`, `"develop"`, `"origin/main"`, or `"refs/remotes/origin/main"`).
+ */
+targetBranch: string;
+/**
+ * Optional remote name override (defaults to remote prefix in `target_branch` or `"origin"`).
+ */
+remote?: string | null;
+/**
+ * Explicit confirmation guard — MUST be `true` or the push is refused.
+ */
+confirmed: boolean }
+/**
+ * Outcome returned by [`integrate_current_into_branch`].
+ */
+export type IntegrateCurrentIntoBranchResult = { projectId: string; sourceBranch: string; remote: string; targetBranch: string; upToDate: boolean; pushResult: PushResult }
+/**
+ * Request payload for non-mutating Integrate pre-flight inspection ([`preflight_integrate_branch`]).
+ */
+export type IntegratePreflightRequest = { projectId: string; sourceBranch: string; checkOlderFiles?: boolean }
+/**
+ * Pre-flight analysis for *Integrate Branch into Current* (older-file warnings, blocking guards).
+ */
+export type IntegratePreflightResult = { projectId: string; currentBranch?: string | null; sourceBranch: string; sourceCommit: string; alreadyMerged: boolean; aheadBehind: AheadBehind; hasLocalChanges: boolean; olderFileWarnings: OlderFileWarning[]; editorRunning?: EditorProcess | null; blockingIssues: AppError[]; canIntegrate: boolean }
+/**
+ * Request payload for launching an external or engine-native diff between two branches for one file.
+ */
+export type LaunchBranchFileDiffRequest = { projectId: string; targetBranch: string; baseBranch?: string | null; threeDot?: boolean; path: string; oldPath?: string | null }
 /**
  * Mechanism selected to launch the external/engine diff.
  */
@@ -402,6 +930,48 @@ export type LockingAppType = "UNKNOWN" | "MAIN_WINDOW" | "OTHER_WINDOW" | "SERVI
  */
 export type LockingProcessInfo = { pid: number; name: string; appType: LockingAppType; serviceShortName: string | null }
 /**
+ * Warning emitted when a file modified in the branch being integrated has an older commit
+ * timestamp than the current branch's latest commit touching that same file.
+ */
+export type OlderFileWarning = { path: string; isBinaryAsset: boolean; currentCommit: string;
+/**
+ * ISO 8601 committer timestamp of the latest commit touching `path` on the current branch.
+ */
+currentCommittedAt: string; sourceCommit: string;
+/**
+ * ISO 8601 committer timestamp of the latest commit touching `path` on the incoming branch.
+ */
+sourceCommittedAt: string;
+/**
+ * Positive number of seconds by which the incoming file revision is older than current.
+ */
+ageDeltaSecs: number }
+/**
+ * Request payload for live Create Branch preview & validation ([`preview_branch_name`]).
+ */
+export type PreviewBranchNameRequest = { projectId: string;
+/**
+ * Optional explicit free-text branch name. When set and non-empty, bypasses template
+ * rendering and validates directly against Git ref rules + optional `validationRegex`.
+ */
+customBranchName?: string | null;
+/**
+ * Explicit template key from `branchNaming.templates`.
+ */
+templateKey?: string | null;
+/**
+ * Tracker task type (e.g. `"Bug"`, `"Story"`, `"feature"`) for template auto-selection.
+ */
+taskType?: string | null; taskKey?: string | null; name?: string | null;
+/**
+ * Optional explicit `{user}` override for previewing; defaults to resolved handle.
+ */
+user?: string | null;
+/**
+ * Optional `YYYYMMDD` override for `{date}`; defaults to current UTC date.
+ */
+date?: string | null }
+/**
  * Status flag for a single ref update in `git push --porcelain`.
  */
 export type PushFlag =
@@ -459,6 +1029,23 @@ setUpstreamIfMissing?: boolean }
  */
 export type PushUnpushedResult = { projectId: string; remote: string; branch: string; upstream?: string | null; upToDate: boolean; pushedCommits: number; pushResult: PushResult }
 /**
+ * Integrity-checked metadata for a raw unfiltered worktree backup file stored under
+ * `<git_dir>/gitquay/raw/<tx_id>/<file_key>`.
+ */
+export type RawWorktreeBackup = {
+/**
+ * Single safe filename inside `<git_dir>/gitquay/raw/<tx_id>/` (e.g. `"0.bin"`).
+ */
+fileKey: string;
+/**
+ * Exact byte length of the raw backup file.
+ */
+byteLen: number;
+/**
+ * Lowercase hex SHA-256 digest of the exact raw bytes.
+ */
+sha256: string }
+/**
  * Structured, actionable recovery option presented by the UI for an [`AppError`].
  *
  * Variants mirror the built-in recovery flows in `docs/SPECIFICATION.md` Section 6.
@@ -507,6 +1094,51 @@ export type RecoveryAction =
  */
 { kind: "OPEN_SETTINGS"; section: string | null }
 /**
+ * Startup / inspection recovery state for a repository (`docs/SPECIFICATION.md` §4.4).
+ */
+export type RecoveryState =
+/**
+ * Repository has no active GitQuay transaction journal and no external Git state.
+ */
+{ kind: "CLEAN" } |
+/**
+ * An unfinished `.git/gitquay/transaction.json` exists (`RECOVERY_REQUIRED`).
+ *
+ * Offers **Rollback to Pre-Operation State**, **Resume Conflict Resolution**, or
+ * **Mark as Manually Resolved**.
+ */
+{ kind: "TRANSACTION_RECOVERY_REQUIRED"; journal: TransactionJournal; interruptedState: TransactionState; unmergedFiles: string[]; canResume: boolean } |
+/**
+ * An external interrupted Git operation (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`)
+ * exists without a GitQuay transaction journal.
+ */
+{ kind: "EXTERNAL_GIT_STATE"; state: ExternalGitState }
+/**
+ * Indicates which file supplied the loaded [`RepoConfig`].
+ */
+export type RepoConfigSource =
+/**
+ * Loaded from `<Repo>/gitquay.json`.
+ */
+"GIT_QUAY_JSON" |
+/**
+ * Loaded from legacy fallback `<Repo>/dgs.json`.
+ */
+"LEGACY_DGS_JSON" |
+/**
+ * Loaded from `<git_dir>/gitquay/config.cached.json` because the primary file was
+ * missing or temporarily unreadable (e.g., during branch checkout).
+ */
+"CACHED" |
+/**
+ * No repo config or cached copy existed; defaults were returned.
+ */
+"DEFAULT"
+/**
+ * Request payload for resolving one or more conflicted files in the active transaction.
+ */
+export type ResolveTransactionConflictRequest = { projectId: string; transactionId: string; paths: string[]; resolution: ConflictResolution }
+/**
  * Request payload for guarded batch safe revert ([`revert_local_changes`]).
  */
 export type RevertLocalChangesRequest = { projectId: string;
@@ -551,12 +1183,173 @@ export type StatusKind =
  */
 "IGNORED"
 /**
+ * Request payload for non-mutating Switch Branch pre-flight inspection ([`preflight_switch_branch`]).
+ */
+export type SwitchBranchPreflightRequest = { projectId: string; targetBranch: string }
+/**
+ * Pre-flight analysis for Switch Branch (editor guard, lock/tx state, potential conflicts).
+ */
+export type SwitchBranchPreflightResult = { projectId: string; currentBranch?: string | null; targetBranch: string; resolvedLocalBranch: string; willCreateTrackingBranch: boolean; targetCommit: string; alreadyOnTarget: boolean; hasLocalChanges: boolean;
+/**
+ * Tracked modified/staged files that also differ between `HEAD` and `target_commit`.
+ */
+potentiallyConflictingPaths: string[];
+/**
+ * Untracked files colliding with incoming files between `HEAD` and `target_commit`.
+ */
+collidingUntrackedPaths: string[]; editorRunning?: EditorProcess | null; blockingIssues: AppError[]; canSwitch: boolean }
+/**
+ * Request payload for transactional Zero-Stash Switch Branch ([`switch_branch`]).
+ */
+export type SwitchBranchRequest = { projectId: string; targetBranch: string;
+/**
+ * When `true` (default), automatically finalizes the transaction if it reaches
+ * `READY_TO_REVIEW` with zero conflicts. Conflicts always pause for user resolution/rollback.
+ */
+autoFinalize?: boolean;
+/**
+ * Allows overriding `EngineAdapter::is_editor_running` when explicitly requested.
+ */
+allowWhileEditorRunning?: boolean }
+/**
+ * Outcome returned by [`switch_branch`].
+ */
+export type SwitchBranchResult = { projectId: string; targetBranch: string; resolvedBranch: string; createdTrackingBranch: boolean; finalized: boolean; step: TransactionStepResult; finalizedResult?: FinalizedTransaction | null }
+/**
  * Sanitized technical diagnostics attached to an [`AppError`].
  *
  * Custom [`Serialize`] enforces secret redaction and tail truncation at the IPC boundary
  * even when fields are populated or mutated directly.
  */
 export type TechnicalDetails = { command: string | null; exitCode: number | null; stdoutTail: string | null; stderrTail: string | null; filePath: string | null; lockingProcess: string | null; lockingProcesses?: LockingProcessInfo[] }
+/**
+ * Request payload for pinning/unpinning a favorite branch in `.git/gitquay/state.json`.
+ */
+export type ToggleFavoriteBranchRequest = { projectId: string; branchName: string;
+/**
+ * Explicit target state (`Some(true)` pin, `Some(false)` unpin, `None` toggle).
+ */
+favorite?: boolean | null }
+/**
+ * Outcome returned by [`toggle_favorite_branch`].
+ */
+export type ToggleFavoriteBranchResult = { projectId: string; branchName: string; isFavorite: boolean; favoriteBranches: string[] }
+/**
+ * Atomic on-disk journal describing an active Zero-Stash transaction.
+ */
+export type TransactionJournal = { version: number; id: string; operation: TransactionOperation; state: TransactionState;
+/**
+ * UTC RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
+ */
+startedAt: string;
+/**
+ * Active branch name before the operation, or `None` if `HEAD` was detached.
+ */
+originalBranch: string | null;
+/**
+ * Full OID of `HEAD` before the operation.
+ */
+originalHead: string;
+/**
+ * Target ref (e.g. `origin/feature/PROJ-42` or `main`).
+ */
+targetRef: string;
+/**
+ * Resolved commit OID of `target_ref`.
+ */
+targetCommit: string;
+/**
+ * `true` when tracked modifications or colliding untracked/ignored files were captured.
+ */
+hasLocalChanges: boolean;
+/**
+ * `true` once all Git working-tree/index mutations for a terminal `FINALIZING` or
+ * `ROLLING_BACK` state have finished and only unpinning `refs/gitquay/tx/*` and
+ * deleting `transaction.json` remains.
+ */
+cleanupOnly?: boolean;
+/**
+ * Repository-relative paths that entered Phase 2 (`LOCAL_CONFLICTS`) and have not yet
+ * been resolved through GitQuay. Used to distinguish legitimate resolution from external
+ * `git reset --hard HEAD` discarding local edits.
+ */
+pendingLocalConflicts: string[];
+/**
+ * Expected `HEAD` commit OID for the current transaction phase (`original_head` before
+ * Phase 1 completes, or the post-merge / post-switch commit OID after Phase 1).
+ */
+expectedHead?: string | null;
+/**
+ * Expected `git write-tree` OID captured when entering `READY_TO_REVIEW`, verified before
+ * finalizing so an external `git reset --hard HEAD` cannot finalize discarded Phase 2 edits.
+ */
+expectedReviewIndexTree?: string | null;
+/**
+ * `true` only while GitQuay still needs to clean up its own Phase 2 cherry-pick markers
+ * (`CHERRY_PICK_HEAD` / `MERGE_MSG`) after durably persisting `READY_TO_REVIEW`.
+ */
+pendingPhase2MarkerCleanup?: boolean;
+/**
+ * Optional remote tracking ref (e.g., `refs/remotes/origin/feature/foo`) from which a
+ * `SwitchBranch` transaction creates the new local branch `target_ref` inside the
+ * transaction. On rollback or crash recovery, that newly created local branch and its
+ * upstream tracking config are deleted when its OID still matches `target_commit`.
+ */
+createTrackingFromRef?: string | null; snapshots: TransactionSnapshots }
+/**
+ * High-level GitQuay operation guarded by a Zero-Stash transaction.
+ */
+export type TransactionOperation = "pull" | "integrate" | "switch_branch"
+/**
+ * Immutable Git object references captured before mutating the working tree.
+ */
+export type TransactionSnapshots = {
+/**
+ * Tree OID captured from the pre-operation staging area (`git write-tree`).
+ */
+indexTree: string;
+/**
+ * Private Git ref pinning `index_tree` (`refs/gitquay/tx/<id>/index`) so Git GC
+ * cannot prune staged-only trees or blobs while the transaction is active.
+ */
+indexRef?: string | null;
+/**
+ * Private Git ref pinning `worktree_commit` (`refs/gitquay/tx/<id>/worktree`),
+ * present when `has_local_changes` is `true`.
+ */
+worktreeRef: string | null;
+/**
+ * Commit OID capturing tracked modifications + colliding untracked/ignored files,
+ * present when `has_local_changes` is `true`.
+ */
+worktreeCommit: string | null;
+/**
+ * Repository-relative paths of untracked or ignored files that collided with the
+ * target diff or `originalHead` and were included in `worktree_commit`.
+ */
+untrackedColliding?: string[];
+/**
+ * Map of repository-relative path -> integrity-checked raw backup metadata under
+ * `<git_dir>/gitquay/raw/<tx_id>/` so rollback restores exact worktree bytes even
+ * under `text eol=crlf` or `core.autocrlf` checkout conversion.
+ */
+rawWorktreeFiles: Partial<{ [key in string]: RawWorktreeBackup }> }
+/**
+ * Execution state of a Zero-Stash transaction (`docs/SPECIFICATION.md` §4.2 & §4.4).
+ */
+export type TransactionState = "PREFLIGHT" | "SNAPSHOT_CREATED" | "MERGING_REMOTE" | "MERGE_CONFLICTS" | "APPLYING_LOCAL" | "LOCAL_CONFLICTS" | "READY_TO_REVIEW" | "FINALIZING" | "ROLLING_BACK" | "RECOVERY_REQUIRED"
+/**
+ * Current Zero-Stash transaction and recovery state for a project.
+ */
+export type TransactionStatusResponse = { projectId: string; recovery: RecoveryState; activeJournal?: TransactionJournal | null; conflicts: ConflictEntry[] }
+/**
+ * Snapshot of the active transaction returned after starting, advancing, or resuming a step.
+ */
+export type TransactionStepResult = { journal: TransactionJournal;
+/**
+ * Currently unmerged files (non-empty when `journal.state` is `MERGE_CONFLICTS` or `LOCAL_CONFLICTS`).
+ */
+conflicts: ConflictEntry[] }
 
 /** tauri-specta globals **/
 

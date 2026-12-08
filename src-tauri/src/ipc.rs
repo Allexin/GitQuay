@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use specta_typescript::Typescript;
+use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, Builder};
 
 use crate::commands;
@@ -22,6 +22,26 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
         commands::commit_and_push,
         commands::push_unpushed,
         commands::revert_local_changes,
+        commands::get_branch_naming_rules,
+        commands::preview_branch_name,
+        commands::list_branch_tree,
+        commands::toggle_favorite_branch,
+        commands::create_branch,
+        commands::delete_local_branch,
+        commands::preflight_switch_branch,
+        commands::switch_branch,
+        commands::diff_with_branch,
+        commands::get_branch_file_diff,
+        commands::launch_branch_file_diff,
+        commands::preflight_integrate_branch,
+        commands::integrate_branch_into_current,
+        commands::integrate_current_into_branch,
+        commands::get_transaction_state,
+        commands::resolve_transaction_conflict,
+        commands::continue_transaction,
+        commands::apply_transaction,
+        commands::cancel_transaction,
+        commands::resume_transaction,
     ])
 }
 
@@ -31,7 +51,9 @@ pub fn export_typescript_bindings(output_path: impl AsRef<Path>) -> Result<(), S
     let output_path = output_path.as_ref();
     build_specta_builder()
         .export(
-            Typescript::default().header("// @ts-nocheck\n"),
+            Typescript::default()
+                .bigint(BigIntExportBehavior::Number)
+                .header("// @ts-nocheck\n"),
             output_path,
         )
         .map_err(|err| format!("Failed to export TypeScript bindings: {err}"))?;
@@ -76,12 +98,48 @@ mod tests {
             "commitAndPush",
             "pushUnpushed",
             "revertLocalChanges",
+            "getBranchNamingRules",
+            "previewBranchName",
+            "listBranchTree",
+            "toggleFavoriteBranch",
+            "createBranch",
+            "deleteLocalBranch",
+            "preflightSwitchBranch",
+            "switchBranch",
+            "diffWithBranch",
+            "getBranchFileDiff",
+            "launchBranchFileDiff",
+            "preflightIntegrateBranch",
+            "integrateBranchIntoCurrent",
+            "integrateCurrentIntoBranch",
+            "getTransactionState",
+            "resolveTransactionConflict",
+            "continueTransaction",
+            "applyTransaction",
+            "cancelTransaction",
+            "resumeTransaction",
             "AppInfo",
             "AppError",
             "LocalChangesResponse",
             "CommitResult",
             "PushUnpushedResult",
             "RevertLocalChangesResult",
+            "BranchNamingRulesResponse",
+            "BranchNamePreview",
+            "BranchTreeResponse",
+            "CreateBranchResult",
+            "DeleteLocalBranchResult",
+            "SwitchBranchPreflightResult",
+            "SwitchBranchResult",
+            "BranchDiffResponse",
+            "IntegrateBranchIntoCurrentResult",
+            "IntegrateCurrentIntoBranchResult",
+            "OlderFileWarning",
+            "TransactionStatusResponse",
+            "ResolveTransactionConflictRequest",
+            "ContinueTransactionRequest",
+            "ApplyTransactionRequest",
+            "CancelTransactionRequest",
         ] {
             assert!(
                 generated.contains(expected),

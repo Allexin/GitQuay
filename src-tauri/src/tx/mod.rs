@@ -25,8 +25,9 @@ pub use conflict::{
 };
 pub use engine::{
     cancel_transaction, continue_after_local_conflicts, continue_after_merge_conflicts,
-    execute_transaction, finalize_transaction, resume_transaction, AfterUpdateFuture,
-    AfterUpdateHook, FinalizedTransaction, TransactionStepResult,
+    execute_transaction, execute_transaction_with_tracking, finalize_transaction,
+    resume_transaction, AfterUpdateFuture, AfterUpdateHook, FinalizedTransaction,
+    TransactionStepResult,
 };
 pub use journal::{
     create_journal_atomic, delete_journal, generate_tx_id, gitquay_dir, journal_path, read_journal,
