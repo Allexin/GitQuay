@@ -812,40 +812,6 @@ async fn lfs_locks_queries_local_lfs_endpoint_and_parses_locks() {
         .expect("bind local LFS mock server");
     let addr = listener.local_addr().expect("local addr");
 
-    let server_task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accept LFS client");
-        let mut req_buf = Vec::new();
-        let mut chunk = [0u8; 1024];
-        loop {
-            let n = socket.read(&mut chunk).await.expect("read HTTP request");
-            if n == 0 {
-                break;
-            }
-            req_buf.extend_from_slice(&chunk[..n]);
-            if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                break;
-            }
-        }
-
-        let req_text = String::from_utf8_lossy(&req_buf);
-        assert!(
-            req_text.starts_with("GET /locks"),
-            "expected git-lfs to query GET /locks, got: {req_text}"
-        );
-
-        let body = r#"{"locks":[{"id":"lock-42","path":"Content/Hero/Меч героя.uasset","locked_at":"2026-12-08T10:00:00Z","owner":{"name":"Allex"}}]}"#;
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.git-lfs+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        socket
-            .write_all(response.as_bytes())
-            .await
-            .expect("write HTTP response");
-        let _ = socket.shutdown().await;
-    });
-
     // Point local repo `lfs.url` to our local test endpoint (never mutating global config).
     let lfs_url = format!("http://{addr}");
     runner
@@ -857,12 +823,61 @@ async fn lfs_locks_queries_local_lfs_endpoint_and_parses_locks() {
         .await
         .expect("set local lfs.url");
 
-    let locks = runner
-        .lfs_locks(repo.path(), None)
-        .await
-        .expect("GitRunner::lfs_locks should succeed against local LFS endpoint");
+    let server_fut = async {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .map_err(|err| format!("accept LFS client: {err}"))?;
+        let mut req_buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = socket
+                .read(&mut chunk)
+                .await
+                .map_err(|err| format!("read HTTP request: {err}"))?;
+            if n == 0 {
+                break;
+            }
+            req_buf.extend_from_slice(&chunk[..n]);
+            if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
 
-    server_task.await.expect("mock LFS server task should succeed");
+        let req_text = String::from_utf8_lossy(&req_buf);
+        if !req_text.starts_with("GET /locks") {
+            return Err(format!(
+                "expected git-lfs to query GET /locks, got: {req_text}"
+            ));
+        }
+
+        let body = r#"{"locks":[{"id":"lock-42","path":"Content/Hero/Меч героя.uasset","locked_at":"2026-12-08T10:00:00Z","owner":{"name":"Allex"}}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.git-lfs+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .map_err(|err| format!("write HTTP response: {err}"))?;
+        let _ = socket.shutdown().await;
+        Ok::<(), String>(())
+    };
+
+    let client_fut = async {
+        runner
+            .lfs_locks(repo.path(), None)
+            .await
+            .map_err(|err| format!("GitRunner::lfs_locks failed: {err:?}"))
+    };
+
+    let (locks, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::try_join!(client_fut, server_fut)
+    })
+    .await
+    .expect("timed out waiting for mock LFS client/server exchange")
+    .expect("mock LFS client/server exchange should succeed");
 
     assert_eq!(locks.len(), 1);
     assert_eq!(locks[0].id, "lock-42");

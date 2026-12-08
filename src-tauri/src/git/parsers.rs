@@ -557,7 +557,7 @@ pub fn parse_log_commits(bytes: &[u8]) -> Result<Vec<CommitInfo>, AppError> {
     }
 
     let mut commits = Vec::with_capacity(tokens.len() / 7);
-    for chunk in tokens.chunks_exact(7) {
+    for chunk in tokens.as_chunks::<7>().0 {
         let hash = String::from_utf8_lossy(chunk[0])
             .trim_start_matches(['\r', '\n'])
             .to_string();

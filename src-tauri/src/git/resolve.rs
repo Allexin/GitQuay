@@ -177,11 +177,19 @@ pub struct GitInstallGuidance {
 /// Structured failure returned when no suitable Git + Git LFS installation is found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitResolutionError {
-    pub guidance: GitInstallGuidance,
-    pub technical: TechnicalDetails,
+    pub guidance: Box<GitInstallGuidance>,
+    pub technical: Box<TechnicalDetails>,
 }
 
 impl GitResolutionError {
+    /// Creates a new [`GitResolutionError`] with boxed payloads to keep `Result` error sizes compact.
+    pub fn new(guidance: GitInstallGuidance, technical: TechnicalDetails) -> Self {
+        Self {
+            guidance: Box::new(guidance),
+            technical: Box::new(technical),
+        }
+    }
+
     /// Converts this resolution error into a user-facing [`AppError`] with recovery actions.
     pub fn into_app_error(self) -> AppError {
         let mut msg = self.guidance.summary.clone();
@@ -194,7 +202,7 @@ impl GitResolutionError {
             }
         }
 
-        let mut technical = self.technical;
+        let mut technical = *self.technical;
         if technical.file_path.is_none() {
             match &self.guidance.issue {
                 GitResolutionIssue::InvalidOverride { path, .. } => {
@@ -546,11 +554,10 @@ where
                     version: info.version,
                     executable: override_path.display().to_string(),
                 };
-                return Err(GitResolutionError {
-                    guidance: build_guidance(options, issue),
-                    technical: TechnicalDetails::new()
-                        .with_file_path(override_path.display().to_string()),
-                });
+                return Err(GitResolutionError::new(
+                    build_guidance(options, issue),
+                    TechnicalDetails::new().with_file_path(override_path.display().to_string()),
+                ));
             }
             Ok(info) => {
                 let issue = GitResolutionIssue::VersionTooOld {
@@ -558,11 +565,10 @@ where
                     minimum: MIN_GIT_VERSION,
                     executable: override_path.display().to_string(),
                 };
-                return Err(GitResolutionError {
-                    guidance: build_guidance(options, issue),
-                    technical: TechnicalDetails::new()
-                        .with_file_path(override_path.display().to_string()),
-                });
+                return Err(GitResolutionError::new(
+                    build_guidance(options, issue),
+                    TechnicalDetails::new().with_file_path(override_path.display().to_string()),
+                ));
             }
             Err(probe_err) => {
                 let mut technical = TechnicalDetails::new()
@@ -577,10 +583,10 @@ where
                     path: override_path.display().to_string(),
                     reason: probe_err.reason,
                 };
-                return Err(GitResolutionError {
-                    guidance: build_guidance(options, issue),
+                return Err(GitResolutionError::new(
+                    build_guidance(options, issue),
                     technical,
-                });
+                ));
             }
         }
     }
@@ -649,10 +655,10 @@ where
         GitResolutionIssue::NotFound
     };
 
-    Err(GitResolutionError {
-        guidance: build_guidance(options, issue),
-        technical: TechnicalDetails::default(),
-    })
+    Err(GitResolutionError::new(
+        build_guidance(options, issue),
+        TechnicalDetails::default(),
+    ))
 }
 
 fn build_guidance(options: &ResolveOptions, issue: GitResolutionIssue) -> GitInstallGuidance {
@@ -1088,5 +1094,14 @@ PRETTY_NAME="Ubuntu 24.04 LTS"
         assert!(stderr_tail.contains("loader error"));
         assert!(stderr_tail.contains("stack trace"));
         assert!(!stderr_tail.contains("secretpass"));
+    }
+
+    #[test]
+    fn resolution_error_stays_compact_for_result_large_err() {
+        assert!(
+            std::mem::size_of::<GitResolutionError>() <= 128,
+            "GitResolutionError size ({} bytes) exceeds clippy::result_large_err threshold",
+            std::mem::size_of::<GitResolutionError>()
+        );
     }
 }
