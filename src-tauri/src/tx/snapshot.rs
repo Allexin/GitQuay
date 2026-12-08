@@ -3,9 +3,9 @@
 //! Implements `docs/SPECIFICATION.md` Section 4.1 without ever executing `git stash`
 //! or mutating the working tree or live `.git/index`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 
@@ -17,9 +17,10 @@ use crate::git::{
     CancellationToken, DiffEntry, DiffStatus, GitCommand, GitRef, GitRunner, GitStatus, StatusKind,
 };
 use crate::tx::journal::{
-    create_journal_atomic, generate_tx_id, gitquay_dir, next_sequence, utc_rfc3339_now,
-    TransactionJournal, TransactionOperation, TransactionSnapshots, TransactionState,
-    TRANSACTION_JOURNAL_VERSION, TX_REF_PREFIX,
+    create_journal_atomic, delete_raw_worktree_dir, generate_tx_id, gitquay_dir, next_sequence,
+    raw_worktree_dir, sha256_hex, sync_dir, utc_rfc3339_now, RawWorktreeBackup, TransactionJournal,
+    TransactionOperation, TransactionSnapshots, TransactionState, TRANSACTION_JOURNAL_VERSION,
+    TX_REF_PREFIX,
 };
 use crate::tx::preflight::{
     check_index_lock, detect_external_git_state, resolve_git_dirs, validate_preflight_for_dirs,
@@ -27,7 +28,7 @@ use crate::tx::preflight::{
 };
 
 /// Commit message used for internal ephemeral worktree snapshot commits.
-const SNAPSHOT_COMMIT_MESSAGE: &str = "gitquay:tx-snapshot";
+pub(crate) const SNAPSHOT_COMMIT_MESSAGE: &str = "gitquay:tx-snapshot";
 
 /// Process-local per-worktree serialization locks ensuring overlapping `begin_transaction`
 /// calls for the same resolved Git directory cannot race on pre-flight checks, temp indices,
@@ -35,7 +36,7 @@ const SNAPSHOT_COMMIT_MESSAGE: &str = "gitquay:tx-snapshot";
 static WORKTREE_LOCKS: LazyLock<StdMutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
-fn worktree_lock(git_dir: &Path) -> Arc<AsyncMutex<()>> {
+pub(crate) fn worktree_lock(git_dir: &Path) -> Arc<AsyncMutex<()>> {
     let key = fs::canonicalize(git_dir)
         .or_else(|_| std::path::absolute(git_dir))
         .unwrap_or_else(|_| git_dir.to_path_buf());
@@ -218,10 +219,24 @@ pub async fn begin_transaction(
     preflight_options: PreflightOptions<'_>,
 ) -> Result<StartedTransaction, AppError> {
     let cancel = preflight_options.cancel.clone();
-    let git_dirs = resolve_git_dirs(runner, repo_path, cancel.clone()).await?;
+    let git_dirs = resolve_git_dirs(runner, repo_path, cancel).await?;
 
     let lock = worktree_lock(&git_dirs.git_dir);
     let _guard = lock.lock().await;
+
+    begin_transaction_locked(runner, repo_path, git_dirs, request, preflight_options).await
+}
+
+/// Internal entry point for [`begin_transaction`] when the caller already holds
+/// `worktree_lock(&git_dirs.git_dir)`.
+pub(crate) async fn begin_transaction_locked(
+    runner: &GitRunner,
+    repo_path: &Path,
+    git_dirs: GitDirs,
+    request: &SnapshotRequest,
+    preflight_options: PreflightOptions<'_>,
+) -> Result<StartedTransaction, AppError> {
+    let cancel = preflight_options.cancel.clone();
 
     validate_preflight_for_dirs(repo_path, &git_dirs, preflight_options.editor_guard).await?;
 
@@ -237,6 +252,7 @@ pub async fn begin_transaction(
 
     // If cancellation was requested before journal publication, clean up all confirmed refs.
     if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        let _ = delete_raw_worktree_dir(&git_dirs.git_dir, &journal.id);
         let cleanup_errors =
             cleanup_unpublished_ref_entries(runner, repo_path, &journal.pinned_ref_entries()).await;
         return Err(attach_cleanup_errors(
@@ -250,6 +266,7 @@ pub async fn begin_transaction(
     if let Err(consistency_err) =
         verify_repo_consistency(runner, repo_path, &git_dirs.git_dir, &fingerprint).await
     {
+        let _ = delete_raw_worktree_dir(&git_dirs.git_dir, &journal.id);
         let cleanup_errors =
             cleanup_unpublished_ref_entries(runner, repo_path, &journal.pinned_ref_entries()).await;
         return Err(attach_cleanup_errors(consistency_err, cleanup_errors));
@@ -261,6 +278,7 @@ pub async fn begin_transaction(
     // Recheck cancellation immediately after final verification and before publishing the journal
     // so a cancellation arriving during `verify_repo_consistency` never publishes `transaction.json`.
     if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        let _ = delete_raw_worktree_dir(&git_dirs.git_dir, &journal.id);
         let cleanup_errors =
             cleanup_unpublished_ref_entries(runner, repo_path, &journal.pinned_ref_entries()).await;
         return Err(attach_cleanup_errors(
@@ -280,6 +298,7 @@ pub async fn begin_transaction(
             ));
         }
 
+        let _ = delete_raw_worktree_dir(&git_dirs.git_dir, &journal.id);
         let cleanup_errors =
             cleanup_unpublished_ref_entries(runner, repo_path, &journal.pinned_ref_entries()).await;
         return Err(attach_cleanup_errors(publish_err.error, cleanup_errors));
@@ -392,12 +411,21 @@ pub(crate) async fn create_snapshot_internal(
     }
     .await;
 
-    finalize_tmp_index_capture(runner, repo_path, tmp_index_guard, capture_res, fingerprint).await
+    finalize_tmp_index_capture(
+        runner,
+        repo_path,
+        &abs_git_dir,
+        tmp_index_guard,
+        capture_res,
+        fingerprint,
+    )
+    .await
 }
 
 async fn finalize_tmp_index_capture(
     runner: &GitRunner,
     repo_path: &Path,
+    abs_git_dir: &Path,
     tmp_index_guard: TmpIndexGuard,
     capture_res: Result<TransactionJournal, AppError>,
     fingerprint: RepoFingerprint,
@@ -407,6 +435,7 @@ async fn finalize_tmp_index_capture(
     match (capture_res, tmp_cleanup_res) {
         (Ok(journal), Ok(())) => Ok((journal, fingerprint)),
         (Ok(journal), Err(rm_err)) => {
+            let _ = delete_raw_worktree_dir(abs_git_dir, &journal.id);
             let cleanup_errors =
                 cleanup_unpublished_ref_entries(runner, repo_path, &journal.pinned_ref_entries())
                     .await;
@@ -484,15 +513,18 @@ async fn capture_with_tmp_index(
         .map(|e| e.path.clone())
         .collect();
 
+    // Compute incoming diff once for both untracked collision detection and clean-file EOL
+    // raw-byte backup detection.
+    let incoming_diff = runner
+        .diff_name_status(repo_path, &fingerprint.head, &target_commit, cancel.clone())
+        .await?;
+
     // Identify untracked AND ignored files colliding with `originalHead..<targetCommit>`
     // or paths tracked in `originalHead` (using the captured `originalHead` OID, never live HEAD).
     let untracked_colliding = if untracked_paths.is_empty() && ignored_paths.is_empty() {
         Vec::new()
     } else {
         let case_insensitive = read_repo_ignorecase(runner, repo_path, cancel.clone()).await?;
-        let incoming_diff = runner
-            .diff_name_status(repo_path, &fingerprint.head, &target_commit, cancel.clone())
-            .await?;
         let head_paths =
             list_tree_paths(runner, repo_path, &fingerprint.head, cancel.clone()).await?;
 
@@ -546,15 +578,64 @@ async fn capture_with_tmp_index(
 
     let has_local_changes = has_tracked_changes || !untracked_colliding.is_empty();
 
-    // Verify repository consistency before creating any refs so external mutations during
-    // capture do not produce mixed-state snapshot commits or refs.
+    // Collect all regular files needing durable raw-byte backups:
+    // 1. Every dirty tracked file and colliding untracked/ignored file.
+    // 2. Any Git-clean tracked file touched by `incoming_diff` whose raw bytes may be altered
+    //    by checkout/EOL conversion (e.g. LF file under `text eol=crlf` or `core.autocrlf`).
+    let mut raw_backup_paths: BTreeSet<String> = status
+        .entries
+        .iter()
+        .filter(|e| !matches!(e.kind, StatusKind::Untracked | StatusKind::Ignored))
+        .map(|e| e.path.clone())
+        .chain(untracked_colliding.iter().cloned())
+        .collect();
+
+    let mut incoming_tracked_candidates_set: BTreeSet<String> = BTreeSet::new();
+    for entry in &incoming_diff {
+        if entry.status != DiffStatus::Added && !raw_backup_paths.contains(&entry.path) {
+            incoming_tracked_candidates_set.insert(entry.path.clone());
+        }
+        if let Some(ref old_path) = entry.old_path {
+            if !raw_backup_paths.contains(old_path) {
+                incoming_tracked_candidates_set.insert(old_path.clone());
+            }
+        }
+    }
+    let incoming_tracked_candidates: Vec<String> =
+        incoming_tracked_candidates_set.into_iter().collect();
+    if !incoming_tracked_candidates.is_empty() {
+        let convertible = find_eol_or_filter_affected_paths(
+            runner,
+            repo_path,
+            &tmp_index_str,
+            &incoming_tracked_candidates,
+            cancel.clone(),
+        )
+        .await?;
+        raw_backup_paths.extend(convertible);
+    }
+
+    // Verify repository consistency before creating any refs or raw backups so external mutations
+    // during capture do not produce mixed-state snapshot commits or refs.
     verify_repo_consistency(runner, repo_path, abs_git_dir, fingerprint).await?;
+
+    // RAII guard is initially disarmed and is ONLY armed after `fs::create_dir` creates
+    // `<git_dir>/gitquay/raw/<tx_id>` exclusively, ensuring a colliding transaction ID can
+    // never delete an existing capture's backup directory.
+    let mut raw_guard = RawBackupDirGuard::new_disarmed(abs_git_dir.to_path_buf(), tx_id.clone());
+    let raw_worktree_files = capture_durable_raw_backups(
+        repo_path,
+        abs_git_dir,
+        &tx_id,
+        &raw_backup_paths,
+        &mut raw_guard,
+    )?;
 
     // If any tracked modifications or colliding untracked/ignored files exist, capture WT_TREE,
     // WT_COMMIT, and atomically create BOTH `refs/gitquay/tx/<id>/index` and
     // `refs/gitquay/tx/<id>/worktree` in a single create-only Git ref transaction.
     let (index_ref, worktree_ref, worktree_commit) = if has_local_changes {
-        let (idx_ref, wt_ref, wt_commit) = capture_and_pin_snapshots(
+        let pinned = capture_and_pin_snapshots(
             runner,
             repo_path,
             &tmp_index_str,
@@ -565,10 +646,17 @@ async fn capture_with_tmp_index(
             cancel,
         )
         .await?;
-        (Some(idx_ref), Some(wt_ref), Some(wt_commit))
+        (
+            Some(pinned.index_ref),
+            Some(pinned.worktree_ref),
+            Some(pinned.worktree_commit),
+        )
     } else {
         (None, None, None)
     };
+
+    // Snapshot capture succeeded; hand ownership of `<git_dir>/gitquay/raw/<tx_id>` to caller.
+    raw_guard.disarm();
 
     Ok(TransactionJournal {
         version: TRANSACTION_JOURNAL_VERSION,
@@ -581,12 +669,18 @@ async fn capture_with_tmp_index(
         target_ref: request.target_ref.clone(),
         target_commit,
         has_local_changes,
+        cleanup_only: false,
+        pending_local_conflicts: Vec::new(),
+        expected_head: Some(fingerprint.head.clone()),
+        expected_review_index_tree: None,
+        pending_phase2_marker_cleanup: false,
         snapshots: TransactionSnapshots {
             index_tree,
             index_ref,
             worktree_ref,
             worktree_commit,
             untracked_colliding,
+            raw_worktree_files,
         },
     })
 }
@@ -1008,6 +1102,228 @@ async fn read_original_branch(
     }
 }
 
+struct RawBackupDirGuard {
+    git_dir: PathBuf,
+    tx_id: String,
+    armed: bool,
+}
+
+impl RawBackupDirGuard {
+    fn new_disarmed(git_dir: PathBuf, tx_id: String) -> Self {
+        Self {
+            git_dir,
+            tx_id,
+            armed: false,
+        }
+    }
+
+    fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RawBackupDirGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = delete_raw_worktree_dir(&self.git_dir, &self.tx_id);
+        }
+    }
+}
+
+/// Identifies Git-clean tracked paths in `candidates` that may be rewritten with different
+/// raw bytes on checkout/rollback due to EOL conversion (`text eol=crlf`, `core.autocrlf`)
+/// or clean/smudge filters, using a single `git ls-files --eol -z` query. Binary (`w/-text`)
+/// files without conversion are skipped so large binary assets are never copied unnecessarily.
+async fn find_eol_or_filter_affected_paths(
+    runner: &GitRunner,
+    repo_path: &Path,
+    tmp_index_str: &str,
+    candidates: &[String],
+    cancel: Option<CancellationToken>,
+) -> Result<Vec<String>, AppError> {
+    let candidate_set: HashSet<&str> = candidates.iter().map(String::as_str).collect();
+    let eol_out = runner
+        .run(
+            GitCommand::new("ls-files")
+                .cwd(repo_path)
+                .env("GIT_INDEX_FILE", tmp_index_str)
+                .args(["--eol", "-z"])
+                .stage("tx.snapshot.eol_probe")
+                .maybe_cancel_token(cancel.clone()),
+        )
+        .await?;
+
+    let autocrlf_enabled = match runner
+        .run(
+            GitCommand::new("config")
+                .cwd(repo_path)
+                .args(["--get", "core.autocrlf"])
+                .stage("tx.snapshot.eol_probe")
+                .maybe_cancel_token(cancel),
+        )
+        .await
+    {
+        Ok(out) => {
+            let v = out.stdout_str().trim().to_ascii_lowercase();
+            v == "true" || v == "input"
+        }
+        Err(err) if err.technical.exit_code == Some(1) => false,
+        Err(err) => return Err(err),
+    };
+
+    let mut affected = Vec::new();
+    for record in eol_out.stdout.split(|&b| b == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let Some(tab_pos) = record.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let meta = String::from_utf8_lossy(&record[..tab_pos]);
+        let path = String::from_utf8_lossy(&record[tab_pos + 1..]).into_owned();
+        if !candidate_set.contains(path.as_str()) {
+            continue;
+        }
+        // Skip binary files (`w/-text`) unless an explicit filter is configured.
+        if meta.contains("w/-text") && !meta.contains("filter=") {
+            continue;
+        }
+        let has_eol_attr = meta.contains("attr/text")
+            || meta.contains("eol=crlf")
+            || meta.contains("eol=lf")
+            || meta.contains("filter=")
+            || meta.contains("ident");
+        if has_eol_attr || autocrlf_enabled {
+            affected.push(path);
+        }
+    }
+    Ok(affected)
+}
+
+/// Writes exact raw unfiltered bytes for every regular file in `paths` into
+/// `<git_dir>/gitquay/raw/<tx_id>/`, fsyncing every file AND parent directories before
+/// returning integrity-checked [`RawWorktreeBackup`] metadata.
+fn capture_durable_raw_backups(
+    repo_path: &Path,
+    abs_git_dir: &Path,
+    tx_id: &str,
+    paths: &BTreeSet<String>,
+    raw_guard: &mut RawBackupDirGuard,
+) -> Result<BTreeMap<String, RawWorktreeBackup>, AppError> {
+    let mut raw_worktree_files = BTreeMap::new();
+    if paths.is_empty() {
+        return Ok(raw_worktree_files);
+    }
+
+    let raw_dir = raw_worktree_dir(abs_git_dir, tx_id)?;
+    let mut dir_created = false;
+
+    for (idx, rel_path) in paths.iter().enumerate() {
+        let full_path = repo_path.join(rel_path);
+        match fs::symlink_metadata(&full_path) {
+            Ok(meta) if meta.file_type().is_file() => {
+                if !dir_created {
+                    if let Some(parent_raw) = raw_dir.parent() {
+                        fs::create_dir_all(parent_raw).map_err(|err| {
+                            AppError::io(
+                                "tx.snapshot.raw_worktree",
+                                format!(
+                                    "Failed to create raw backup root '{}': {err}",
+                                    parent_raw.display()
+                                ),
+                                Some(parent_raw.display().to_string()),
+                            )
+                        })?;
+                    }
+                    // Create per-transaction backup directory EXCLUSIVELY so a colliding tx_id
+                    // fails cleanly without overwriting or deleting an existing capture's backups.
+                    match fs::create_dir(&raw_dir) {
+                        Ok(()) => {
+                            raw_guard.arm();
+                            dir_created = true;
+                        }
+                        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                            return Err(AppError::transaction_failed(
+                                "tx.snapshot.raw_worktree_exists",
+                                format!(
+                                    "Raw worktree backup directory '{}' already exists for transaction ID '{tx_id}'.",
+                                    raw_dir.display()
+                                ),
+                                TechnicalDetails::new().with_file_path(raw_dir.display().to_string()),
+                            ));
+                        }
+                        Err(err) => {
+                            return Err(AppError::io(
+                                "tx.snapshot.raw_worktree",
+                                format!(
+                                    "Failed to create raw worktree snapshot directory '{}': {err}",
+                                    raw_dir.display()
+                                ),
+                                Some(raw_dir.display().to_string()),
+                            ));
+                        }
+                    }
+                }
+                let raw_bytes = fs::read(&full_path).map_err(|err| {
+                    AppError::io(
+                        "tx.snapshot.raw_worktree",
+                        format!(
+                            "Failed to read file '{}' for raw byte snapshot: {err}",
+                            full_path.display()
+                        ),
+                        Some(full_path.display().to_string()),
+                    )
+                })?;
+                let file_key = format!("{idx}.bin");
+                let dest = raw_dir.join(&file_key);
+                let write_res: std::io::Result<()> = (|| {
+                    let mut f = OpenOptions::new().create_new(true).write(true).open(&dest)?;
+                    f.write_all(&raw_bytes)?;
+                    f.sync_all()?;
+                    Ok(())
+                })();
+                if let Err(err) = write_res {
+                    return Err(AppError::io(
+                        "tx.snapshot.raw_worktree",
+                        format!(
+                            "Failed to write and fsync raw byte snapshot '{}': {err}",
+                            dest.display()
+                        ),
+                        Some(dest.display().to_string()),
+                    ));
+                }
+
+                let backup = RawWorktreeBackup {
+                    file_key,
+                    byte_len: raw_bytes.len() as u64,
+                    sha256: sha256_hex(&raw_bytes),
+                };
+                raw_worktree_files.insert(rel_path.clone(), backup);
+            }
+            _ => {}
+        }
+    }
+
+    if dir_created {
+        sync_dir(&raw_dir)?;
+        if let Some(parent_raw) = raw_dir.parent() {
+            sync_dir(parent_raw)?;
+        }
+    }
+
+    Ok(raw_worktree_files)
+}
+
+struct PinnedSnapshotResult {
+    index_ref: String,
+    worktree_ref: String,
+    worktree_commit: String,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn capture_and_pin_snapshots(
     runner: &GitRunner,
@@ -1018,7 +1334,7 @@ async fn capture_and_pin_snapshots(
     index_tree: &str,
     untracked_colliding: &[String],
     cancel: Option<CancellationToken>,
-) -> Result<(String, String, String), AppError> {
+) -> Result<PinnedSnapshotResult, AppError> {
     // Stage all tracked modifications/deletions into the temporary index only.
     runner
         .run(
@@ -1117,7 +1433,11 @@ async fn capture_and_pin_snapshots(
         ));
     }
 
-    Ok((index_ref, worktree_ref, wt_commit))
+    Ok(PinnedSnapshotResult {
+        index_ref,
+        worktree_ref,
+        worktree_commit: wt_commit,
+    })
 }
 
 fn tx_cancelled_error(stage: &str) -> AppError {
@@ -1295,9 +1615,16 @@ mod tests {
             Some(tmp_path.display().to_string()),
         );
 
-        let err = finalize_tmp_index_capture(&runner, dir.path(), guard, Err(write_err), fp)
-            .await
-            .expect_err("write failure must propagate");
+        let err = finalize_tmp_index_capture(
+            &runner,
+            dir.path(),
+            dir.path(),
+            guard,
+            Err(write_err),
+            fp,
+        )
+        .await
+        .expect_err("write failure must propagate");
         assert_eq!(err.stage, "tx.snapshot.tmp_index");
         assert!(
             !tmp_path.exists(),

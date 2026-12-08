@@ -3,9 +3,10 @@
 //! Defines the strongly-typed transaction schema specified in `docs/SPECIFICATION.md`
 //! Section 4.1–4.4 and provides crash-safe atomic persistence (`tmp -> fsync -> link/rename`).
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,6 +56,19 @@ pub enum TransactionState {
     RecoveryRequired,
 }
 
+/// Integrity-checked metadata for a raw unfiltered worktree backup file stored under
+/// `<git_dir>/gitquay/raw/<tx_id>/<file_key>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RawWorktreeBackup {
+    /// Single safe filename inside `<git_dir>/gitquay/raw/<tx_id>/` (e.g. `"0.bin"`).
+    pub file_key: String,
+    /// Exact byte length of the raw backup file.
+    pub byte_len: u64,
+    /// Lowercase hex SHA-256 digest of the exact raw bytes.
+    pub sha256: String,
+}
+
 /// Immutable Git object references captured before mutating the working tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +89,11 @@ pub struct TransactionSnapshots {
     /// target diff or `originalHead` and were included in `worktree_commit`.
     #[serde(default)]
     pub untracked_colliding: Vec<String>,
+    /// Map of repository-relative path -> integrity-checked raw backup metadata under
+    /// `<git_dir>/gitquay/raw/<tx_id>/` so rollback restores exact worktree bytes even
+    /// under `text eol=crlf` or `core.autocrlf` checkout conversion.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub raw_worktree_files: BTreeMap<String, RawWorktreeBackup>,
 }
 
 /// Atomic on-disk journal describing an active Zero-Stash transaction.
@@ -97,6 +116,28 @@ pub struct TransactionJournal {
     pub target_commit: String,
     /// `true` when tracked modifications or colliding untracked/ignored files were captured.
     pub has_local_changes: bool,
+    /// `true` once all Git working-tree/index mutations for a terminal `FINALIZING` or
+    /// `ROLLING_BACK` state have finished and only unpinning `refs/gitquay/tx/*` and
+    /// deleting `transaction.json` remains.
+    #[serde(default)]
+    pub cleanup_only: bool,
+    /// Repository-relative paths that entered Phase 2 (`LOCAL_CONFLICTS`) and have not yet
+    /// been resolved through GitQuay. Used to distinguish legitimate resolution from external
+    /// `git reset --hard HEAD` discarding local edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_local_conflicts: Vec<String>,
+    /// Expected `HEAD` commit OID for the current transaction phase (`original_head` before
+    /// Phase 1 completes, or the post-merge / post-switch commit OID after Phase 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_head: Option<String>,
+    /// Expected `git write-tree` OID captured when entering `READY_TO_REVIEW`, verified before
+    /// finalizing so an external `git reset --hard HEAD` cannot finalize discarded Phase 2 edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_review_index_tree: Option<String>,
+    /// `true` only while GitQuay still needs to clean up its own Phase 2 cherry-pick markers
+    /// (`CHERRY_PICK_HEAD` / `MERGE_MSG`) after durably persisting `READY_TO_REVIEW`.
+    #[serde(default)]
+    pub pending_phase2_marker_cleanup: bool,
     pub snapshots: TransactionSnapshots,
 }
 
@@ -154,6 +195,147 @@ pub fn gitquay_dir(git_dir: &Path) -> PathBuf {
 /// Returns `<git_dir>/gitquay/transaction.json`.
 pub fn journal_path(git_dir: &Path) -> PathBuf {
     gitquay_dir(git_dir).join(TRANSACTION_JOURNAL_FILENAME)
+}
+
+/// Validates that `value` is a single safe filesystem path component (no separators,
+/// no `..`/`.` traversal, no NUL bytes, no Windows drive/stream `:` characters).
+pub fn validate_safe_path_component(value: &str, label: &str, stage: &str) -> Result<(), AppError> {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains('\0')
+        || value.contains(':')
+    {
+        return Err(AppError::transaction_failed(
+            stage,
+            format!("Invalid {label} '{value}': must be a single safe path component."),
+            TechnicalDetails::default(),
+        ));
+    }
+    let mut comps = Path::new(value).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(AppError::transaction_failed(
+            stage,
+            format!("Invalid {label} '{value}': must be a single safe path component."),
+            TechnicalDetails::default(),
+        )),
+    }
+}
+
+/// Returns `<git_dir>/gitquay/raw/<tx_id>` after validating that `tx_id` is a single safe
+/// path component so a malformed journal can never direct reads or deletion outside `raw/`.
+pub fn raw_worktree_dir(git_dir: &Path, tx_id: &str) -> Result<PathBuf, AppError> {
+    validate_safe_path_component(tx_id, "transaction ID", "tx.journal.invalid_id")?;
+    Ok(gitquay_dir(git_dir).join("raw").join(tx_id))
+}
+
+/// Deletes `<git_dir>/gitquay/raw/<tx_id>` if it exists, validating `tx_id` first.
+pub fn delete_raw_worktree_dir(git_dir: &Path, tx_id: &str) -> Result<(), AppError> {
+    let dir = raw_worktree_dir(git_dir, tx_id)?;
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(AppError::io(
+            "tx.journal.delete_raw",
+            format!(
+                "Failed to remove raw worktree snapshot directory '{}': {err}",
+                dir.display()
+            ),
+            Some(dir.display().to_string()),
+        )),
+    }
+}
+
+/// Computes the lowercase hex SHA-256 digest of `data` (FIPS 180-4, zero external crates).
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{word:08x}");
+    }
+    out
 }
 
 /// Returns a monotonic process-local sequence number for unique temp filenames.
@@ -304,7 +486,7 @@ pub fn write_journal_atomic(
         write_and_sync_temp_journal(git_dir, journal, &sync_dir)?;
 
     // File handle is dropped inside `write_and_sync_temp_journal` before rename (required on Windows).
-    if let Err(err) = fs::rename(&tmp_path, &target) {
+    if let Err(err) = rename_replacing(&tmp_path, &target) {
         let _ = fs::remove_file(&tmp_path);
         return Err(AppError::io(
             "tx.journal.rename",
@@ -316,10 +498,44 @@ pub fn write_journal_atomic(
         ));
     }
 
+    #[cfg(test)]
+    if journal.cleanup_only {
+        record_synced_dir(&git_dir.join("__CLEANUP_ONLY_CHECKPOINT__"));
+    }
+
     sync_dir(&dir)?;
     sync_dir(git_dir)?;
 
     Ok(target)
+}
+
+/// Atomically replaces `target` with `tmp_path`. On Windows, briefly retries transient
+/// `ERROR_ACCESS_DENIED` / `ERROR_SHARING_VIOLATION` caused by AV/indexer scanners holding
+/// a short read handle on `transaction.json`.
+fn rename_replacing(tmp_path: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        const MAX_ATTEMPTS: usize = 12;
+        let mut last_err = None;
+        for attempt in 0..MAX_ATTEMPTS {
+            match fs::rename(tmp_path, target) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if err.kind() == ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5 | 32)) =>
+                {
+                    last_err = Some(err);
+                    std::thread::sleep(std::time::Duration::from_millis(25 * (attempt as u64 + 1)));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| io::Error::new(ErrorKind::PermissionDenied, "rename failed")))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp_path, target)
+    }
 }
 
 fn write_and_sync_temp_journal<S>(
@@ -388,8 +604,36 @@ where
     Ok((dir, dir_created, target, tmp_path))
 }
 
+#[cfg(test)]
+static SYNCED_DIRS_LOG: std::sync::LazyLock<std::sync::Mutex<Option<Vec<PathBuf>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+#[cfg(test)]
+pub(crate) fn start_recording_synced_dirs() {
+    *SYNCED_DIRS_LOG.lock().unwrap_or_else(|p| p.into_inner()) = Some(Vec::new());
+}
+
+#[cfg(test)]
+pub(crate) fn take_recorded_synced_dirs() -> Vec<PathBuf> {
+    SYNCED_DIRS_LOG
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+fn record_synced_dir(dir: &Path) {
+    if let Some(ref mut log) = *SYNCED_DIRS_LOG.lock().unwrap_or_else(|p| p.into_inner()) {
+        log.push(dir.to_path_buf());
+    }
+}
+
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> Result<(), AppError> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), AppError> {
+    #[cfg(test)]
+    record_synced_dir(dir);
+
     let dir_handle = fs::File::open(dir).map_err(|err| {
         AppError::io(
             "tx.journal.sync_dir",
@@ -410,8 +654,68 @@ fn sync_dir(dir: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> Result<(), AppError> {
+#[cfg(windows)]
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), AppError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::GENERIC_WRITE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    #[cfg(test)]
+    record_synced_dir(dir);
+
+    // `FlushFileBuffers` (`sync_all`) requires `GENERIC_WRITE` along with
+    // `FILE_FLAG_BACKUP_SEMANTICS` for directory handles on Windows.
+    let open_res = OpenOptions::new()
+        .access_mode(GENERIC_WRITE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir);
+
+    let dir_handle = match open_res {
+        Ok(handle) => handle,
+        Err(err)
+            if err.kind() == ErrorKind::PermissionDenied
+                || matches!(err.raw_os_error(), Some(1 | 5 | 50)) =>
+        {
+            return Ok(());
+        }
+        Err(err) => {
+            return Err(AppError::io(
+                "tx.journal.sync_dir",
+                format!(
+                    "Failed to open directory '{}' for flush: {err}",
+                    dir.display()
+                ),
+                Some(dir.display().to_string()),
+            ));
+        }
+    };
+
+    match dir_handle.sync_all() {
+        Ok(()) => Ok(()),
+        Err(err)
+            if err.kind() == ErrorKind::PermissionDenied
+                || matches!(err.raw_os_error(), Some(1 | 5 | 50)) =>
+        {
+            // Some Windows filesystems or non-elevated accounts reject FlushFileBuffers
+            // even on a write-opened directory handle; fall back gracefully when rejected.
+            Ok(())
+        }
+        Err(err) => Err(AppError::io(
+            "tx.journal.sync_dir",
+            format!("Failed to flush directory '{}': {err}", dir.display()),
+            Some(dir.display().to_string()),
+        )),
+    }
+}
+
+#[cfg(all(not(unix), not(windows)))]
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), AppError> {
+    #[cfg(test)]
+    record_synced_dir(dir);
+    let _ = dir;
     Ok(())
 }
 
@@ -460,11 +764,52 @@ pub fn read_journal(git_dir: &Path) -> Result<Option<TransactionJournal>, AppErr
         ));
     }
 
+    validate_safe_path_component(&journal.id, "transaction ID", "tx.journal.invalid_id")?;
+    for backup in journal.snapshots.raw_worktree_files.values() {
+        validate_safe_path_component(
+            &backup.file_key,
+            "raw backup file key",
+            "tx.journal.invalid_backup_key",
+        )?;
+    }
+
     Ok(Some(journal))
+}
+
+#[cfg(test)]
+static DELETE_JOURNAL_FAULTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, AppError>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn arm_before_delete_journal_fault(git_dir: &Path, err: AppError) {
+    let key = fs::canonicalize(git_dir)
+        .or_else(|_| std::path::absolute(git_dir))
+        .unwrap_or_else(|_| git_dir.to_path_buf());
+    DELETE_JOURNAL_FAULTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, err);
+}
+
+#[cfg(test)]
+fn take_before_delete_journal_fault(git_dir: &Path) -> Option<AppError> {
+    let key = fs::canonicalize(git_dir)
+        .or_else(|_| std::path::absolute(git_dir))
+        .unwrap_or_else(|_| git_dir.to_path_buf());
+    DELETE_JOURNAL_FAULTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&key)
 }
 
 /// Deletes `<git_dir>/gitquay/transaction.json` if it exists.
 pub fn delete_journal(git_dir: &Path) -> Result<(), AppError> {
+    #[cfg(test)]
+    if let Some(err) = take_before_delete_journal_fault(git_dir) {
+        return Err(err);
+    }
+
     let path = journal_path(git_dir);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
@@ -529,12 +874,18 @@ mod tests {
             target_ref: "origin/feature/PROJ-42".to_string(),
             target_commit: "49484ca4a141e8d4ba778ea6c86c3caab78eac67".to_string(),
             has_local_changes: true,
+            cleanup_only: false,
+            pending_local_conflicts: Vec::new(),
+            expected_head: Some("95cc36763c49bd05229c0f0db0451fbbddacf167".to_string()),
+            expected_review_index_tree: None,
+            pending_phase2_marker_cleanup: false,
             snapshots: TransactionSnapshots {
                 index_tree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string(),
                 index_ref: Some("refs/gitquay/tx/20261208-120000-8f3a1c/index".to_string()),
                 worktree_ref: Some("refs/gitquay/tx/20261208-120000-8f3a1c/worktree".to_string()),
                 worktree_commit: Some("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2".to_string()),
                 untracked_colliding: vec!["Content/NewAsset.uasset".to_string()],
+                raw_worktree_files: BTreeMap::new(),
             },
         }
     }

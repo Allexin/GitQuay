@@ -38,6 +38,9 @@ pub enum ExternalGitStateKind {
     Merge,
     Rebase,
     CherryPick,
+    Revert,
+    Bisect,
+    Sequencer,
 }
 
 impl ExternalGitStateKind {
@@ -47,6 +50,9 @@ impl ExternalGitStateKind {
             Self::Merge => "merge",
             Self::Rebase => "rebase",
             Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+            Self::Bisect => "bisect",
+            Self::Sequencer => "sequencer operation",
         }
     }
 }
@@ -166,18 +172,49 @@ pub async fn resolve_git_dirs(
     })
 }
 
+/// Git state markers for operations that GitQuay NEVER initiates itself.
+/// Shared across preflight, snapshot revalidation, rollback, and Phase 2 marker cleanup
+/// so foreign-operation guards cannot drift.
+pub(crate) const NON_GITQUAY_GIT_STATE_MARKERS: [(&str, ExternalGitStateKind); 6] = [
+    ("REBASE_HEAD", ExternalGitStateKind::Rebase),
+    ("rebase-merge", ExternalGitStateKind::Rebase),
+    ("rebase-apply", ExternalGitStateKind::Rebase),
+    ("REVERT_HEAD", ExternalGitStateKind::Revert),
+    ("BISECT_LOG", ExternalGitStateKind::Bisect),
+    ("sequencer", ExternalGitStateKind::Sequencer),
+];
+
+/// Inspects `git_dir` for any Git state marker that GitQuay never initiates itself
+/// (`REBASE_HEAD`, `rebase-merge`, `rebase-apply`, `REVERT_HEAD`, `BISECT_LOG`, `sequencer`).
+pub(crate) fn detect_non_gitquay_git_state(
+    git_dir: &Path,
+) -> Result<Option<ExternalGitState>, AppError> {
+    detect_markers(git_dir, &NON_GITQUAY_GIT_STATE_MARKERS)
+}
+
 /// Inspects `git_dir` for external in-progress Git state markers:
-/// `MERGE_HEAD`, `REBASE_HEAD` (`rebase-merge`, `rebase-apply`), and `CHERRY_PICK_HEAD`.
+/// `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REBASE_HEAD` (`rebase-merge`, `rebase-apply`),
+/// `REVERT_HEAD`, `BISECT_LOG`, and `sequencer`.
 pub fn detect_external_git_state(git_dir: &Path) -> Result<Option<ExternalGitState>, AppError> {
-    const MARKERS: [(&str, ExternalGitStateKind); 5] = [
+    const ALL_MARKERS: [(&str, ExternalGitStateKind); 8] = [
         ("MERGE_HEAD", ExternalGitStateKind::Merge),
         ("REBASE_HEAD", ExternalGitStateKind::Rebase),
         ("rebase-merge", ExternalGitStateKind::Rebase),
         ("rebase-apply", ExternalGitStateKind::Rebase),
         ("CHERRY_PICK_HEAD", ExternalGitStateKind::CherryPick),
+        ("REVERT_HEAD", ExternalGitStateKind::Revert),
+        ("BISECT_LOG", ExternalGitStateKind::Bisect),
+        ("sequencer", ExternalGitStateKind::Sequencer),
     ];
 
-    for (marker, kind) in MARKERS {
+    detect_markers(git_dir, &ALL_MARKERS)
+}
+
+fn detect_markers(
+    git_dir: &Path,
+    markers: &[(&str, ExternalGitStateKind)],
+) -> Result<Option<ExternalGitState>, AppError> {
+    for &(marker, kind) in markers {
         let candidate = git_dir.join(marker);
         match std::fs::symlink_metadata(&candidate) {
             Ok(_) => {
