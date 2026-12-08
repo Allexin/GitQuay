@@ -323,10 +323,11 @@ All Git commands run via a dedicated async `GitRunner` in Rust:
   - LFS Locks: `git lfs locks --json`
 - **Large File Lists:** Always pass paths via `--pathspec-from-file=- --pathspec-file-nul` over `stdin` (zero Windows command-line length limits).
 - **Progress Parsing:** Parse `--progress` percentages from `stderr` into structured progress events without treating them as errors.
-- **On-Demand Portable Git Provisioning:**
-  - GitQuay releases stay lightweight (~15–20 MB) by **not** bundling `MinimalGit` inside every release installer.
-  - Resolution order: (1) user-configured Git path, (2) managed portable Git cached in `%AppData%/GitQuay/tools/git/`, (3) system `git` on `PATH` (verifying version >= 2.30 and `git-lfs`).
-  - If no suitable Git is found, GitQuay automatically downloads & verifies (SHA-256) official MinGit + `git-lfs` into `%AppData%/GitQuay/tools/git/` once with a progress bar, shared across all future GitQuay updates.
+- **Git Resolution & Platform Provisioning:**
+  - GitQuay releases stay lightweight (~15–20 MB) by **not** bundling `MinimalGit` inside release installers.
+  - **Windows:** Resolution order: (1) user-configured Git path, (2) managed portable Git cached in `%AppData%/GitQuay/tools/git/`, (3) system `git` on `PATH` (verifying version >= 2.30 and `git-lfs`). If no suitable Git is found, GitQuay automatically downloads & verifies (SHA-256) official MinGit + `git-lfs` into `%AppData%/GitQuay/tools/git/` once with a progress bar, shared across all future GitQuay updates.
+  - **Linux:** Uses system `git` (>= 2.30) and `git-lfs` — never downloads a portable MinGit binary. `.deb` and `.rpm` packages declare `git` (and `git-lfs`) as package dependencies so distro package managers install them automatically. For `.AppImage` or manual installs where `git`/`git-lfs` is missing or too old, GitQuay shows a structured setup screen with the exact distro command detected from `/etc/os-release` (`apt`, `dnf`, `pacman`, `zypper`), a *Copy Command* button, *Recheck*, and a manual path override.
+  - **macOS:** Uses user-configured Git path or system/Homebrew `git` (>= 2.30), offering `xcode-select --install` / `brew install git git-lfs` guidance if missing.
   - Never deletes `etc/gitconfig` and never silently disables `http.sslVerify`.
 
 ---
