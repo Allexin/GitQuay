@@ -1,4 +1,11 @@
-import type { AppError, ErrorCategory, RecoveryAction, TechnicalDetails } from "../bindings";
+import type {
+  AppError,
+  ErrorCategory,
+  LockingAppType,
+  LockingProcessInfo,
+  RecoveryAction,
+  TechnicalDetails,
+} from "../bindings";
 import { MESSAGES } from "../i18n/messages";
 
 const VALID_ERROR_CATEGORIES: ReadonlySet<string> = new Set<ErrorCategory>([
@@ -6,36 +13,86 @@ const VALID_ERROR_CATEGORIES: ReadonlySet<string> = new Set<ErrorCategory>([
   "GIT_AUTH_SSH",
   "GIT_AUTH_HTTPS",
   "GIT_PUSH_REJECTED",
+  "GIT_COMMAND_FAILED",
   "FS_FILE_LOCKED",
   "EDITOR_RUNNING",
   "TRANSACTION_FAILED",
+  "NETWORK",
+  "IO",
+  "KEYRING",
+  "PLATFORM",
+  "CANCELLED",
   "INVALID_INPUT",
   "INTERNAL",
+]);
+
+const VALID_LOCKING_APP_TYPES: ReadonlySet<string> = new Set<LockingAppType>([
+  "UNKNOWN",
+  "MAIN_WINDOW",
+  "OTHER_WINDOW",
+  "SERVICE",
+  "EXPLORER",
+  "CONSOLE",
+  "CRITICAL",
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function isLockingProcessInfo(value: unknown): value is LockingProcessInfo {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.pid === "number" &&
+    typeof value.name === "string" &&
+    typeof value.appType === "string" &&
+    VALID_LOCKING_APP_TYPES.has(value.appType) &&
+    (value.serviceShortName === null || typeof value.serviceShortName === "string")
+  );
+}
+
 function isTechnicalDetails(value: unknown): value is TechnicalDetails {
   if (!isRecord(value)) return false;
+  const lockingProcessesValid =
+    value.lockingProcesses === undefined ||
+    (Array.isArray(value.lockingProcesses) &&
+      value.lockingProcesses.every(isLockingProcessInfo));
+
   return (
     (value.command === null || typeof value.command === "string") &&
     (value.exitCode === null || typeof value.exitCode === "number") &&
     (value.stdoutTail === null || typeof value.stdoutTail === "string") &&
     (value.stderrTail === null || typeof value.stderrTail === "string") &&
     (value.filePath === null || typeof value.filePath === "string") &&
-    (value.lockingProcess === null || typeof value.lockingProcess === "string")
+    (value.lockingProcess === null || typeof value.lockingProcess === "string") &&
+    lockingProcessesValid
   );
 }
 
 function isRecoveryAction(value: unknown): value is RecoveryAction {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.id === "string" &&
-    typeof value.label === "string" &&
-    (value.description === null || typeof value.description === "string")
-  );
+  if (!isRecord(value) || typeof value.kind !== "string") return false;
+  switch (value.kind) {
+    case "RETRY":
+    case "OPEN_SSH_KEY_MANAGER":
+    case "COPY_SSH_PUBLIC_KEY":
+    case "UPDATE_FROM_SERVER":
+    case "ROLLBACK_TRANSACTION":
+    case "COPY_DIAGNOSTIC_BUNDLE":
+      return true;
+    case "TRUST_REPOSITORY":
+      return typeof value.repoPath === "string";
+    case "OPEN_URL":
+      return typeof value.label === "string" && typeof value.url === "string";
+    case "FOCUS_EDITOR":
+      return (
+        (value.pid === null || typeof value.pid === "number") &&
+        typeof value.processName === "string"
+      );
+    case "OPEN_SETTINGS":
+      return value.section === null || typeof value.section === "string";
+    default:
+      return false;
+  }
 }
 
 /**
@@ -96,6 +153,7 @@ export function normalizeIpcError(
         stderrTail: null,
         filePath: null,
         lockingProcess: null,
+        lockingProcesses: [],
       },
       recoveryActions: [],
       recoverable: false,

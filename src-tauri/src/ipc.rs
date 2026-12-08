@@ -12,14 +12,29 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![commands::get_app_info])
 }
 
-/// Exports TypeScript bindings for all registered commands to `output_path`.
+/// Exports TypeScript bindings for all registered commands to `output_path`,
+/// stripping trailing horizontal whitespace per line so `git diff --check` stays clean.
 pub fn export_typescript_bindings(output_path: impl AsRef<Path>) -> Result<(), String> {
+    let output_path = output_path.as_ref();
     build_specta_builder()
         .export(
             Typescript::default().header("// @ts-nocheck\n"),
             output_path,
         )
-        .map_err(|err| format!("Failed to export TypeScript bindings: {err}"))
+        .map_err(|err| format!("Failed to export TypeScript bindings: {err}"))?;
+
+    let raw = std::fs::read_to_string(output_path)
+        .map_err(|err| format!("Failed to read exported TypeScript bindings: {err}"))?;
+    let mut normalized = raw
+        .replace("\r\n", "\n")
+        .lines()
+        .map(|line| line.trim_end_matches([' ', '\t']))
+        .collect::<Vec<_>>()
+        .join("\n");
+    normalized.push('\n');
+
+    std::fs::write(output_path, normalized)
+        .map_err(|err| format!("Failed to normalize exported TypeScript bindings: {err}"))
 }
 
 #[cfg(test)]

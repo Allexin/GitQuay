@@ -31,6 +31,9 @@ async getAppInfo() : Promise<Result<AppInfo, AppError>> {
 
 /**
  * Structured error returned by all GitQuay Tauri commands.
+ *
+ * Custom [`Serialize`] guarantees that every field (`title`, `message`, `technical`,
+ * `recovery_actions`) is sanitized before crossing the IPC boundary.
  */
 export type AppError = { category: ErrorCategory; stage: string; title: string; message: string; technical: TechnicalDetails; recoveryActions: RecoveryAction[]; recoverable: boolean }
 /**
@@ -40,15 +43,72 @@ export type AppInfo = { name: string; version: string; os: string; arch: string 
 /**
  * High-level error classification for UI presentation and recovery routing.
  */
-export type ErrorCategory = "GIT_REPO_OWNERSHIP" | "GIT_AUTH_SSH" | "GIT_AUTH_HTTPS" | "GIT_PUSH_REJECTED" | "FS_FILE_LOCKED" | "EDITOR_RUNNING" | "TRANSACTION_FAILED" | "INVALID_INPUT" | "INTERNAL"
+export type ErrorCategory = "GIT_REPO_OWNERSHIP" | "GIT_AUTH_SSH" | "GIT_AUTH_HTTPS" | "GIT_PUSH_REJECTED" | "GIT_COMMAND_FAILED" | "FS_FILE_LOCKED" | "EDITOR_RUNNING" | "TRANSACTION_FAILED" | "NETWORK" | "IO" | "KEYRING" | "PLATFORM" | "CANCELLED" | "INVALID_INPUT" | "INTERNAL"
 /**
- * Actionable recovery hint that the UI can present to the user.
+ * Classification of an OS process holding a lock on a file.
+ *
+ * On Windows this maps directly from Win32 Restart Manager `RM_APP_TYPE`.
  */
-export type RecoveryAction = { id: string; label: string; description: string | null }
+export type LockingAppType = "UNKNOWN" | "MAIN_WINDOW" | "OTHER_WINDOW" | "SERVICE" | "EXPLORER" | "CONSOLE" | "CRITICAL"
+/**
+ * Details about a single OS process holding a lock on a file.
+ */
+export type LockingProcessInfo = { pid: number; name: string; appType: LockingAppType; serviceShortName: string | null }
+/**
+ * Structured, actionable recovery option presented by the UI for an [`AppError`].
+ *
+ * Variants mirror the built-in recovery flows in `docs/SPECIFICATION.md` Section 6.
+ * Custom [`Serialize`] ensures string payloads (such as URLs or paths) are always redacted
+ * before leaving the backend.
+ */
+export type RecoveryAction =
+/**
+ * Retry the failed operation.
+ */
+{ kind: "RETRY" } |
+/**
+ * Trust the repository by adding it to Git's `safe.directory`.
+ */
+{ kind: "TRUST_REPOSITORY"; repoPath: string } |
+/**
+ * Open the SSH key manager dialog.
+ */
+{ kind: "OPEN_SSH_KEY_MANAGER" } |
+/**
+ * Copy the user's SSH public key to the clipboard.
+ */
+{ kind: "COPY_SSH_PUBLIC_KEY" } |
+/**
+ * Open an external URL (e.g., provider SSH settings or documentation).
+ */
+{ kind: "OPEN_URL"; label: string; url: string } |
+/**
+ * Run "Update from Server" (Pull) before retrying a rejected push.
+ */
+{ kind: "UPDATE_FROM_SERVER" } |
+/**
+ * Focus the running editor window.
+ */
+{ kind: "FOCUS_EDITOR"; pid: number | null; processName: string } |
+/**
+ * Safely roll back an active or interrupted Zero-Stash transaction.
+ */
+{ kind: "ROLLBACK_TRANSACTION" } |
+/**
+ * Copy a secret-redacted diagnostic bundle to the clipboard.
+ */
+{ kind: "COPY_DIAGNOSTIC_BUNDLE" } |
+/**
+ * Open GitQuay settings at an optional section.
+ */
+{ kind: "OPEN_SETTINGS"; section: string | null }
 /**
  * Sanitized technical diagnostics attached to an [`AppError`].
+ *
+ * Custom [`Serialize`] enforces secret redaction and tail truncation at the IPC boundary
+ * even when fields are populated or mutated directly.
  */
-export type TechnicalDetails = { command: string | null; exitCode: number | null; stdoutTail: string | null; stderrTail: string | null; filePath: string | null; lockingProcess: string | null }
+export type TechnicalDetails = { command: string | null; exitCode: number | null; stdoutTail: string | null; stderrTail: string | null; filePath: string | null; lockingProcess: string | null; lockingProcesses?: LockingProcessInfo[] }
 
 /** tauri-specta globals **/
 
