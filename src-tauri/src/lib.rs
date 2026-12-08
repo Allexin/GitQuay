@@ -2,10 +2,13 @@
 
 pub mod cli;
 pub mod commands;
+pub mod config;
 pub mod error;
 pub mod git;
 pub mod ipc;
+pub mod migration;
 pub mod platform;
+pub mod project;
 pub mod tx;
 
 use crate::error::AppError;
