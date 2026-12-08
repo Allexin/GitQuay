@@ -357,11 +357,9 @@ impl ProjectFsWatcher {
                             event.kind,
                             EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
                         ) && is_real_dir(&path)
+                            && classify_watched_path(&cb_repo, &cb_git, &cb_common, &path).is_some()
                         {
-                            if classify_watched_path(&cb_repo, &cb_git, &cb_common, &path).is_some()
-                            {
-                                let _ = tx.send(WatcherMessage::NewDir(path.clone()));
-                            }
+                            let _ = tx.send(WatcherMessage::NewDir(path.clone()));
                         }
 
                         if let Some(kind) =
