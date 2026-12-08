@@ -167,6 +167,15 @@ impl ProjectHandle {
     {
         self.core.run_background(operation, f).await
     }
+
+    /// Serializes per-project `.git/gitquay/ignore` read-modify-write updates.
+    pub async fn with_local_ignore_lock<F, Fut, T>(&self, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, AppError>>,
+    {
+        self.core.with_local_ignore_lock(f).await
+    }
 }
 
 /// Owned per-project actor supervising its dual-lane core, FS watcher, and remote poller.

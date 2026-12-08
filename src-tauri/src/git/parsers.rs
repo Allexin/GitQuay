@@ -716,6 +716,11 @@ pub fn parse_push_porcelain(stdout: &str) -> Result<PushResult, AppError> {
             result.done = true;
             continue;
         }
+        // `git push --porcelain --set-upstream` prints an informational tracking confirmation
+        // line (`branch '<name>' set up to track '<upstream>'.`) on stdout after `Done`.
+        if is_set_upstream_confirmation_line(line) {
+            continue;
+        }
 
         // Porcelain format: <flag>\t<from>:<to>\t<summary>
         let parts: Vec<&str> = line.splitn(3, '\t').collect();
@@ -756,6 +761,11 @@ pub fn parse_push_porcelain(stdout: &str) -> Result<PushResult, AppError> {
     }
 
     Ok(result)
+}
+
+fn is_set_upstream_confirmation_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.starts_with("branch '") && lower.contains("' set up to track ")
 }
 
 fn parse_push_oid_range(summary: &str) -> (Option<String>, Option<String>) {
@@ -995,6 +1005,22 @@ Done
         assert_eq!(res.updates[1].summary, "[rejected] (non-fast-forward)");
 
         assert_eq!(res.updates[2].flag, PushFlag::UpToDate);
+    }
+
+    #[test]
+    fn parses_push_porcelain_with_set_upstream_tracking_confirmation() {
+        let stdout = "\
+To /tmp/origin.git
+*\trefs/heads/feature/GQ-777:refs/heads/feature/GQ-777\t[new branch]
+Done
+branch 'feature/GQ-777' set up to track 'origin/feature/GQ-777'.
+";
+        let res = parse_push_porcelain(stdout).expect("push --set-upstream porcelain should parse");
+        assert!(res.done);
+        assert_eq!(res.updates.len(), 1);
+        assert_eq!(res.updates[0].flag, PushFlag::NewRef);
+        assert_eq!(res.updates[0].local_ref, "refs/heads/feature/GQ-777");
+        assert_eq!(res.updates[0].remote_ref, "refs/heads/feature/GQ-777");
     }
 
     #[test]

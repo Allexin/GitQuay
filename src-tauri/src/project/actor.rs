@@ -53,6 +53,8 @@ pub struct ProjectActorCore {
     git_dirs: GitDirs,
     /// Serializes or rejects concurrent exclusive mutations.
     mutation_gate: AsyncMutex<()>,
+    /// Serializes per-project `.git/gitquay/ignore` read-modify-write updates.
+    local_ignore_lock: AsyncMutex<()>,
     /// Write lock = Exclusive Mutation Lane; Read lock = Background Read-Only Lane.
     lane_lock: Arc<RwLock<()>>,
     /// Fast lock-free check indicating whether a mutation is active or waiting to acquire the lane.
@@ -87,6 +89,7 @@ impl ProjectActorCore {
             repo_path: repo_path.into(),
             git_dirs,
             mutation_gate: AsyncMutex::new(()),
+            local_ignore_lock: AsyncMutex::new(()),
             lane_lock: Arc::new(RwLock::new(())),
             mutation_active: AtomicBool::new(false),
             active_mutation: Mutex::new(None),
@@ -438,6 +441,45 @@ impl ProjectActorCore {
         }
 
         f(op_token).await
+    }
+
+    /// Serializes per-project `.git/gitquay/ignore` read-modify-write updates so overlapping
+    /// requests never overwrite each other's edits.
+    pub async fn with_local_ignore_lock<F, Fut, T>(&self, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, AppError>>,
+    {
+        if self.shutdown_token.is_cancelled() {
+            return Err(AppError::new(
+                ErrorCategory::Cancelled,
+                "project.local_ignore.closed",
+                "Project Closed",
+                format!(
+                    "Cannot update Local Ignore because project '{}' is closing.",
+                    self.project_id
+                ),
+                TechnicalDetails::default(),
+                Vec::new(),
+                false,
+            ));
+        }
+        let _guard = self.local_ignore_lock.lock().await;
+        if self.shutdown_token.is_cancelled() {
+            return Err(AppError::new(
+                ErrorCategory::Cancelled,
+                "project.local_ignore.closed",
+                "Project Closed",
+                format!(
+                    "Cannot update Local Ignore because project '{}' is closing.",
+                    self.project_id
+                ),
+                TechnicalDetails::default(),
+                Vec::new(),
+                false,
+            ));
+        }
+        f().await
     }
 
     /// Signals actor shutdown (closing admission for both lanes), cancels all background

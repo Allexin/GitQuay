@@ -9,7 +9,20 @@ use crate::commands;
 
 /// Builds the configured `tauri-specta` builder with all registered IPC commands.
 pub fn build_specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![commands::get_app_info])
+    Builder::<tauri::Wry>::new().commands(collect_commands![
+        commands::get_app_info,
+        commands::list_local_changes,
+        commands::get_file_diff,
+        commands::launch_file_diff,
+        commands::list_local_ignore,
+        commands::add_local_ignore,
+        commands::remove_local_ignore,
+        commands::suggest_commit_prefix,
+        commands::commit_only,
+        commands::commit_and_push,
+        commands::push_unpushed,
+        commands::revert_local_changes,
+    ])
 }
 
 /// Exports TypeScript bindings for all registered commands to `output_path`,
@@ -43,25 +56,38 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn exports_typescript_bindings_with_get_app_info() {
+    fn exports_typescript_bindings_with_registered_commands() {
         let dir = tempfile::tempdir().expect("tempdir should be created");
         let output = dir.path().join("bindings.ts");
 
         export_typescript_bindings(&output).expect("bindings export should succeed");
 
         let generated = std::fs::read_to_string(&output).expect("bindings file should be readable");
-        assert!(
-            generated.contains("getAppInfo"),
-            "generated bindings should expose getAppInfo"
-        );
-        assert!(
-            generated.contains("AppInfo"),
-            "generated bindings should define AppInfo"
-        );
-        assert!(
-            generated.contains("AppError"),
-            "generated bindings should define AppError"
-        );
+        for expected in [
+            "getAppInfo",
+            "listLocalChanges",
+            "getFileDiff",
+            "launchFileDiff",
+            "listLocalIgnore",
+            "addLocalIgnore",
+            "removeLocalIgnore",
+            "suggestCommitPrefix",
+            "commitOnly",
+            "commitAndPush",
+            "pushUnpushed",
+            "revertLocalChanges",
+            "AppInfo",
+            "AppError",
+            "LocalChangesResponse",
+            "CommitResult",
+            "PushUnpushedResult",
+            "RevertLocalChangesResult",
+        ] {
+            assert!(
+                generated.contains(expected),
+                "generated bindings should expose {expected}"
+            );
+        }
     }
 
     #[test]

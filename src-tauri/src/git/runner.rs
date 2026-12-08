@@ -310,10 +310,24 @@ impl GitOutput {
     }
 }
 
+/// Test-only callback notified on every [`GitRunner::run`] invocation with `(subcommand, full_args)`.
+#[cfg(test)]
+pub type CommandObserver = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
+
 /// Dedicated async Git plumbing runner.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GitRunner {
     git_exe: PathBuf,
+    #[cfg(test)]
+    command_observer: Option<CommandObserver>,
+}
+
+impl std::fmt::Debug for GitRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitRunner")
+            .field("git_exe", &self.git_exe)
+            .finish()
+    }
 }
 
 impl GitRunner {
@@ -321,6 +335,8 @@ impl GitRunner {
     pub fn new(git_exe: impl Into<PathBuf>) -> Self {
         Self {
             git_exe: git_exe.into(),
+            #[cfg(test)]
+            command_observer: None,
         }
     }
 
@@ -328,7 +344,17 @@ impl GitRunner {
     pub fn from_resolved(resolved: &ResolvedGit) -> Self {
         Self {
             git_exe: resolved.executable.clone(),
+            #[cfg(test)]
+            command_observer: None,
         }
+    }
+
+    /// Attaches a test-only command observer notified before every Git invocation (including
+    /// forbidden subcommands such as `stash`), enabling command-level invariant assertions.
+    #[cfg(test)]
+    pub fn with_command_observer(mut self, observer: CommandObserver) -> Self {
+        self.command_observer = Some(observer);
+        self
     }
 
     /// Resolves a compatible Git installation on the host and constructs a [`GitRunner`].
@@ -347,6 +373,12 @@ impl GitRunner {
     /// and process-tree cancellation support.
     pub async fn run(&self, command: GitCommand) -> Result<GitOutput, AppError> {
         let stage = command.stage.clone();
+        let full_args = command.build_args();
+
+        #[cfg(test)]
+        if let Some(observer) = &self.command_observer {
+            observer(&command.subcommand, &full_args);
+        }
 
         // Hard architectural invariant: GitQuay must never invoke `git stash`.
         if command.subcommand.eq_ignore_ascii_case("stash") {
@@ -356,7 +388,6 @@ impl GitRunner {
             ));
         }
 
-        let full_args = command.build_args();
         let command_preview = format_command_preview(&self.git_exe, &full_args);
 
         if let Some(ref token) = command.cancel_token {

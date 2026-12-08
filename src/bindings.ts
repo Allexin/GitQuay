@@ -16,6 +16,132 @@ async getAppInfo() : Promise<Result<AppInfo, AppError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Lists categorized working-tree changes (`Content`, `Source`, `Other`, `LocalIgnore`),
+ * branch metadata, local ignore paths, and suggested commit message prefix.
+ */
+async listLocalChanges(projectId: string) : Promise<Result<LocalChangesResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_local_changes", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Retrieves an inline unified text diff preview for a single working-tree file along with
+ * adapter-resolved external/engine diff tool metadata.
+ */
+async getFileDiff(request: FileDiffRequest) : Promise<Result<FileDiffResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_file_diff", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Launches an external or engine-native diff tool for a repository file via `EngineAdapter`.
+ */
+async launchFileDiff(request: LaunchFileDiffRequest) : Promise<Result<LaunchFileDiffResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("launch_file_diff", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists repository-relative paths currently stored in `.git/gitquay/ignore`.
+ */
+async listLocalIgnore(projectId: string) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_local_ignore", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Adds repository-relative paths to `.git/gitquay/ignore` without modifying `.gitignore`.
+ */
+async addLocalIgnore(request: LocalIgnoreUpdateRequest) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_local_ignore", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Removes repository-relative paths from `.git/gitquay/ignore` without modifying `.gitignore`.
+ */
+async removeLocalIgnore(request: LocalIgnoreUpdateRequest) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_local_ignore", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Suggests an optional commit message prefix derived from the current branch or explicit task key.
+ */
+async suggestCommitPrefix(projectId: string, taskKey: string | null) : Promise<Result<CommitPrefixSuggestion, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("suggest_commit_prefix", { projectId, taskKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Stages only the selected paths via NUL-delimited stdin pathspecs and creates a local commit.
+ */
+async commitOnly(request: CommitRequest) : Promise<Result<CommitResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("commit_only", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Commits the selected paths locally and pushes to the tracking/remote branch, surfacing a
+ * structured `GIT_PUSH_REJECTED` error with `UpdateFromServer` recovery on non-FF rejection.
+ */
+async commitAndPush(request: CommitAndPushRequest) : Promise<Result<CommitAndPushResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("commit_and_push", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Pushes existing unpushed commits using `git push --porcelain`, surfacing explicit non-FF
+ * rejections with `RecoveryAction::UpdateFromServer`.
+ */
+async pushUnpushed(request: PushUnpushedRequest) : Promise<Result<PushUnpushedResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("push_unpushed", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Batch reverts tracked files and deletes untracked files, guarded by explicit confirmation
+ * and the project's `EngineAdapter::is_editor_running` check (never using `git stash`).
+ */
+async revertLocalChanges(request: RevertLocalChangesRequest) : Promise<Result<RevertLocalChangesResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("revert_local_changes", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -41,9 +167,230 @@ export type AppError = { category: ErrorCategory; stage: string; title: string; 
  */
 export type AppInfo = { name: string; version: string; os: string; arch: string }
 /**
+ * Branch metadata parsed from `# branch.*` porcelain v2 headers.
+ */
+export type BranchHeader = {
+/**
+ * Current HEAD commit OID, or `None` on an unborn/initial branch.
+ */
+oid: string | null;
+/**
+ * Current branch name, or `None` when HEAD is detached.
+ */
+head: string | null;
+/**
+ * Upstream tracking ref (e.g., `origin/main`), if configured.
+ */
+upstream: string | null;
+/**
+ * Commits ahead of upstream (`None` when no upstream or `--no-ahead-behind` reported `+?`).
+ */
+ahead: number | null;
+/**
+ * Commits behind upstream (`None` when no upstream or `--no-ahead-behind` reported `-?`).
+ */
+behind: number | null;
+/**
+ * `true` when HEAD is detached (`# branch.head (detached)`).
+ */
+detached: boolean;
+/**
+ * `true` when the repository has no commits yet (`# branch.oid (initial)`).
+ */
+initial: boolean }
+/**
+ * UI grouping category for a working-tree change (`docs/SPECIFICATION.md` §2.1 & §9.2).
+ */
+export type ChangeCategory = "CONTENT" | "SOURCE" | "OTHER" | "LOCAL_IGNORE"
+/**
+ * Request payload for [`commit_and_push`].
+ */
+export type CommitAndPushRequest = { projectId: string; message: string; paths?: string[] | null; autoPrefix?: boolean | null; taskKey?: string | null; commitPrefix?: string | null; remote?: string | null; setUpstreamIfMissing?: boolean }
+/**
+ * Combined outcome returned by [`commit_and_push`].
+ */
+export type CommitAndPushResult = { commit: CommitResult; push: PushUnpushedResult }
+/**
+ * Suggested commit message prefix metadata derived from the current branch or explicit task key.
+ */
+export type CommitPrefixSuggestion = { projectId: string; branch?: string | null; taskKey?: string | null; prefix?: string | null; autoPrefixEnabled: boolean }
+/**
+ * Request payload for [`commit_only`].
+ */
+export type CommitRequest = { projectId: string; message: string;
+/**
+ * Explicit list of repository-relative paths to stage & commit.
+ *
+ * When `None`, defaults to all working-tree changes EXCEPT paths in `.git/gitquay/ignore`.
+ * When `Some(paths)`, stages & commits ONLY those exact paths (allowing explicit opt-in of
+ * locally ignored paths when deliberately selected by the user).
+ */
+paths?: string[] | null;
+/**
+ * Overrides `AppSettings::auto_prefix_commit_message` for this commit when set.
+ */
+autoPrefix?: boolean | null;
+/**
+ * Optional explicit task key (e.g., `"PROJ-123"`) used instead of parsing the branch name.
+ */
+taskKey?: string | null;
+/**
+ * Optional explicit commit prefix override (e.g., `"Fixes #42 "` from a task tracker).
+ */
+commitPrefix?: string | null }
+/**
+ * Outcome returned by [`commit_only`].
+ */
+export type CommitResult = { projectId: string; commitHash: string; shortHash: string; branch?: string | null; message: string; appliedPrefix?: string | null; committedPaths: string[] }
+/**
+ * Resolved diff/merge tool descriptor for a specific repository file.
+ */
+export type DiffMergeTool = { kind: DiffMergeToolKind;
+/**
+ * Configured external diff tool or `gitquay merge-proxy` diff descriptor.
+ */
+diffCommand?: string | null;
+/**
+ * Configured external merge tool or `gitquay merge-proxy` merge descriptor.
+ */
+mergeCommand?: string | null;
+/**
+ * Indicates that a live running engine editor plugin may handle instant diffing.
+ */
+supportsLiveEditorDiff: boolean;
+/**
+ * Resolved engine editor executable path for headless `merge-proxy` invocations.
+ */
+editorExe?: string | null;
+/**
+ * Project descriptor file path passed to engine diff/merge tooling.
+ */
+projectFile?: string | null;
+/**
+ * Non-blocking warning if engine-specific tooling is currently unresolved.
+ */
+warning?: string | null }
+/**
+ * Kind of diff/merge tool resolved for a given file path.
+ */
+export type DiffMergeToolKind =
+/**
+ * Standard inline or external text diff/merge tool.
+ */
+"TEXT" |
+/**
+ * Unreal Engine binary asset (`.uasset` / `.umap`) diff/merge via live Editor plugin or
+ * `gitquay merge-proxy`.
+ */
+"UNREAL_ASSET"
+/**
  * High-level error classification for UI presentation and recovery routing.
  */
 export type ErrorCategory = "GIT_REPO_OWNERSHIP" | "GIT_AUTH_SSH" | "GIT_AUTH_HTTPS" | "GIT_PUSH_REJECTED" | "GIT_COMMAND_FAILED" | "FS_FILE_LOCKED" | "EDITOR_RUNNING" | "TRANSACTION_FAILED" | "NETWORK" | "IO" | "KEYRING" | "PLATFORM" | "CANCELLED" | "INVALID_INPUT" | "INTERNAL"
+/**
+ * Request payload for retrieving an inline text diff for a single repository file.
+ */
+export type FileDiffRequest = { projectId: string; path: string; scope?: FileDiffScope }
+/**
+ * Inline text diff preview plus resolved external/engine diff tool metadata.
+ */
+export type FileDiffResponse = { path: string; scope: FileDiffScope; patch: string; isBinary: boolean; isUntracked: boolean; truncated: boolean; diffTool: DiffMergeTool }
+/**
+ * Scope selector for inline text diff retrieval.
+ */
+export type FileDiffScope =
+/**
+ * Diff working-tree and staged changes against `HEAD` (default for Commit view).
+ */
+"HEAD" |
+/**
+ * Diff staged index changes against `HEAD` (`git diff --cached`).
+ */
+"STAGED" |
+/**
+ * Diff unstaged working-tree changes against the index (`git diff`).
+ */
+"UNSTAGED"
+/**
+ * Mechanism selected to launch the external/engine diff.
+ */
+export type LaunchDiffMethod =
+/**
+ * Diffed live inside a running Unreal Editor via `GitQuayEditorPlugin`.
+ */
+"LIVE_UNREAL_EDITOR_PLUGIN" |
+/**
+ * Launched headless `gitquay merge-proxy --mode diff` wrapping `UnrealEditor`.
+ */
+"UNREAL_MERGE_PROXY" |
+/**
+ * Launched the user-configured external text diff tool.
+ */
+"EXTERNAL_DIFF_TOOL"
+/**
+ * Request payload for launching an external or engine-native diff for a repository file.
+ */
+export type LaunchFileDiffRequest = { projectId: string; path: string }
+/**
+ * Outcome returned when launching an external or engine diff tool.
+ */
+export type LaunchFileDiffResult = { projectId: string; path: string; method: LaunchDiffMethod; diffTool: DiffMergeTool; pid?: number | null }
+/**
+ * Single working-tree entry returned by [`list_local_changes`].
+ */
+export type LocalChangeItem = {
+/**
+ * Current repository-relative path (forward-slash normalized).
+ */
+path: string;
+/**
+ * Original path when `kind == StatusKind::RenamedOrCopied`.
+ */
+origPath?: string | null; kind: StatusKind;
+/**
+ * Two-character Git porcelain v2 `XY` code (e.g. `"M."`, `".M"`, `"MM"`, `"??"`, `"UU"`).
+ */
+xy: string;
+/**
+ * Staged (index) status character (`X`).
+ */
+indexStatus: string;
+/**
+ * Unstaged (worktree) status character (`Y`).
+ */
+worktreeStatus: string; staged: boolean; unstaged: boolean; isUntracked: boolean; isUnmerged: boolean;
+/**
+ * `true` for engine binary assets (e.g., `.uasset` / `.umap`) handled via engine diff tools.
+ */
+isBinaryAsset: boolean; category: ChangeCategory;
+/**
+ * `true` when this path is matched by `.git/gitquay/ignore`.
+ */
+isLocallyIgnored: boolean;
+/**
+ * Default checkbox selection state for Commit UI (`false` when locally ignored or unmerged).
+ */
+defaultSelected: boolean;
+/**
+ * Rename/copy similarity score (`0..=100`), if applicable.
+ */
+score?: number | null }
+/**
+ * Aggregated working-tree status, categorization, local ignore list, and commit prefix suggestion.
+ */
+export type LocalChangesResponse = { projectId: string; branch: BranchHeader;
+/**
+ * Optional suggested commit message prefix derived from the current branch / task key.
+ */
+suggestedCommitPrefix?: string | null;
+/**
+ * Effective `AppSettings::auto_prefix_commit_message` flag.
+ */
+autoPrefixEnabled: boolean; items: LocalChangeItem[]; localIgnorePaths: string[]; hasUnmerged: boolean; totalCount: number; stagedCount: number; unstagedCount: number; untrackedCount: number; locallyIgnoredCount: number }
+/**
+ * Request payload for adding or removing paths in `.git/gitquay/ignore`.
+ */
+export type LocalIgnoreUpdateRequest = { projectId: string; paths: string[] }
 /**
  * Classification of an OS process holding a lock on a file.
  *
@@ -54,6 +401,63 @@ export type LockingAppType = "UNKNOWN" | "MAIN_WINDOW" | "OTHER_WINDOW" | "SERVI
  * Details about a single OS process holding a lock on a file.
  */
 export type LockingProcessInfo = { pid: number; name: string; appType: LockingAppType; serviceShortName: string | null }
+/**
+ * Status flag for a single ref update in `git push --porcelain`.
+ */
+export type PushFlag =
+/**
+ * `' '` — fast-forward update.
+ */
+"FAST_FORWARD" |
+/**
+ * `'+'` — forced update.
+ */
+"FORCED_UPDATE" |
+/**
+ * `'-'` — deleted ref.
+ */
+"DELETED" |
+/**
+ * `'*'` — new ref / branch / tag.
+ */
+"NEW_REF" |
+/**
+ * `'!'` — rejected ref update.
+ */
+"REJECTED" |
+/**
+ * `'='` — already up to date.
+ */
+"UP_TO_DATE" |
+/**
+ * Unrecognized flag character.
+ */
+"UNKNOWN"
+/**
+ * Single ref update line from `git push --porcelain`.
+ */
+export type PushRefUpdate = { flag: PushFlag; localRef: string; remoteRef: string; summary: string; oldOid: string | null; newOid: string | null }
+/**
+ * Parsed output of `git push --porcelain`.
+ */
+export type PushResult = { remote: string | null; updates: PushRefUpdate[]; done: boolean }
+/**
+ * Request payload for [`push_unpushed`].
+ */
+export type PushUnpushedRequest = { projectId: string;
+/**
+ * Optional target remote name (defaults to tracking remote or `"origin"`).
+ */
+remote?: string | null;
+/**
+ * Automatically pass `--set-upstream` when the current branch has no tracking upstream yet
+ * (defaults to `true`).
+ */
+setUpstreamIfMissing?: boolean }
+/**
+ * Outcome returned by [`push_unpushed`].
+ */
+export type PushUnpushedResult = { projectId: string; remote: string; branch: string; upstream?: string | null; upToDate: boolean; pushedCommits: number; pushResult: PushResult }
 /**
  * Structured, actionable recovery option presented by the UI for an [`AppError`].
  *
@@ -102,6 +506,50 @@ export type RecoveryAction =
  * Open GitQuay settings at an optional section.
  */
 { kind: "OPEN_SETTINGS"; section: string | null }
+/**
+ * Request payload for guarded batch safe revert ([`revert_local_changes`]).
+ */
+export type RevertLocalChangesRequest = { projectId: string;
+/**
+ * Explicit repository-relative paths to revert (tracked) or delete (untracked).
+ */
+paths: string[];
+/**
+ * Explicit confirmation guard — MUST be `true` or the operation is refused.
+ */
+confirmed: boolean;
+/**
+ * Allows explicitly overriding the `EngineAdapter::is_editor_running` guard when `true`.
+ */
+allowWhileEditorRunning?: boolean }
+/**
+ * Outcome returned by [`revert_local_changes`].
+ */
+export type RevertLocalChangesResult = { projectId: string; revertedTrackedPaths: string[]; deletedUntrackedPaths: string[] }
+/**
+ * High-level classification of a `git status --porcelain=v2` entry.
+ */
+export type StatusKind =
+/**
+ * Ordinary changed entry (`1`).
+ */
+"ORDINARY" |
+/**
+ * Renamed or copied entry (`2`).
+ */
+"RENAMED_OR_COPIED" |
+/**
+ * Unmerged / conflicted entry (`u`).
+ */
+"UNMERGED" |
+/**
+ * Untracked file (`?`).
+ */
+"UNTRACKED" |
+/**
+ * Ignored file (`!`).
+ */
+"IGNORED"
 /**
  * Sanitized technical diagnostics attached to an [`AppError`].
  *

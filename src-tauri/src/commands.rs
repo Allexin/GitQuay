@@ -1,9 +1,19 @@
 //! Typed Tauri IPC commands exposed to the frontend via `tauri-specta`.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri::State;
 
 use crate::error::AppError;
+use crate::workflows::{
+    self, CommitAndPushRequest, CommitAndPushResult, CommitPrefixSuggestion, CommitRequest,
+    CommitResult, FileDiffRequest, FileDiffResponse, LaunchFileDiffRequest, LaunchFileDiffResult,
+    LocalChangesResponse, LocalIgnoreUpdateRequest, PushUnpushedRequest, PushUnpushedResult,
+    RevertLocalChangesRequest, RevertLocalChangesResult,
+};
+use crate::DesktopServices;
 
 /// Basic application and runtime environment metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -25,6 +35,149 @@ pub fn get_app_info() -> Result<AppInfo, AppError> {
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
     })
+}
+
+/// Lists categorized working-tree changes (`Content`, `Source`, `Other`, `LocalIgnore`),
+/// branch metadata, local ignore paths, and suggested commit message prefix.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_local_changes(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<LocalChangesResponse, AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::list_local_changes(&ctx).await
+}
+
+/// Retrieves an inline unified text diff preview for a single working-tree file along with
+/// adapter-resolved external/engine diff tool metadata.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_file_diff(
+    request: FileDiffRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<FileDiffResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::get_file_diff(&ctx, &request).await
+}
+
+/// Launches an external or engine-native diff tool for a repository file via `EngineAdapter`.
+#[tauri::command]
+#[specta::specta]
+pub async fn launch_file_diff(
+    request: LaunchFileDiffRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<LaunchFileDiffResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::launch_file_diff(&ctx, &request).await
+}
+
+/// Lists repository-relative paths currently stored in `.git/gitquay/ignore`.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_local_ignore(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<Vec<String>, AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::list_local_ignore(&ctx).await
+}
+
+/// Adds repository-relative paths to `.git/gitquay/ignore` without modifying `.gitignore`.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_local_ignore(
+    request: LocalIgnoreUpdateRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<Vec<String>, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::add_local_ignore(&ctx, &request).await
+}
+
+/// Removes repository-relative paths from `.git/gitquay/ignore` without modifying `.gitignore`.
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_local_ignore(
+    request: LocalIgnoreUpdateRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<Vec<String>, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::remove_local_ignore(&ctx, &request).await
+}
+
+/// Suggests an optional commit message prefix derived from the current branch or explicit task key.
+#[tauri::command]
+#[specta::specta]
+pub async fn suggest_commit_prefix(
+    project_id: String,
+    task_key: Option<String>,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CommitPrefixSuggestion, AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::suggest_commit_prefix(&ctx, task_key).await
+}
+
+/// Stages only the selected paths via NUL-delimited stdin pathspecs and creates a local commit.
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_only(
+    request: CommitRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CommitResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::commit_only(&ctx, &request).await
+}
+
+/// Commits the selected paths locally and pushes to the tracking/remote branch, surfacing a
+/// structured `GIT_PUSH_REJECTED` error with `UpdateFromServer` recovery on non-FF rejection.
+#[tauri::command]
+#[specta::specta]
+pub async fn commit_and_push(
+    request: CommitAndPushRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CommitAndPushResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::commit_and_push(&ctx, &request).await
+}
+
+/// Pushes existing unpushed commits using `git push --porcelain`, surfacing explicit non-FF
+/// rejections with `RecoveryAction::UpdateFromServer`.
+#[tauri::command]
+#[specta::specta]
+pub async fn push_unpushed(
+    request: PushUnpushedRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<PushUnpushedResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::push_unpushed(&ctx, &request).await
+}
+
+/// Batch reverts tracked files and deletes untracked files, guarded by explicit confirmation
+/// and the project's `EngineAdapter::is_editor_running` check (never using `git stash`).
+#[tauri::command]
+#[specta::specta]
+pub async fn revert_local_changes(
+    request: RevertLocalChangesRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<RevertLocalChangesResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::revert_local_changes(&ctx, &request).await
 }
 
 #[cfg(test)]
