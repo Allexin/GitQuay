@@ -95,6 +95,11 @@ impl ConfigPaths {
     pub fn logs_dir(&self) -> PathBuf {
         self.app_config_dir.join("logs")
     }
+
+    /// Returns `<config_dir>/GitQuay/scripts` (global custom scripts directory).
+    pub fn scripts_dir(&self) -> PathBuf {
+        self.app_config_dir.join("scripts")
+    }
 }
 
 fn default_os_config_base_dir() -> Result<PathBuf, AppError> {

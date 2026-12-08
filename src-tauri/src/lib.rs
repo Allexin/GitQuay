@@ -7,9 +7,11 @@ pub mod config;
 pub mod error;
 pub mod git;
 pub mod ipc;
+pub mod merge_proxy;
 pub mod migration;
 pub mod platform;
 pub mod project;
+pub mod scripts;
 pub mod tx;
 
 use crate::error::AppError;

@@ -998,12 +998,17 @@ async fn unreal_dll_only_layout_builds_and_exports_engine_launcher_and_bundled_d
     );
 
     // `script_env()` exports the directly invocable engine launcher (`RunUBT.*`) as `GITQUAY_UBT_EXE`,
+    // without `GITQUAY_UBT_ASSEMBLY` (wrapper scripts take UBT flags directly),
     // plus `GITQUAY_UBT_DLL` and `GITQUAY_DOTNET_EXE`.
     let env = adapter.script_env(&ctx);
     let ubt_env = env.get("GITQUAY_UBT_EXE").expect("GITQUAY_UBT_EXE must be set");
     assert!(
         ubt_env.ends_with("RunUBT.bat") || ubt_env.ends_with("RunUBT.sh"),
         "GITQUAY_UBT_EXE should point to executable engine launcher, got '{ubt_env}'"
+    );
+    assert!(
+        !env.contains_key("GITQUAY_UBT_ASSEMBLY"),
+        "GITQUAY_UBT_ASSEMBLY must not be set when GITQUAY_UBT_EXE is an engine wrapper"
     );
     assert!(
         env.get("GITQUAY_UBT_DLL")
@@ -1064,7 +1069,8 @@ async fn unreal_dll_only_layout_builds_and_exports_engine_launcher_and_bundled_d
     assert_eq!(cmds[2].args[1], "-projectfiles");
 
     // In the bare DLL-only fallback, `GITQUAY_UBT_EXE` MUST stay invocable (pointing to `dotnet`,
-    // never to the non-executable `.dll`), while `GITQUAY_UBT_DLL` points to `UnrealBuildTool.dll`.
+    // never to the non-executable `.dll`), AND `GITQUAY_UBT_ASSEMBLY` + `GITQUAY_UBT_DLL` point
+    // to `UnrealBuildTool.dll` so scripts know to pass the assembly as arg 1.
     let dotnet_env = adapter.script_env(&ctx_dotnet);
     let ubt_exe_val = dotnet_env
         .get("GITQUAY_UBT_EXE")
@@ -1076,6 +1082,12 @@ async fn unreal_dll_only_layout_builds_and_exports_engine_launcher_and_bundled_d
     assert!(
         ubt_exe_val.to_ascii_lowercase().contains("dotnet"),
         "GITQUAY_UBT_EXE should point to dotnet in DLL-only fallback, got '{ubt_exe_val}'"
+    );
+    assert!(
+        dotnet_env
+            .get("GITQUAY_UBT_ASSEMBLY")
+            .is_some_and(|p| p.ends_with("UnrealBuildTool.dll")),
+        "GITQUAY_UBT_ASSEMBLY must point to UnrealBuildTool.dll in dotnet fallback"
     );
     assert!(dotnet_env
         .get("GITQUAY_UBT_DLL")
@@ -1246,8 +1258,36 @@ fn unreal_unix_ue4_mono_layout_prefers_wrappers_over_managed_exe() {
         assert_eq!(mono_args[0], bare_ubt.as_os_str());
         assert_eq!(
             bare.ubt_script_tool_path_for_os(host_os),
-            Some(bundled_mono),
+            Some(bundled_mono.clone()),
             "bare Unix UE4 GITQUAY_UBT_EXE should point to invocable mono runtime"
+        );
+
+        // Verify managed UBT script env contract for Unix UE4 wrapper vs bare Mono fallback.
+        let mut wrapper_env = HashMap::new();
+        resolved.populate_ubt_script_env_for_os(host_os, &mut wrapper_env);
+        assert_eq!(
+            wrapper_env.get("GITQUAY_UBT_EXE").map(String::as_str),
+            Some(build_sh.to_string_lossy().as_ref())
+        );
+        assert!(
+            !wrapper_env.contains_key("GITQUAY_UBT_ASSEMBLY"),
+            "wrapper script invocation must not set GITQUAY_UBT_ASSEMBLY"
+        );
+
+        let mut bare_env = HashMap::new();
+        bare.populate_ubt_script_env_for_os(host_os, &mut bare_env);
+        assert_eq!(
+            bare_env.get("GITQUAY_UBT_EXE").map(String::as_str),
+            Some(bundled_mono.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            bare_env.get("GITQUAY_UBT_ASSEMBLY").map(String::as_str),
+            Some(bare_ubt.to_string_lossy().as_ref()),
+            "bare Unix UE4 Mono fallback must export GITQUAY_UBT_ASSEMBLY pointing to UnrealBuildTool.exe"
+        );
+        assert_eq!(
+            bare_env.get("GITQUAY_MONO_EXE").map(String::as_str),
+            Some(bundled_mono.to_string_lossy().as_ref())
         );
     }
 }

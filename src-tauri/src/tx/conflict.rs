@@ -23,12 +23,15 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
+use clap::Parser;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::process::Command;
 
+use crate::cli::{Cli, Command as CliCommand, MergeProxyArgs};
 use crate::error::{AppError, ErrorCategory, RecoveryAction, TechnicalDetails};
 use crate::git::{CancellationToken, GitCommand, GitRunner};
+use crate::merge_proxy::{run_merge_proxy_with_options, MergeProxyExitCode, MergeProxyOptions};
 use crate::platform::process_tree::{configure_command, ProcessTreeGuard};
 use crate::tx::journal::{
     gitquay_dir, next_sequence, read_journal, write_journal_atomic, TransactionJournal,
@@ -125,7 +128,8 @@ impl UnmergedStages {
     }
 }
 
-/// Configuration describing an external 3-Way Merge Tool executable and argument template.
+/// Configuration describing an external 3-Way Merge Tool executable and argument template,
+/// or explicitly selecting GitQuay's built-in in-process `merge-proxy` route.
 ///
 /// Argument strings may contain `$BASE`, `$LOCAL`, `$REMOTE`, and `$MERGED` placeholders,
 /// which are substituted with the corresponding absolute file paths. The same four variables
@@ -135,6 +139,14 @@ impl UnmergedStages {
 pub struct MergeToolConfig {
     pub executable: String,
     pub args: Vec<String>,
+    /// Explicitly selects GitQuay's built-in in-process `merge-proxy` implementation so the
+    /// transaction owns editor process-tree cancellation and staging cleanup directly (resolving
+    /// relative path arguments against the repository root).
+    ///
+    /// Defaults to `false`, meaning `executable` is always spawned as an external process — even
+    /// if its filename happens to be `gitquay` or `gitquay.exe`.
+    #[serde(default)]
+    pub builtin_merge_proxy: bool,
 }
 
 /// Verification outcome after an external 3-Way Merge Tool exits.
@@ -408,10 +420,10 @@ async fn mark_local_conflict_resolved(
     Ok(())
 }
 
-/// Content/type/existence snapshot of the target merged path taken right before and after
+/// Content/type/existence snapshot of a target merged path taken right before and after
 /// launching an external 3-Way Merge Tool. Timestamp-only touches are NOT treated as changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum FileSnapshot {
+pub enum FileSnapshot {
     Missing,
     File(Vec<u8>),
     Symlink(PathBuf),
@@ -419,14 +431,20 @@ enum FileSnapshot {
 }
 
 impl FileSnapshot {
-    fn capture(path: &Path) -> Result<Self, AppError> {
+    /// Captures a content/type/existence snapshot of `path` using `symlink_metadata`.
+    pub fn capture(path: &Path) -> Result<Self, AppError> {
+        Self::capture_at_stage(path, "tx.merge_tool.snapshot")
+    }
+
+    /// Captures a content/type/existence snapshot of `path` attributing I/O errors to `stage`.
+    pub fn capture_at_stage(path: &Path, stage: &str) -> Result<Self, AppError> {
         match fs::symlink_metadata(path) {
             Ok(meta) => {
                 let ft = meta.file_type();
                 if ft.is_symlink() {
                     let target = fs::read_link(path).map_err(|err| {
                         AppError::io(
-                            "tx.merge_tool.snapshot",
+                            stage,
                             format!(
                                 "Failed to read symlink target '{}' around merge tool: {err}",
                                 path.display()
@@ -440,7 +458,7 @@ impl FileSnapshot {
                 } else {
                     let bytes = fs::read(path).map_err(|err| {
                         AppError::io(
-                            "tx.merge_tool.snapshot",
+                            stage,
                             format!(
                                 "Failed to read '{}' around merge tool: {err}",
                                 path.display()
@@ -453,7 +471,7 @@ impl FileSnapshot {
             }
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self::Missing),
             Err(err) => Err(AppError::io(
-                "tx.merge_tool.snapshot",
+                stage,
                 format!(
                     "Failed to inspect '{}' around merge tool: {err}",
                     path.display()
@@ -463,16 +481,48 @@ impl FileSnapshot {
         }
     }
 
-    fn existed(&self) -> bool {
+    /// Returns `true` if the path existed on disk when captured.
+    pub fn existed(&self) -> bool {
         !matches!(self, Self::Missing)
     }
 
-    fn file_bytes(&self) -> Option<&[u8]> {
+    /// Returns the raw file bytes when captured as a regular file.
+    pub fn file_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::File(bytes) => Some(bytes.as_slice()),
             _ => None,
         }
     }
+}
+
+/// Verifies the outcome of an external 3-Way Merge Tool using exit code, actual
+/// content/type/existence change (rejecting timestamp-only touches), and absence of Git
+/// conflict markers of width `marker_size`.
+pub fn verify_merge_tool_output(
+    exit_code: i32,
+    before: &FileSnapshot,
+    after: &FileSnapshot,
+    marker_size: usize,
+) -> MergeToolVerificationStatus {
+    // Verification 1: Exit code must be 0.
+    if exit_code != 0 {
+        return MergeToolVerificationStatus::NonZeroExit;
+    }
+
+    // Verification 2: File content, type, or existence must have changed (timestamp-only touches rejected).
+    if before == after {
+        return MergeToolVerificationStatus::Unmodified;
+    }
+
+    // Verification 3: If the file exists as a regular file, it must not contain unresolved
+    // Git conflict markers matching the effective `conflict-marker-size`.
+    if let Some(after_bytes) = after.file_bytes() {
+        if has_conflict_markers_with_size(after_bytes, marker_size) {
+            return MergeToolVerificationStatus::ConflictMarkersRemain;
+        }
+    }
+
+    MergeToolVerificationStatus::Resolved
 }
 
 /// RAII cleanup guard for the temporary `$BASE`/`$LOCAL`/`$REMOTE` extraction directory.
@@ -505,7 +555,7 @@ pub async fn invoke_merge_tool(
     tool: &MergeToolConfig,
     cancel: Option<CancellationToken>,
 ) -> Result<MergeToolResult, AppError> {
-    if tool.executable.trim().is_empty() {
+    if !tool.builtin_merge_proxy && tool.executable.trim().is_empty() {
         return Err(AppError::invalid_input(
             "tx.merge_tool.config",
             "3-Way Merge Tool executable path must not be empty.",
@@ -615,50 +665,70 @@ pub async fn invoke_merge_tool(
         })
         .collect();
 
-    let exit_code = run_external_merge_process(
-        &tool.executable,
-        &substituted_args,
-        &abs_repo_path,
-        &base_str,
-        &local_str,
-        &remote_str,
-        &merged_str,
-        cancel.clone(),
-    )
-    .await?;
+    let exit_code = if tool.builtin_merge_proxy {
+        // Built-in `merge-proxy` route was explicitly selected on `MergeToolConfig`: execute
+        // in-process with `base_dir: Some(abs_repo_path)` (preserving repository-relative path
+        // resolution matching external tool CWD) and direct ownership of cancellation/cleanup.
+        let proxy_args = parse_builtin_merge_proxy_args(&substituted_args)?;
+        let proxy_opts = MergeProxyOptions {
+            conflict_marker_size: marker_size,
+            temp_root: Some(tmp_dir.join("proxy")),
+            base_dir: Some(abs_repo_path.clone()),
+            cancel_token: cancel.clone(),
+        };
+        match run_merge_proxy_with_options(&proxy_args, proxy_opts).await {
+            Ok(_) => 0,
+            Err(err) => match err.exit_code {
+                MergeProxyExitCode::Cancelled
+                | MergeProxyExitCode::LaunchFailed
+                | MergeProxyExitCode::OutputWriteFailed => return Err(err.error),
+                MergeProxyExitCode::InvalidArguments
+                | MergeProxyExitCode::EditorFailed
+                | MergeProxyExitCode::MergeUnsaved
+                | MergeProxyExitCode::ConflictMarkersRemain
+                | MergeProxyExitCode::Success => err.exit_code.code(),
+            },
+        }
+    } else {
+        run_external_merge_process(
+            &tool.executable,
+            &substituted_args,
+            &abs_repo_path,
+            &base_str,
+            &local_str,
+            &remote_str,
+            &merged_str,
+            cancel.clone(),
+        )
+        .await?
+    };
 
     let after = FileSnapshot::capture(&merged_path)?;
 
-    // Verification 1: Exit code must be 0.
-    if exit_code != 0 {
-        return Ok(MergeToolResult {
-            path: file_path.to_string(),
-            resolved: false,
-            status: MergeToolVerificationStatus::NonZeroExit,
-            exit_code,
-            message: format!(
-                "Merge tool exited with non-zero status {exit_code}; '{file_path}' remains unresolved."
-            ),
-        });
-    }
-
-    // Verification 2: File content, type, or existence must have changed (timestamp-only touches rejected).
-    if before == after {
-        return Ok(MergeToolResult {
-            path: file_path.to_string(),
-            resolved: false,
-            status: MergeToolVerificationStatus::Unmodified,
-            exit_code,
-            message: format!(
-                "Merge tool exited cleanly, but '{file_path}' content/type/existence was not modified; file remains unresolved."
-            ),
-        });
-    }
-
-    // Verification 3: If the file exists, it must not contain unresolved Git conflict markers
-    // matching the effective per-path `conflict-marker-size`.
-    if let Some(after_bytes) = after.file_bytes() {
-        if has_conflict_markers_with_size(after_bytes, marker_size) {
+    match verify_merge_tool_output(exit_code, &before, &after, marker_size) {
+        MergeToolVerificationStatus::NonZeroExit => {
+            return Ok(MergeToolResult {
+                path: file_path.to_string(),
+                resolved: false,
+                status: MergeToolVerificationStatus::NonZeroExit,
+                exit_code,
+                message: format!(
+                    "Merge tool exited with non-zero status {exit_code}; '{file_path}' remains unresolved."
+                ),
+            });
+        }
+        MergeToolVerificationStatus::Unmodified => {
+            return Ok(MergeToolResult {
+                path: file_path.to_string(),
+                resolved: false,
+                status: MergeToolVerificationStatus::Unmodified,
+                exit_code,
+                message: format!(
+                    "Merge tool exited cleanly, but '{file_path}' content/type/existence was not modified; file remains unresolved."
+                ),
+            });
+        }
+        MergeToolVerificationStatus::ConflictMarkersRemain => {
             return Ok(MergeToolResult {
                 path: file_path.to_string(),
                 resolved: false,
@@ -669,6 +739,7 @@ pub async fn invoke_merge_tool(
                 ),
             });
         }
+        MergeToolVerificationStatus::Resolved => {}
     }
 
     // All verifications passed: stage the resolved file (or remove if deleted by the merge tool).
@@ -955,6 +1026,25 @@ async fn write_blob_or_empty(
             Some(dest.display().to_string()),
         )
     })
+}
+
+/// Parses the substituted argument vector for an explicitly selected built-in `merge-proxy`
+/// [`MergeToolConfig`].
+fn parse_builtin_merge_proxy_args(args: &[String]) -> Result<MergeProxyArgs, AppError> {
+    let argv = std::iter::once("gitquay").chain(args.iter().map(String::as_str));
+    match Cli::try_parse_from(argv) {
+        Ok(Cli {
+            command: Some(CliCommand::MergeProxy(proxy_args)),
+        }) => Ok(proxy_args),
+        Ok(_) => Err(AppError::invalid_input(
+            "tx.merge_tool.config",
+            "Built-in merge-proxy tool configuration must specify the 'merge-proxy' subcommand.",
+        )),
+        Err(err) => Err(AppError::invalid_input(
+            "tx.merge_tool.config",
+            format!("Invalid built-in merge-proxy arguments: {err}"),
+        )),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

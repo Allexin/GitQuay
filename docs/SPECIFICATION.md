@@ -95,7 +95,8 @@
 - Dynamic menus populated from:
   - Global scripts: `<AppDir>/scripts/` (`.bat`, `.cmd`, `.ps1` on Windows; `.sh` on macOS/Linux)
   - Project scripts: `<ProjectDir>/.gitquay/scripts/`
-- Standardized environment variables (`GITQUAY_REPO_PATH`, `GITQUAY_PROJECT_PATH`, `GITQUAY_PROJECT_FILE`, `GITQUAY_PROJECT_NAME`, `GITQUAY_GIT_EXE`, plus adapter-provided vars like `GITQUAY_ENGINE_PATH`, `GITQUAY_EDITOR_EXE`, `GITQUAY_UBT_EXE`).
+- Standardized environment variables (`GITQUAY_REPO_PATH`, `GITQUAY_PROJECT_PATH`, `GITQUAY_PROJECT_FILE`, `GITQUAY_PROJECT_NAME`, `GITQUAY_GIT_EXE`, plus adapter-provided vars like `GITQUAY_ADAPTER_ID`, `GITQUAY_ENGINE_PATH`, `GITQUAY_EDITOR_EXE`, `GITQUAY_UBT_EXE`).
+  - **Managed UBT Invocation Contract (`UnrealAdapter`):** `GITQUAY_UBT_EXE` always points to a directly executable binary or wrapper (native `UnrealBuildTool`, `RunUBT.*`, `Build.*`, or a managed runtime fallback such as `dotnet` for UE5 `UnrealBuildTool.dll` or `mono` for Unix UE4 `UnrealBuildTool.exe`). Whenever `GITQUAY_UBT_EXE` resolves to a managed runtime (`dotnet` or `mono`), GitQuay also exports `GITQUAY_UBT_ASSEMBLY` with the assembly path to pass as the first argument (alongside `GITQUAY_UBT_DLL` / `GITQUAY_DOTNET_EXE` or `GITQUAY_MONO_EXE` when applicable), so scripts can invoke UBT uniformly across all layouts by prepending `$GITQUAY_UBT_ASSEMBLY` if non-empty.
 - Live streaming output in the Operation Drawer with full process-tree termination on Stop (Windows Job Objects on Windows; process group `SIGTERM`/`SIGKILL` on Unix).
 
 ### 2.4. Extensible Task Tracker Providers

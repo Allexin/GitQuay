@@ -552,31 +552,97 @@ impl ResolvedUnrealEngine {
         None
     }
 
-    /// Resolves the directly invocable UBT tool or runtime launcher to export to custom scripts
-    /// (`GITQUAY_UBT_EXE`), using the same native / engine-wrapper / runtime rules as Build and
-    /// Generate Project Files.
+    /// Resolves the directly invocable UBT tool or runtime launcher (plus any required leading
+    /// managed assembly argument) for custom scripts, using the same native / engine-wrapper /
+    /// managed-runtime rules as Build and Generate Project Files.
     ///
-    /// Never returns a non-executable `.dll` or Unix UE4 PE `.exe` assembly:
+    /// Resolution priority:
     /// 1. Native executable (`UnrealBuildTool.exe` on Windows, native `UnrealBuildTool` on Unix).
     /// 2. Engine-provided `RunUBT` wrapper (`RunUBT.sh` / `RunUBT.bat`).
     /// 3. Engine-provided `Build` wrapper (`Linux/Build.sh`, `Mac/Build.sh`, `Build.bat`).
-    /// 4. Managed runtime fallback (`dotnet` for `UnrealBuildTool.dll`, `mono` for Unix UE4 `.exe`).
+    /// 4. Managed runtime fallback (`dotnet` + `UnrealBuildTool.dll`, or Unix UE4 `mono` + `UnrealBuildTool.exe`).
+    pub(crate) fn ubt_script_invocation_for_os(&self, host_os: UeHostOs) -> Option<UbtInvocation> {
+        if self.ubt_is_native_executable_for_os(host_os) {
+            return Some(UbtInvocation {
+                program: self.ubt_exe.clone(),
+                prefix_args: Vec::new(),
+            });
+        }
+        if let Some(run_ubt) = self.run_ubt_script_for_os(host_os) {
+            return Some(UbtInvocation {
+                program: run_ubt,
+                prefix_args: Vec::new(),
+            });
+        }
+        if let Some(build_sh) = self.build_script_for_os(host_os) {
+            return Some(UbtInvocation {
+                program: build_sh,
+                prefix_args: Vec::new(),
+            });
+        }
+        self.resolve_managed_runtime_invocation_for_os(host_os)
+    }
+
+    /// Resolves the directly invocable UBT tool or runtime launcher to export to custom scripts
+    /// (`GITQUAY_UBT_EXE`). Never returns a non-executable `.dll` or Unix UE4 PE `.exe` assembly.
     pub fn ubt_script_tool_path(&self) -> Option<PathBuf> {
         self.ubt_script_tool_path_for_os(UeHostOs::current())
     }
 
     pub(crate) fn ubt_script_tool_path_for_os(&self, host_os: UeHostOs) -> Option<PathBuf> {
-        if self.ubt_is_native_executable_for_os(host_os) {
-            return Some(self.ubt_exe.clone());
-        }
-        if let Some(run_ubt) = self.run_ubt_script_for_os(host_os) {
-            return Some(run_ubt);
-        }
-        if let Some(build_sh) = self.build_script_for_os(host_os) {
-            return Some(build_sh);
-        }
-        self.resolve_managed_runtime_invocation_for_os(host_os)
+        self.ubt_script_invocation_for_os(host_os)
             .map(|inv| inv.program)
+    }
+
+    /// Populates standardized UnrealBuildTool environment variables for custom scripts:
+    ///
+    /// - `GITQUAY_UBT_EXE`: Directly invocable UBT binary, engine wrapper script (`RunUBT.*` /
+    ///   `Build.*`), or managed runtime (`dotnet` / `mono`) fallback.
+    /// - `GITQUAY_UBT_ASSEMBLY`: Present **only** when `GITQUAY_UBT_EXE` points to a managed
+    ///   runtime (`dotnet` or `mono`) that requires the UBT assembly path (`UnrealBuildTool.dll`
+    ///   or Unix UE4 `UnrealBuildTool.exe`) as its first argument. Scripts can invoke UBT
+    ///   uniformly across all platforms by passing `$GITQUAY_UBT_ASSEMBLY` before UBT flags
+    ///   whenever it is set.
+    /// - `GITQUAY_UBT_DLL` / `GITQUAY_DOTNET_EXE`: Exported when `UnrealBuildTool.dll` exists.
+    /// - `GITQUAY_MONO_EXE`: Exported when a Unix UE4 PE `UnrealBuildTool.exe` + `mono` runtime
+    ///   is detected.
+    pub(crate) fn populate_ubt_script_env_for_os(
+        &self,
+        host_os: UeHostOs,
+        env: &mut HashMap<String, String>,
+    ) {
+        if let Some(invocation) = self.ubt_script_invocation_for_os(host_os) {
+            env.insert(
+                "GITQUAY_UBT_EXE".to_string(),
+                invocation.program.display().to_string(),
+            );
+            if let Some(assembly) = invocation.prefix_args.first() {
+                env.insert(
+                    "GITQUAY_UBT_ASSEMBLY".to_string(),
+                    Path::new(assembly).display().to_string(),
+                );
+            }
+        }
+        if self.ubt_is_dll() && self.ubt_exe.is_file() {
+            env.insert(
+                "GITQUAY_UBT_DLL".to_string(),
+                self.ubt_exe.display().to_string(),
+            );
+            if let Some(dotnet) = self
+                .bundled_dotnet_exe_for_os(host_os)
+                .or_else(|| find_executable_on_path("dotnet"))
+            {
+                env.insert("GITQUAY_DOTNET_EXE".to_string(), dotnet.display().to_string());
+            }
+        }
+        if self.ubt_is_unix_mono_exe_for_os(host_os) {
+            if let Some(mono) = self
+                .bundled_mono_exe_for_os(host_os)
+                .or_else(|| find_executable_on_path("mono"))
+            {
+                env.insert("GITQUAY_MONO_EXE".to_string(), mono.display().to_string());
+            }
+        }
     }
 
     /// Resolves `(program, args)` to invoke UnrealBuildTool for compiling a project target,
@@ -1379,21 +1445,7 @@ impl EngineAdapter for UnrealAdapter {
                 "GITQUAY_EDITOR_EXE".to_string(),
                 engine.editor_exe.display().to_string(),
             );
-            if let Some(ubt_tool) = engine.ubt_script_tool_path() {
-                env.insert("GITQUAY_UBT_EXE".to_string(), ubt_tool.display().to_string());
-            }
-            if engine.ubt_is_dll() && engine.ubt_exe.is_file() {
-                env.insert(
-                    "GITQUAY_UBT_DLL".to_string(),
-                    engine.ubt_exe.display().to_string(),
-                );
-                if let Some(dotnet) = engine
-                    .bundled_dotnet_exe()
-                    .or_else(|| find_executable_on_path("dotnet"))
-                {
-                    env.insert("GITQUAY_DOTNET_EXE".to_string(), dotnet.display().to_string());
-                }
-            }
+            engine.populate_ubt_script_env_for_os(UeHostOs::current(), &mut env);
         }
 
         env

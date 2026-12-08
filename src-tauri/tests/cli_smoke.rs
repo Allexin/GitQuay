@@ -36,12 +36,12 @@ fn cli_help_prints_subcommands_to_stdout() {
 }
 
 #[test]
-fn cli_merge_proxy_stub_prints_diagnostic_to_stderr() {
+fn cli_merge_proxy_missing_inputs_prints_structured_diagnostic_to_stderr() {
     let output = gitquay_bin()
         .args([
             "merge-proxy",
             "--editor",
-            "UnrealEditor.exe",
+            "NonexistentUnrealEditor.exe",
             "--project",
             "Game.uproject",
             "--mode",
@@ -54,15 +54,16 @@ fn cli_merge_proxy_stub_prints_diagnostic_to_stderr() {
         .output()
         .expect("gitquay merge-proxy should execute");
 
-    assert!(
-        !output.status.success(),
-        "merge-proxy stub should exit non-zero"
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "merge-proxy with missing inputs should exit with InvalidArguments (2)"
     );
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("merge-proxy") && stderr.contains("not implemented"),
-        "merge-proxy stub should print clear diagnostic to stderr: {stderr}"
+        stderr.contains("merge-proxy") && stderr.contains("[cli.merge_proxy.validate]"),
+        "merge-proxy should print structured validation diagnostic to stderr: {stderr}"
     );
 }
 

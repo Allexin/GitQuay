@@ -102,14 +102,11 @@ where
     args.into_iter().nth(1).is_some()
 }
 
-/// Stub handler for `gitquay merge-proxy` (full Unreal integration arrives in Phase 3).
-pub fn run_merge_proxy_stub(args: &MergeProxyArgs) -> Result<(), String> {
-    Err(format!(
-        "gitquay merge-proxy is not implemented yet (mode={:?}, editor={}, project={})",
-        args.mode,
-        args.editor.display(),
-        args.project.display()
-    ))
+/// Executes `gitquay merge-proxy` synchronously and returns its exit code on failure.
+pub fn run_merge_proxy(
+    args: &MergeProxyArgs,
+) -> Result<crate::merge_proxy::MergeProxyOutcome, crate::merge_proxy::MergeProxyError> {
+    crate::merge_proxy::run_merge_proxy_blocking(args)
 }
 
 /// Stub handler for `gitquay mcp` (full MCP server arrives in Phase 5).
@@ -253,21 +250,27 @@ mod tests {
     }
 
     #[test]
-    fn stubs_return_explicit_not_implemented_errors() {
+    fn mcp_stub_returns_explicit_not_implemented_error() {
+        assert!(run_mcp_stub()
+            .expect_err("mcp stub should return error")
+            .contains("not implemented"));
+    }
+
+    #[test]
+    fn merge_proxy_rejects_missing_files_with_invalid_arguments_exit_code() {
         let args = MergeProxyArgs {
-            editor: PathBuf::from("UnrealEditor"),
-            project: PathBuf::from("Game.uproject"),
+            editor: PathBuf::from("nonexistent_unreal_editor_xyz"),
+            project: PathBuf::from("NonexistentGame.uproject"),
             mode: MergeProxyMode::Diff,
             remote: PathBuf::from("r"),
             local: PathBuf::from("l"),
             base: None,
             merged: None,
         };
-        assert!(run_merge_proxy_stub(&args)
-            .expect_err("merge-proxy stub should return error")
-            .contains("not implemented"));
-        assert!(run_mcp_stub()
-            .expect_err("mcp stub should return error")
-            .contains("not implemented"));
+        let err = run_merge_proxy(&args).expect_err("missing files should fail validation");
+        assert_eq!(
+            err.exit_code,
+            crate::merge_proxy::MergeProxyExitCode::InvalidArguments
+        );
     }
 }

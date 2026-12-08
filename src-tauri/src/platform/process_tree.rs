@@ -8,8 +8,9 @@
 //!   a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) **before** resuming its primary
 //!   thread so no descendant can escape the job. Dropping the guard closes the job handle and
 //!   terminates the entire tree automatically.
-//! - **Unix:** Places each spawned child in its own process group (`process_group(0)`) and
-//!   signals `-pgid` with `SIGKILL` on explicit termination or when dropped before [`ProcessTreeGuard::disarm`].
+//! - **Unix:** Places each spawned child in its own process group (`process_group(0)` / `setpgid`)
+//!   and sends `SIGTERM` followed by `SIGKILL` to `-pgid` on explicit termination (or immediate
+//!   `SIGKILL` when dropped before [`ProcessTreeGuard::disarm`]).
 
 use tokio::process::{Child, Command};
 
@@ -17,6 +18,13 @@ use tokio::process::{Child, Command};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+#[cfg(unix)]
+const UNIX_SIGTERM_GRACE_MS: u64 = 250;
 
 /// Configures OS-specific process creation flags on `cmd` before spawning:
 /// - Windows: `CREATE_NO_WINDOW` (plus `CREATE_SUSPENDED` when `start_suspended` is `true` so
@@ -93,7 +101,34 @@ impl ProcessTreeGuard {
     }
 
     /// Terminates the child process and all of its descendants cleanly, then reaps the child.
+    ///
+    /// - **Windows:** Calls `TerminateJobObject` + `CloseHandle` on the owned Job Object.
+    /// - **Unix:** Sends `SIGTERM` to `-pgid`, waits a brief grace period **without** reaping
+    ///   the group leader yet (keeping the PGID pinned in the process table so it cannot be
+    ///   reused even if the leader exited promptly on `SIGTERM`), escalates to `SIGKILL` on
+    ///   `-pgid` to kill any `SIGTERM`-resistant descendants, and finally reaps the leader.
+    ///   Dropping this future mid-grace still triggers synchronous `SIGKILL` in `Drop`.
     pub async fn terminate(&mut self, child: &mut Child) {
+        #[cfg(unix)]
+        {
+            if let Some(pgid) = self.pgid {
+                unsafe {
+                    kill(-pgid, SIGTERM);
+                }
+                let grace = std::time::Duration::from_millis(UNIX_SIGTERM_GRACE_MS);
+                tokio::time::sleep(grace).await;
+                // Leader is still unreaped, so `-pgid` identity is guaranteed safe to signal
+                // even when the parent shell exited promptly on SIGTERM while a worker ignored it.
+                unsafe {
+                    kill(-pgid, SIGKILL);
+                }
+                self.pgid = None;
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return;
+            }
+        }
+
         self.terminate_descendants();
         let _ = child.start_kill();
         let _ = child.wait().await;
@@ -114,9 +149,9 @@ impl ProcessTreeGuard {
         #[cfg(unix)]
         {
             if let Some(pgid) = self.pgid.take() {
-                // Signal the entire process group (-pgid) with SIGKILL (9).
+                // Signal the entire process group (-pgid) with SIGKILL.
                 unsafe {
-                    kill(-pgid, 9);
+                    kill(-pgid, SIGKILL);
                 }
             }
         }
@@ -254,5 +289,136 @@ fn create_assign_and_resume_job(
         }
 
         Ok(job)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    fn is_pid_alive(pid: u32) -> bool {
+        let mut sys = System::new();
+        let target = Pid::from_u32(pid);
+        sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
+        sys.process(target)
+            .is_some_and(|p| !matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_terminate_escalates_to_sigkill_when_parent_exits_on_sigterm_but_descendant_ignores_it() {
+        // Parent shell traps TERM to exit 0 immediately, while its background descendant
+        // installs `trap '' TERM` FIRST and only THEN prints `WORKER:<pid>` so readiness
+        // guarantees the SIGTERM trap is already active before `terminate()` is called.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(
+                "trap 'exit 0' TERM; \
+                 /bin/sh -c \"trap '' TERM; echo WORKER:\\$\\$; sleep 60\" & \
+                 sleep 60",
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        configure_command(&mut cmd, true);
+
+        let mut child = cmd.spawn().expect("spawn sh");
+        let mut guard = ProcessTreeGuard::attach_and_resume(&mut child).expect("attach guard");
+
+        let stdout = child.stdout.take().expect("stdout pipe");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
+            .await
+            .expect("read worker pid line timed out")
+            .expect("read worker pid line");
+
+        let worker_pid: u32 = line
+            .trim()
+            .strip_prefix("WORKER:")
+            .expect("expected WORKER:<pid>")
+            .parse()
+            .expect("valid worker pid");
+
+        assert!(
+            is_pid_alive(worker_pid),
+            "SIGTERM-resistant worker (PID {worker_pid}) must be alive before terminate"
+        );
+
+        guard.terminate(&mut child).await;
+
+        let mut still_alive = true;
+        for _ in 0..40 {
+            if !is_pid_alive(worker_pid) {
+                still_alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !still_alive,
+            "SIGTERM-resistant worker (PID {worker_pid}) survived ProcessTreeGuard::terminate!"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_terminate_kills_job_descendant_even_if_parent_exits_early() {
+        // Parent PowerShell spawns a detached hidden child `Start-Sleep -Seconds 60`,
+        // prints its PID, and exits while the Job Object still owns the child.
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoLogo','-NoProfile','-Command','Start-Sleep -Seconds 60') -WindowStyle Hidden -PassThru; [Console]::Out.WriteLine('WORKER:' + $p.Id); [Console]::Out.Flush(); Start-Sleep -Seconds 60",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        configure_command(&mut cmd, true);
+
+        let mut child = cmd.spawn().expect("spawn powershell");
+        let mut guard = ProcessTreeGuard::attach_and_resume(&mut child).expect("attach guard");
+
+        let stdout = child.stdout.take().expect("stdout pipe");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(15), reader.read_line(&mut line))
+            .await
+            .expect("read worker pid line timed out")
+            .expect("read worker pid line");
+
+        let worker_pid: u32 = line
+            .trim()
+            .strip_prefix("WORKER:")
+            .expect("expected WORKER:<pid>")
+            .parse()
+            .expect("valid worker pid");
+
+        assert!(
+            is_pid_alive(worker_pid),
+            "worker process (PID {worker_pid}) must be alive before terminate"
+        );
+
+        guard.terminate(&mut child).await;
+
+        let mut still_alive = true;
+        for _ in 0..40 {
+            if !is_pid_alive(worker_pid) {
+                still_alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !still_alive,
+            "worker process (PID {worker_pid}) survived Job Object termination!"
+        );
     }
 }

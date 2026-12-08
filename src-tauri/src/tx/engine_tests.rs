@@ -148,6 +148,7 @@ fn shell_merge_tool(powershell_script: &str) -> MergeToolConfig {
             "-Command".to_string(),
             powershell_script.to_string(),
         ],
+        builtin_merge_proxy: false,
     }
 }
 
@@ -156,6 +157,7 @@ fn shell_merge_tool(sh_script: &str) -> MergeToolConfig {
     MergeToolConfig {
         executable: "sh".to_string(),
         args: vec!["-c".to_string(), sh_script.to_string()],
+        builtin_merge_proxy: false,
     }
 }
 

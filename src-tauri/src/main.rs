@@ -3,7 +3,7 @@
 
 use clap::Parser;
 use gitquay_lib::cli::{
-    needs_console_attachment, run_mcp_stub, run_merge_proxy_stub, Cli, DispatchAction,
+    needs_console_attachment, run_mcp_stub, run_merge_proxy, Cli, DispatchAction,
 };
 use gitquay_lib::platform::console::attach_parent_console_if_needed;
 
@@ -23,9 +23,9 @@ fn main() {
             }
         }
         DispatchAction::RunMergeProxy(args) => {
-            if let Err(err) = run_merge_proxy_stub(&args) {
-                eprintln!("{err}");
-                std::process::exit(1);
+            if let Err(err) = run_merge_proxy(&args) {
+                eprintln!("{}", err.format_cli_stderr());
+                std::process::exit(err.exit_code.code());
             }
         }
         DispatchAction::RunMcp => {
