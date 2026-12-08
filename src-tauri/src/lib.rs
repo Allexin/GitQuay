@@ -6,6 +6,7 @@ pub mod error;
 pub mod git;
 pub mod ipc;
 pub mod platform;
+pub mod tx;
 
 use crate::error::AppError;
 
