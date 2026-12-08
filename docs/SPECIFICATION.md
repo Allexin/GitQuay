@@ -49,9 +49,14 @@
   - Explicit detection of non-fast-forward push rejections with one-click *"Update from Server First"*.
 - **Local Changes & Safe Revert:**
   - View working tree changes, open in Explorer, view diff, batch revert tracked files and delete untracked files (guarded by confirmation and engine-running check).
-- **Branch Management:**
+- **Branch Management & Naming Conventions:**
   - Categorized branch tree: **Favorites**, **My Tasks** (from Task Tracker), **Local**, **Remotes**, with instant text filtering.
   - Create & push branch, delete local branch, switch branch (with pre-flight conflict check), **Diff with Branch**.
+  - **Configurable Branch Naming Rules (`branchNaming` in `gitquay.json`):**
+    - Declarative templates with placeholders: `{taskKey}`, `{user}` (user handle, overridable in settings), `{name}` with case transforms (`{name:PascalCase}`, `{name:kebab}`, `{name:snake}`), and `{date}` (`YYYYMMDD`).
+    - Example Project A: `feature/{taskKey}`, `bugfix/{taskKey}` (auto-selecting template by task type when creating from a tracker task).
+    - Example Project B: `{user}/{name:PascalCase}` (e.g., `Allex/FixVehicleCrash`).
+    - Optional `validationRegex`, `validationHint`, and `strict` mode (soft warning vs hard block), with live preview in the Create Branch dialog. Falls back to free-text Git-ref-validated input when not configured.
   - **Integrate:**
     - *Integrate Branch into Current* (uses the same Zero-Stash Transaction Engine, with optional "older file" warning).
     - *Integrate Current into Branch* (push current branch to target remote branch with explicit confirmation).
@@ -97,10 +102,17 @@
 - Configured in repository `gitquay.json` (with automatic fallback to `dgs.json` for seamless compatibility with existing repositories) + per-user settings declared by the repo config (secrets such as API tokens stored securely in Windows Credential Manager; optional per-user HTTP/HTTPS/SOCKS5 proxy).
 - **External Provider Scripts (Zero-Dependency JS via embedded QuickJS in Rust):**
   - Providers live externally in `<AppDir>/providers/<type>.js` (or repo-local `.gitquay/providers/<type>.js`), allowing teams to add or customize Jira, YouTrack, Linear, GitHub Issues, Redmine, or internal trackers without recompiling GitQuay.
-  - **Clean Provider Contract (`v2`):**
-    - `fetchTasks(ctx)` -> returns array of `{ key, title?, branchHint, statusLabel, statusCategory, url }` (where `statusCategory` is one of `todo | in_progress | review | testing | ready | blocked | custom`, removing hardcoded Jira column names from core code).
-    - `getTaskUrlForBranch(branchName, ctx)` -> returns task URL or `null`.
-    - `getCommitPrefix(branchName, ctx)` *(optional)* -> returns default commit message prefix (e.g., `PROJ-123 #comment `).
+  - **Capability-Driven Provider Contract (`v2`):**
+    - *Required (minimal provider):*
+      - `fetchTasks(ctx)` -> returns array of `{ key, title?, taskType?, branchHint, statusLabel, statusCategory, priority?, url }` (where `statusCategory` is `todo | in_progress | review | testing | ready | blocked | custom`, removing hardcoded Jira column names from core code).
+      - `getTaskUrlForBranch(branchName, ctx)` -> returns task URL or `null`.
+    - *Optional capabilities (declared by provider; UI exposes controls automatically when supported):*
+      - `getTaskDetails(key, ctx)` -> full task card (description, assignee, priority, checklist, links) rendered inline without leaving GitQuay.
+      - `getTransitions(key, ctx)` & `transitionTask(key, transitionId, ctx)` -> workflow status transitions from context menu or smart prompts (e.g., move to *In Progress* on branch creation, *Review*/*Testing* after push/integrate).
+      - `addComment(key, text, ctx)` -> post quick comment or attach commit/branch reference.
+      - `getBranchNameForTask(task, ctx)` -> custom branch name suggestion (complements/integrates with `branchNaming` rules).
+      - `getCommitPrefix(branchName, task, ctx)` -> default commit message prefix (e.g., `PROJ-123 #comment ` or `Fixes #42 `).
+      - `getActions(task, ctx)` & `runAction(actionId, task, ctx)` -> custom team actions (e.g., *Create Pull Request*, *Log Time*).
   - **Host Context (`ctx`):** Exposes `ctx.config`, `ctx.userSettings` (secrets resolved from Windows Credential Manager), `ctx.userEmail`, and `ctx.http.request(...)` (executed by Rust `reqwest` with full HTTP/HTTPS/SOCKS5 proxy support, timeouts, and structured error reporting — supporting GET/POST, Basic/Bearer/Custom headers, pagination).
   - **Legacy Compatibility Shim:** Optional lightweight adapter for `v1` `ScriptHelper` providers (`RequestData` / `ResponseReceived`) so existing `jira.js` scripts work seamlessly during migration.
   - **Optional External Command Providers:** Same JSON stdin/stdout contract can optionally invoke external executables/scripts (`.exe`, `.ps1`, `.py`) if a team prefers another language.
@@ -362,7 +374,7 @@ pub trait EngineAdapter: Send + Sync {
 | **App Settings** | `%AppData%/GitQuay/settings.json` | Theme, language (`en`/`ru`), external diff/merge/text tools, poll interval, auto-regen `.sln`, auto-prefix commit message, tray/autostart, update channel |
 | **Projects Registry** | `%AppData%/GitQuay/projects.json` | Registered projects, adapter ID, custom engine path overrides |
 | **Secrets** | Windows Credential Manager (`keyring`) | Jira API tokens, proxy passwords (never plaintext on disk) |
-| **Repo Config** | `<Repo>/gitquay.json` (fallback: `<Repo>/dgs.json`) + cached `.git/gitquay/config.cached.json` | `version`/`Version`, `taskTracker`/`TaskTracker` (Jira URL/board/helpUrl), `sshPublicUrl`/`SSHPublicURL`, `commitFilters`, `lfsLocks`/`Locks` (`enabled`, `unlockOnCommit`). Unknown/legacy fields are safely ignored. |
+| **Repo Config** | `<Repo>/gitquay.json` (fallback: `<Repo>/dgs.json`) + cached `.git/gitquay/config.cached.json` | `version`/`Version`, `taskTracker`/`TaskTracker` (provider type/config/userSettings/helpUrl), `branchNaming` (templates, validationRegex, strict), `sshPublicUrl`/`SSHPublicURL`, `commitFilters`, `lfsLocks`/`Locks` (`enabled`, `unlockOnCommit`). Unknown/legacy fields are safely ignored. |
 | **Per-Repo Local State** | `.git/gitquay/state.json` & `.git/gitquay/ignore` | Favorite branches, local ignore list, per-repo Jira proxy |
 | **Transaction Journal** | `.git/gitquay/transaction.json` | Active Zero-Stash transaction state |
 | **Logs** | `%AppData%/GitQuay/logs/` | Rotating per-project & global diagnostic logs |
