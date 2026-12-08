@@ -78,9 +78,9 @@
   - **Hybrid `.uasset` / `.umap` Diff & 3-Way Merge:**
     - When UE Editor is running & connected: instant live diff via `GitQuayEditorPlugin` (`IAssetTools::DiffAssets`).
     - When UE Editor is closed (or 3-way merge during Pull): built-in CLI subcommand `gitquay merge-proxy` wrapping `UnrealEditor.exe <uproject> -diff <Remote> <Local> [<Base> <Merged>]` with isolated per-invocation temp directories and accurate save verification.
-  - **`GitQuayEditorPlugin` (UE Editor Plugin):**
-    - Localhost TCP newline-delimited JSON-RPC (replacing raw UDP).
-    - Instant online/offline heartbeat, batched World Partition metadata lookup (`__ExternalActors__` / `__ExternalObjects__` -> `ActorLabel`, `AssetClass`, `OuterMap`) preferring `FAssetData` Asset Registry tags without blocking `UObject` loads, open asset/diff in Editor, Slate `OnWindowClosed` temp asset cleanup, one-click plugin installer/updater.
+  - **`GitQuayEditorPlugin` (UE Editor Plugin) & Legacy Protocol Compatibility:**
+    - Primary transport: Localhost TCP newline-delimited JSON-RPC (`127.0.0.1`, port `50515`) — instant online/offline heartbeat, batched World Partition metadata lookup (`__ExternalActors__` / `__ExternalObjects__` -> `ActorLabel`, `AssetClass`, `OuterMap`) preferring `FAssetData` Asset Registry tags without blocking `UObject` loads, open asset/diff in Editor, Slate `OnWindowClosed` temp asset cleanup, one-click plugin installer/updater.
+    - **Dual-Client Transition Compatibility:** GitQuay's `UnrealAdapter` also supports the legacy UDP protocol (port `50505`, `0xFD`/`0xFE`/`0x00` framing) in an isolated compatibility listener so existing UE projects with the old editor plugin work immediately without modifying the engine or installing a second plugin. Teams can run both clients side-by-side during transition.
   - Post-update hook: optional `.sln` regeneration when `.cpp`/`.h`/`.cs` files are added or deleted.
 - **Unity Adapter (`unity`, Planned Extension):**
   - Clean extension point requiring no core/UI changes: `ProjectSettings/ProjectVersion.txt` detection, `Unity.exe` process guard, *Open in Unity*, `UnityYAMLMerge.exe` for `.unity`/`.prefab`/`.asset`, and `.meta` file pairing.
@@ -292,7 +292,11 @@ All Git commands run via a dedicated async `GitRunner` in Rust:
   - LFS Locks: `git lfs locks --json`
 - **Large File Lists:** Always pass paths via `--pathspec-from-file=- --pathspec-file-nul` over `stdin` (zero Windows command-line length limits).
 - **Progress Parsing:** Parse `--progress` percentages from `stderr` into structured progress events without treating them as errors.
-- **Portable Git Support:** Support bundled Portable/Minimal Git alongside system Git; never delete `etc/gitconfig` and never silently disable `http.sslVerify`.
+- **On-Demand Portable Git Provisioning:**
+  - GitQuay releases stay lightweight (~15–20 MB) by **not** bundling `MinimalGit` inside every release installer.
+  - Resolution order: (1) user-configured Git path, (2) managed portable Git cached in `%AppData%/GitQuay/tools/git/`, (3) system `git` on `PATH` (verifying version >= 2.30 and `git-lfs`).
+  - If no suitable Git is found, GitQuay automatically downloads & verifies (SHA-256) official MinGit + `git-lfs` into `%AppData%/GitQuay/tools/git/` once with a progress bar, shared across all future GitQuay updates.
+  - Never deletes `etc/gitconfig` and never silently disables `http.sslVerify`.
 
 ---
 
@@ -362,17 +366,31 @@ pub trait EngineAdapter: Send + Sync {
 | **Transaction Journal** | `.git/gitquay/transaction.json` | Active Zero-Stash transaction state |
 | **Logs** | `%AppData%/GitQuay/logs/` | Rotating per-project & global diagnostic logs |
 
+### 8.1. Isolated Legacy Settings Migration (Scheduled for Removal: December 2027)
+- All legacy import logic MUST live in a single isolated module (`src-tauri/src/migration/legacy_import.rs`), clearly marked with `// TODO(remove-2027-12): Remove legacy migration module`.
+- One-time, **non-destructive** (read-only on source files) import so users can migrate seamlessly without breaking an existing installation:
+  - Global project list (`projects.lst`) -> `%AppData%/GitQuay/projects.json`.
+  - Per-repo local ignore (`.git/dgs.ignore`) -> `.git/gitquay/ignore`.
+  - Per-repo favorite branches (`.git/dgs.branchfacorites`) -> `.git/gitquay/state.json`.
+  - Per-repo task tracker user settings (`.git/dgs.usersettings`) -> API tokens imported into OS Keyring, proxy into `.git/gitquay/state.json`.
+- Source files are never deleted or modified.
+
 ---
 
 ## 9. Modern UI / UX Design
 
-### 9.1. Workspace Layout
-- **Left Sidebar:** Project switcher, primary navigation (*Dashboard*, *Changes*, *Branches*, *History & Review*, *World Partition* [when supported by adapter], *Scripts*), quick-access *Favorites* & *My Tasks* branches, *Add / Clone Project*.
-- **Top Header Bar:** Current branch + copy/switch, incoming/unpushed/modified status pills, online indicator, editor plugin badge (if applicable), adapter-provided quick actions (*Open Editor*, *Play*, *Build*, etc.).
-- **Main Viewport:** Dedicated view per workflow (no overloaded multi-mode dialogs). When a transaction is active or recovery is required, shows the dedicated Conflict Resolver / Recovery Banner prominently.
-- **Collapsible Bottom Operation Drawer:** Live step progress bar, percentage, Stop button (for cancellable ops), and expandable structured Git/Script console log with *Copy Diagnostic Bundle*.
+### 9.1. Dual Layout Strategy (Classic + Modern)
+To respect team muscle memory and avoid disruptive UX shock while still offering an upgraded workflow, GitQuay provides **two switchable layouts** sharing the exact same underlying components and state stores:
 
-### 9.2. Dedicated Views
+1. **Classic Layout (Default for smooth transition):**
+   - Preserves the familiar spatial muscle memory: top project tabs, split view with project status & grouped action buttons on one side and the filterable categorized branch tree (`Favorites`, `My Tasks`, `Local`, `Remotes`) on the other, toggleable console log, and focused overlay dialogs for Changes/Commit and Conflict Resolution.
+   - Upgraded with clean modern styling, Dark/Light themes, inline text diff preview inside Changes/Review, non-blocking progress bar, and structured error/recovery banners.
+2. **Modern Layout (Opt-in in Settings / Layout Switcher):**
+   - Left workspace sidebar (Project switcher, dedicated navigation: *Dashboard*, *Changes*, *Branches*, *History & Review*, *World Partition*, *Scripts*, plus quick-access *Favorites* & *My Tasks*).
+   - Top header bar (Branch + copy/switch, incoming/unpushed/modified pills, online & plugin status badges, adapter quick actions).
+   - Dedicated full-pane views (no modal dialogs for everyday workflows) + collapsible bottom Operation Drawer with live step progress, Stop button, and *Copy Diagnostic Bundle*.
+
+### 9.2. Core Views (Shared Across Both Layouts)
 1. **Dashboard:** Repo summary (branch, last commit age, incoming/unpushed counts, user email & remote URL with inline edit/copy), primary actions (*Update from Server*, *Send to Server*, *Integrate*, *Switch Branch*), LFS locks summary, adapter actions.
 2. **Changes & Commit:** Split pane — left: searchable tree / grouped flat list (`Content`, `Source`, `Other`, `Local Ignore`) with checkboxes, status badges, LFS lock owner, and async World Partition actor labels; right: inline text/code diff viewer (or `.uasset` metadata + *Open Diff* button), commit message editor with auto-prefix, *Commit & Push* / *Commit Only* / *Push Unpushed*.
 3. **Conflict & Update Review:** Phase indicator (when 2-phase), categorized change tree, explicit *Keep Local* / *Use Server* / *3-Way Merge* controls, bulk resolve with confirmation, *Apply Update* and *Cancel & Rollback*.
