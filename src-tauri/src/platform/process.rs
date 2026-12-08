@@ -15,6 +15,8 @@ pub struct ProcessInfo {
     pub name: String,
     pub exe_path: Option<String>,
     pub cmd: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 impl ProcessInfo {
@@ -95,6 +97,7 @@ impl SysinfoProcessInspector {
         ProcessRefreshKind::nothing()
             .with_exe(UpdateKind::Always)
             .with_cmd(UpdateKind::Always)
+            .with_cwd(UpdateKind::Always)
     }
 
     fn from_sysinfo_process(process: &sysinfo::Process) -> ProcessInfo {
@@ -107,6 +110,7 @@ impl SysinfoProcessInspector {
                 .iter()
                 .map(|part| part.to_string_lossy().into_owned())
                 .collect(),
+            cwd: process.cwd().map(|p| p.to_string_lossy().into_owned()),
         }
     }
 }
@@ -253,6 +257,7 @@ mod tests {
                         .to_string(),
                 ),
                 cmd: vec!["UnrealEditor-Linux-Shipping".to_string()],
+                cwd: None,
             },
             // Simulates a process without an accessible `exe_path` (falls back to `name`).
             ProcessInfo {
@@ -260,6 +265,7 @@ mod tests {
                 name: "Unity".to_string(),
                 exe_path: None,
                 cmd: vec![],
+                cwd: None,
             },
         ]);
 
@@ -287,6 +293,7 @@ mod tests {
                     "UnrealEditor.exe".to_string(),
                     "E:\\Games\\ProjectA\\ProjectA.uproject".to_string(),
                 ],
+                cwd: None,
             },
             ProcessInfo {
                 pid: 2002,
@@ -296,6 +303,7 @@ mod tests {
                     "UnrealEditor.exe".to_string(),
                     "E:\\Games\\ProjectB\\ProjectB.uproject".to_string(),
                 ],
+                cwd: None,
             },
         ]);
 

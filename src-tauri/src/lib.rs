@@ -1,5 +1,6 @@
 //! GitQuay core library: Tauri desktop runtime, typed IPC, CLI dispatch, and platform helpers.
 
+pub mod adapter;
 pub mod cli;
 pub mod commands;
 pub mod config;

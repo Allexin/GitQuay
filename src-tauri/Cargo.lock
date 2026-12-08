@@ -1483,6 +1483,7 @@ dependencies = [
 name = "gitquay"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "clap",
  "gtk",
  "keyring",
@@ -1499,6 +1500,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]

@@ -66,6 +66,10 @@ pub struct FinalizedTransaction {
     pub journal: TransactionJournal,
     /// Files changed between `originalHead` and the final `HEAD`.
     pub changed_files: Vec<DiffEntry>,
+    /// Non-fatal structured warning if the post-update hook (e.g. `.sln` regeneration) failed
+    /// after the Git transaction was already applied and its journal/refs were removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_update_warning: Option<AppError>,
 }
 
 /// Starts and executes a Zero-Stash Pull, Integrate, or Switch Branch transaction:
@@ -684,13 +688,15 @@ pub async fn finalize_transaction(
     delete_raw_worktree_dir(&git_dirs.git_dir, &journal.id)?;
     delete_journal(&git_dirs.git_dir)?;
 
-    if let Some(hook) = after_update_hook {
-        hook.on_after_update(repo_path, &changed_files).await?;
-    }
+    let after_update_warning = match after_update_hook {
+        Some(hook) => hook.on_after_update(repo_path, &changed_files).await.err(),
+        None => None,
+    };
 
     Ok(FinalizedTransaction {
         journal,
         changed_files,
+        after_update_warning,
     })
 }
 
