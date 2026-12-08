@@ -78,9 +78,10 @@
   - **Hybrid `.uasset` / `.umap` Diff & 3-Way Merge:**
     - When UE Editor is running & connected: instant live diff via `GitQuayEditorPlugin` (`IAssetTools::DiffAssets`).
     - When UE Editor is closed (or 3-way merge during Pull): built-in CLI subcommand `gitquay merge-proxy` wrapping `UnrealEditor.exe <uproject> -diff <Remote> <Local> [<Base> <Merged>]` with isolated per-invocation temp directories and accurate save verification.
-  - **`GitQuayEditorPlugin` (UE Editor Plugin) & Legacy Protocol Compatibility:**
-    - Primary transport: Localhost TCP newline-delimited JSON-RPC (`127.0.0.1`, port `50515`) — instant online/offline heartbeat, batched World Partition metadata lookup (`__ExternalActors__` / `__ExternalObjects__` -> `ActorLabel`, `AssetClass`, `OuterMap`) preferring `FAssetData` Asset Registry tags without blocking `UObject` loads, open asset/diff in Editor, Slate `OnWindowClosed` temp asset cleanup, one-click plugin installer/updater.
-    - **Dual-Client Transition Compatibility:** GitQuay's `UnrealAdapter` also supports the legacy UDP protocol (port `50505`, `0xFD`/`0xFE`/`0x00` framing) in an isolated compatibility listener so existing UE projects with the old editor plugin work immediately without modifying the engine or installing a second plugin. Teams can run both clients side-by-side during transition.
+  - **`GitQuayEditorPlugin` (UE Editor Plugin) & Dual-Protocol Support:**
+    - Single plugin in the Unreal project supports **both** protocols over one shared AssetRegistry/AssetTools core:
+      - Primary: Localhost TCP newline-delimited JSON-RPC (`127.0.0.1`, port `50515`) for GitQuay — instant online/offline heartbeat, batched World Partition metadata lookup (`__ExternalActors__` / `__ExternalObjects__` -> `ActorLabel`, `AssetClass`, `OuterMap`) preferring `FAssetData` Asset Registry tags without blocking `UObject` loads, open asset/diff in Editor, Slate `OnWindowClosed` temp asset cleanup, one-click plugin installer/updater.
+      - Legacy compatibility transport (`// TODO(remove-2027-12)`): UDP port `50505` (`0xFD`/`0xFE`/`0x00` framing) so the legacy client also works with the same single plugin in the engine, AND GitQuay's `UnrealAdapter` likewise listens on UDP `50505` as a fallback for projects still running the old plugin. Zero duplicate plugins in the engine.
   - Post-update hook: optional `.sln` regeneration when `.cpp`/`.h`/`.cs` files are added or deleted.
 - **Unity Adapter (`unity`, Planned Extension):**
   - Clean extension point requiring no core/UI changes: `ProjectSettings/ProjectVersion.txt` detection, `Unity.exe` process guard, *Open in Unity*, `UnityYAMLMerge.exe` for `.unity`/`.prefab`/`.asset`, and `.meta` file pairing.
@@ -271,7 +272,7 @@ Identical code path for **Cancel** and **Crash Recovery**:
    - `git read-tree <indexTree>` (restores exact pre-operation staged vs unstaged split).
 5. `git update-ref -d <worktreeRef>` and delete `.git/gitquay/transaction.json`.
 
-On startup, if `.git/gitquay/transaction.json` exists, the project opens in `RECOVERY_REQUIRED` state offering **Rollback to Pre-Operation State**, **Resume Conflict Resolution**, or **Mark as Manually Resolved**.
+On startup, if `.git/gitquay/transaction.json` exists, the project opens in `RECOVERY_REQUIRED` state offering **Rollback to Pre-Operation State** ("restore exactly as it was"), **Resume Conflict Resolution**, or **Mark as Manually Resolved**. Additionally, if an *external* interrupted Git state is detected (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD` without a GitQuay journal), GitQuay surfaces a clear external-recovery banner offering **Abort External Merge/Rebase/Cherry-Pick**.
 
 ---
 
@@ -382,7 +383,9 @@ pub trait EngineAdapter: Send + Sync {
 ### 9.1. Dual Layout Strategy (Classic + Modern)
 To respect team muscle memory and avoid disruptive UX shock while still offering an upgraded workflow, GitQuay provides **two switchable layouts** sharing the exact same underlying components and state stores:
 
-1. **Classic Layout (Default for smooth transition):**
+- **First-Launch Visual Layout Picker:** On first startup, GitQuay displays visual side-by-side preview cards of **Classic** and **Modern** layouts so the user picks their preferred workspace immediately, with a clear note that it can be switched anytime in Settings (requiring an app restart is acceptable).
+
+1. **Classic Layout:**
    - Preserves the familiar spatial muscle memory: top project tabs, split view with project status & grouped action buttons on one side and the filterable categorized branch tree (`Favorites`, `My Tasks`, `Local`, `Remotes`) on the other, toggleable console log, and focused overlay dialogs for Changes/Commit and Conflict Resolution.
    - Upgraded with clean modern styling, Dark/Light themes, inline text diff preview inside Changes/Review, non-blocking progress bar, and structured error/recovery banners.
 2. **Modern Layout (Opt-in in Settings / Layout Switcher):**
