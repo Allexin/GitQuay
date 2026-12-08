@@ -1,0 +1,85 @@
+//! `tauri-specta` IPC builder and TypeScript bindings export utilities.
+
+use std::path::Path;
+
+use specta_typescript::Typescript;
+use tauri_specta::{collect_commands, Builder};
+
+use crate::commands;
+
+/// Builds the configured `tauri-specta` builder with all registered IPC commands.
+pub fn build_specta_builder() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new().commands(collect_commands![commands::get_app_info])
+}
+
+/// Exports TypeScript bindings for all registered commands to `output_path`.
+pub fn export_typescript_bindings(output_path: impl AsRef<Path>) -> Result<(), String> {
+    build_specta_builder()
+        .export(
+            Typescript::default().header("// @ts-nocheck\n"),
+            output_path,
+        )
+        .map_err(|err| format!("Failed to export TypeScript bindings: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn exports_typescript_bindings_with_get_app_info() {
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+        let output = dir.path().join("bindings.ts");
+
+        export_typescript_bindings(&output).expect("bindings export should succeed");
+
+        let generated = std::fs::read_to_string(&output).expect("bindings file should be readable");
+        assert!(
+            generated.contains("getAppInfo"),
+            "generated bindings should expose getAppInfo"
+        );
+        assert!(
+            generated.contains("AppInfo"),
+            "generated bindings should define AppInfo"
+        );
+        assert!(
+            generated.contains("AppError"),
+            "generated bindings should define AppError"
+        );
+    }
+
+    #[test]
+    #[ignore = "Run explicitly to regenerate src/bindings.ts: cargo test export_bindings_to_frontend -- --ignored"]
+    fn export_bindings_to_frontend() {
+        let bindings_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("bindings.ts");
+        export_typescript_bindings(&bindings_path).expect("bindings export should succeed");
+    }
+
+    #[test]
+    fn committed_frontend_bindings_are_in_sync() {
+        let bindings_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("src")
+            .join("bindings.ts");
+
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+        let generated_path = dir.path().join("bindings.ts");
+        export_typescript_bindings(&generated_path).expect("bindings export should succeed");
+
+        let expected = std::fs::read_to_string(&generated_path)
+            .expect("generated bindings should be readable")
+            .replace("\r\n", "\n");
+        let actual = std::fs::read_to_string(&bindings_path)
+            .expect("src/bindings.ts should exist and be readable")
+            .replace("\r\n", "\n");
+
+        assert_eq!(
+            actual, expected,
+            "src/bindings.ts is out of sync with Rust IPC definitions; regenerate it"
+        );
+    }
+}
