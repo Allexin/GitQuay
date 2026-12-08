@@ -37,8 +37,8 @@ pub use registry::AdapterRegistry;
 pub use unreal::{
     discover_uproject, parse_uproject_file, parse_uproject_str, ResolvedUnrealEngine,
     UProjectDescriptor, UProjectModule, UProjectPlugin, UnrealAdapter, ACTION_BUILD_PROJECT,
-    ACTION_GENERATE_PROJECT_FILES, ACTION_OPEN_EDITOR, ACTION_OPEN_SLN, ACTION_START_STANDALONE,
-    UNREAL_ADAPTER_ID,
+    ACTION_GENERATE_PROJECT_FILES, ACTION_INSTALL_PLUGIN, ACTION_OPEN_EDITOR, ACTION_OPEN_SLN,
+    ACTION_START_STANDALONE, UNREAL_ADAPTER_ID,
 };
 
 /// Result produced when an [`EngineAdapter`] recognizes a project inside a repository.

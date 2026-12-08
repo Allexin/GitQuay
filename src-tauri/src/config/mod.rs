@@ -44,6 +44,9 @@ pub use settings::{
 /// Application directory name under the OS configuration root.
 pub const APP_CONFIG_DIR_NAME: &str = "GitQuay";
 
+/// Filename storing active localhost IPC server discovery metadata (`<AppData>/GitQuay/ipc.json`).
+pub const IPC_INFO_FILENAME: &str = "ipc.json";
+
 /// Resolved GitQuay configuration directory wrapper with injectable root for tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigPaths {
@@ -99,6 +102,11 @@ impl ConfigPaths {
     /// Returns `<config_dir>/GitQuay/scripts` (global custom scripts directory).
     pub fn scripts_dir(&self) -> PathBuf {
         self.app_config_dir.join("scripts")
+    }
+
+    /// Returns `<config_dir>/GitQuay/ipc.json` (localhost IPC server connection metadata).
+    pub fn ipc_file(&self) -> PathBuf {
+        self.app_config_dir.join(IPC_INFO_FILENAME)
     }
 }
 

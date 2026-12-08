@@ -1,0 +1,22 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0.0",
+	"FriendlyName": "GitQuay Editor Plugin",
+	"Description": "Live localhost TCP JSON-RPC 2.0 bridge between Unreal Editor and GitQuay (with isolated legacy UDP 50505 compatibility).",
+	"Category": "Version Control",
+	"CreatedBy": "GitQuay",
+	"CreatedByURL": "https://github.com/Allexin/GitQuay",
+	"DocsURL": "https://github.com/Allexin/GitQuay",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "GitQuayEditorPlugin",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit"
+		}
+	]
+}

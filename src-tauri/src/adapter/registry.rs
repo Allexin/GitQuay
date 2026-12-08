@@ -9,11 +9,13 @@ use std::sync::Arc;
 use crate::adapter::generic::{GenericGitAdapter, GENERIC_ADAPTER_ID};
 use crate::adapter::unreal::UnrealAdapter;
 use crate::adapter::{DetectedProject, EngineAdapter};
+use crate::ue_plugin::UePluginService;
 
 /// Ordered registry of available [`EngineAdapter`] implementations.
 pub struct AdapterRegistry {
     adapters: Vec<Arc<dyn EngineAdapter>>,
     fallback: Arc<dyn EngineAdapter>,
+    unreal_adapter: Option<Arc<UnrealAdapter>>,
 }
 
 impl Default for AdapterRegistry {
@@ -28,10 +30,25 @@ impl AdapterRegistry {
     /// 2. [`GenericGitAdapter`] (`"generic"`, fallback)
     pub fn with_defaults() -> Self {
         let generic: Arc<dyn EngineAdapter> = Arc::new(GenericGitAdapter::new());
-        let unreal: Arc<dyn EngineAdapter> = Arc::new(UnrealAdapter::new());
+        let unreal = Arc::new(UnrealAdapter::new());
+        let unreal_dyn: Arc<dyn EngineAdapter> = Arc::clone(&unreal) as Arc<dyn EngineAdapter>;
         Self {
-            adapters: vec![unreal, Arc::clone(&generic)],
+            adapters: vec![unreal_dyn, Arc::clone(&generic)],
             fallback: generic,
+            unreal_adapter: Some(unreal),
+        }
+    }
+
+    /// Creates a registry whose built-in [`UnrealAdapter`] is wired to the shared
+    /// [`UePluginService`] started during desktop initialization.
+    pub fn with_plugin_service(plugin_service: Arc<UePluginService>) -> Self {
+        let generic: Arc<dyn EngineAdapter> = Arc::new(GenericGitAdapter::new());
+        let unreal = Arc::new(UnrealAdapter::new().with_plugin_service(plugin_service));
+        let unreal_dyn: Arc<dyn EngineAdapter> = Arc::clone(&unreal) as Arc<dyn EngineAdapter>;
+        Self {
+            adapters: vec![unreal_dyn, Arc::clone(&generic)],
+            fallback: generic,
+            unreal_adapter: Some(unreal),
         }
     }
 
@@ -53,7 +70,17 @@ impl AdapterRegistry {
         // Ensure `"generic"` is evaluated last during auto-detection so specialized adapters win.
         adapters.sort_by_key(|a| if a.id() == GENERIC_ADAPTER_ID { 1 } else { 0 });
 
-        Self { adapters, fallback }
+        Self {
+            adapters,
+            fallback,
+            unreal_adapter: None,
+        }
+    }
+
+    /// Returns the registered concrete [`UnrealAdapter`] when constructed via
+    /// [`Self::with_defaults`] or [`Self::with_plugin_service`].
+    pub fn unreal_adapter(&self) -> Option<Arc<UnrealAdapter>> {
+        self.unreal_adapter.as_ref().map(Arc::clone)
     }
 
     /// Returns all registered adapters in priority order.

@@ -33,6 +33,12 @@ use crate::platform::unreal::{
     normalize_engine_root, SystemUnrealLocator, UnrealDiscoverySource, UnrealInstallLocator,
 };
 use crate::platform::window::{SystemWindowFocuser, WindowFocuser};
+use crate::ue_plugin::{
+    detect_plugin_status, install_or_update_plugin_in_dir_with_options, DiffAssetsParams,
+    DiffAssetsResult, ExternalAssetInfo, LegacyPluginMigrationMode, OpenAssetParams,
+    OpenAssetResult, PluginConnectionStatus, PluginInstallInfo, PluginInstallOptions,
+    PluginInstallResult, PluginInstallStatus, UePluginService,
+};
 
 /// Stable adapter identifier for [`UnrealAdapter`].
 pub const UNREAL_ADAPTER_ID: &str = "unreal";
@@ -51,6 +57,9 @@ pub const ACTION_GENERATE_PROJECT_FILES: &str = "generate_project_files";
 
 /// Quick action ID: compile the C++ Editor target via UnrealBuildTool.
 pub const ACTION_BUILD_PROJECT: &str = "build_project";
+
+/// Action ID: install or update the bundled `GitQuayEditorPlugin` into `<ProjectRoot>/Plugins/`.
+pub const ACTION_INSTALL_PLUGIN: &str = "install_plugin";
 
 /// Custom override key in `ProjectEntry::custom_overrides` for overriding the UBT build target.
 pub const OVERRIDE_UE_BUILD_TARGET: &str = "ueBuildTarget";
@@ -790,6 +799,7 @@ pub struct UnrealAdapter {
     shell_launcher: Arc<dyn ShellLauncher>,
     window_focuser: Arc<dyn WindowFocuser>,
     command_runner: Arc<dyn CommandRunner>,
+    plugin_service: Option<Arc<UePluginService>>,
 }
 
 impl Default for UnrealAdapter {
@@ -807,6 +817,7 @@ impl UnrealAdapter {
             shell_launcher: Arc::new(SystemShellLauncher),
             window_focuser: Arc::new(SystemWindowFocuser),
             command_runner: Arc::new(ProcessCommandRunner),
+            plugin_service: None,
         }
     }
 
@@ -824,7 +835,186 @@ impl UnrealAdapter {
             shell_launcher,
             window_focuser,
             command_runner,
+            plugin_service: None,
         }
+    }
+
+    /// Attaches a running [`UePluginService`] for live `GitQuayEditorPlugin` IPC communication.
+    pub fn with_plugin_service(mut self, service: Arc<UePluginService>) -> Self {
+        self.plugin_service = Some(service);
+        self
+    }
+
+    /// Returns the attached [`UePluginService`], if configured.
+    pub fn plugin_service(&self) -> Option<&Arc<UePluginService>> {
+        self.plugin_service.as_ref()
+    }
+
+    /// Inspects `<ProjectRoot>/Plugins/GitQuayEditorPlugin/` to report whether the bundled
+    /// Unreal Editor plugin is not installed, outdated, or up-to-date.
+    pub fn plugin_install_status(
+        &self,
+        project: &ProjectContext,
+    ) -> Result<PluginInstallInfo, AppError> {
+        let uproject = self.resolve_uproject_path(project)?;
+        let project_dir = uproject.parent().unwrap_or(&project.project_path);
+        let descriptor = parse_uproject_file(&uproject).ok();
+        Ok(detect_plugin_status(project_dir, descriptor.as_ref()))
+    }
+
+    /// Installs or updates `GitQuayEditorPlugin` into `<ProjectRoot>/Plugins/GitQuayEditorPlugin/`
+    /// using default safety options (refuses to silently overwrite newer or locally modified files).
+    ///
+    /// Enforces the process-based UE Editor Running Guard first (`docs/SPECIFICATION.md` §2.2)
+    /// so plugin source/descriptor files are never overwritten while Unreal Editor is running.
+    pub async fn install_or_update_plugin(
+        &self,
+        project: &ProjectContext,
+    ) -> Result<PluginInstallResult, AppError> {
+        self.install_or_update_plugin_with_options(project, PluginInstallOptions::default())
+            .await
+    }
+
+    /// Installs or updates `GitQuayEditorPlugin` into `<ProjectRoot>/Plugins/GitQuayEditorPlugin/`
+    /// with explicit [`PluginInstallOptions`] (for example, allowing overwrite of local edits).
+    pub async fn install_or_update_plugin_with_options(
+        &self,
+        project: &ProjectContext,
+        options: PluginInstallOptions,
+    ) -> Result<PluginInstallResult, AppError> {
+        if let Some(running) = self.is_editor_running(project).await? {
+            return Err(AppError::new(
+                ErrorCategory::EditorRunning,
+                "adapter.unreal.install_plugin",
+                "Close Unreal Editor Before Installing Plugin",
+                format!(
+                    "Unreal Editor ({}, PID {}) is currently running for this project. Close it before installing or updating GitQuayEditorPlugin.",
+                    running.name, running.pid
+                ),
+                TechnicalDetails::new().with_locking_processes(vec![LockingProcessInfo {
+                    pid: running.pid,
+                    name: running.name.clone(),
+                    app_type: LockingAppType::MainWindow,
+                    service_short_name: None,
+                }]),
+                vec![
+                    RecoveryAction::FocusEditor {
+                        pid: Some(running.pid),
+                        process_name: running.name,
+                    },
+                    RecoveryAction::Retry,
+                ],
+                true,
+            ));
+        }
+
+        let uproject = self.resolve_uproject_path(project)?;
+        let project_dir = uproject.parent().unwrap_or(&project.project_path);
+        let descriptor = parse_uproject_file(&uproject).ok();
+        install_or_update_plugin_in_dir_with_options(
+            project_dir,
+            Some(&uproject),
+            descriptor.as_ref(),
+            options,
+        )
+    }
+
+    // TODO(remove-2027-12): Remove legacy DGSPlugin migration helper.
+    /// Migrates a project with an enabled legacy `DGSPlugin` to `GitQuayEditorPlugin` using
+    /// `mode` (`DisableInUproject` or `RemoveLegacyDirectory`), enforcing the UE Editor Running
+    /// Guard so only a single editor bridge remains enabled.
+    pub async fn migrate_from_legacy_dgs_plugin(
+        &self,
+        project: &ProjectContext,
+        mode: LegacyPluginMigrationMode,
+    ) -> Result<PluginInstallResult, AppError> {
+        self.install_or_update_plugin_with_options(
+            project,
+            PluginInstallOptions {
+                overwrite_local_modifications: false,
+                allow_downgrade: false,
+                legacy_migration: mode,
+            },
+        )
+        .await
+    }
+
+    /// Returns live `GitQuayEditorPlugin` connection status for `project`.
+    pub fn plugin_connection_status(&self, project: &ProjectContext) -> PluginConnectionStatus {
+        let Some(service) = &self.plugin_service else {
+            return PluginConnectionStatus::disconnected();
+        };
+        let (project_dir, project_file) = self.plugin_lookup_paths(project);
+        service.connection_status_for_project(&project_dir, project_file.as_deref())
+    }
+
+    /// Queries batched World Partition external asset metadata (`__ExternalActors__` /
+    /// `__ExternalObjects__`) from the connected `GitQuayEditorPlugin`.
+    pub async fn get_external_asset_info(
+        &self,
+        project: &ProjectContext,
+        paths: Vec<String>,
+    ) -> Result<Vec<ExternalAssetInfo>, AppError> {
+        let service = self.require_plugin_service("adapter.unreal.get_external_asset_info")?;
+        let (project_dir, project_file) = self.plugin_lookup_paths(project);
+        service
+            .get_external_asset_info(&project_dir, project_file.as_deref(), paths)
+            .await
+    }
+
+    /// Opens an asset in the live connected Unreal Editor instance via `GitQuayEditorPlugin`.
+    pub async fn open_asset_in_editor(
+        &self,
+        project: &ProjectContext,
+        params: OpenAssetParams,
+    ) -> Result<OpenAssetResult, AppError> {
+        let service = self.require_plugin_service("adapter.unreal.open_asset")?;
+        let (project_dir, project_file) = self.plugin_lookup_paths(project);
+        service
+            .open_asset(&project_dir, project_file.as_deref(), params)
+            .await
+    }
+
+    /// Launches `IAssetTools::DiffAssets` in the live connected Unreal Editor instance via
+    /// `GitQuayEditorPlugin`.
+    pub async fn diff_assets_in_editor(
+        &self,
+        project: &ProjectContext,
+        params: DiffAssetsParams,
+    ) -> Result<DiffAssetsResult, AppError> {
+        let service = self.require_plugin_service("adapter.unreal.diff_assets")?;
+        let (project_dir, project_file) = self.plugin_lookup_paths(project);
+        service
+            .diff_assets(&project_dir, project_file.as_deref(), params)
+            .await
+    }
+
+    fn require_plugin_service(&self, stage: &str) -> Result<&Arc<UePluginService>, AppError> {
+        self.plugin_service.as_ref().ok_or_else(|| {
+            AppError::new(
+                ErrorCategory::Platform,
+                stage,
+                "Editor Plugin IPC Server Unavailable",
+                "GitQuayEditorPlugin IPC service is not attached to this UnrealAdapter instance.",
+                TechnicalDetails::new(),
+                vec![RecoveryAction::Retry],
+                true,
+            )
+        })
+    }
+
+    fn plugin_lookup_paths(&self, project: &ProjectContext) -> (PathBuf, Option<PathBuf>) {
+        let uproject = self
+            .resolve_uproject_path(project)
+            .ok()
+            .or_else(|| project.project_file.clone());
+        let project_dir = uproject
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| project.project_path.clone());
+        (project_dir, uproject)
     }
 
     /// Resolves the `.uproject` path for `project`, requiring it to exist on disk.
@@ -1275,6 +1465,7 @@ impl EngineAdapter for UnrealAdapter {
         let engine_error = engine_result.as_ref().err().map(|e| e.message.clone());
         let engine_ok = uproject.is_some() && engine_result.is_ok();
         let has_running_editor = self.find_running_unreal_process(project, true).is_some();
+        let has_any_running_unreal = self.find_running_unreal_process(project, false).is_some();
 
         let preferred_stem = uproject
             .as_deref()
@@ -1304,6 +1495,13 @@ impl EngineAdapter for UnrealAdapter {
         } else {
             engine_or_uproject_reason.clone()
         };
+
+        let plugin_action = build_install_plugin_action(
+            uproject.is_some(),
+            has_any_running_unreal,
+            project_dir,
+            descriptor.as_ref(),
+        );
 
         vec![
             EngineAction {
@@ -1357,6 +1555,7 @@ impl EngineAdapter for UnrealAdapter {
                 requires_mutation_lane: true,
                 is_primary: false,
             },
+            plugin_action,
         ]
     }
 
@@ -1371,6 +1570,22 @@ impl EngineAdapter for UnrealAdapter {
             ACTION_OPEN_SLN => self.open_sln(project),
             ACTION_GENERATE_PROJECT_FILES => self.generate_project_files(project).await,
             ACTION_BUILD_PROJECT => self.build_project(project).await,
+            ACTION_INSTALL_PLUGIN => {
+                // TODO(remove-2027-12): Automatically disable legacy DGSPlugin in .uproject when
+                // executing the one-click migrate/install toolbar action so only one bridge loads.
+                let status = self.plugin_install_status(project)?;
+                let options = if status.legacy_dgs_plugin_enabled {
+                    PluginInstallOptions {
+                        legacy_migration: LegacyPluginMigrationMode::DisableInUproject,
+                        ..PluginInstallOptions::default()
+                    }
+                } else {
+                    PluginInstallOptions::default()
+                };
+                self.install_or_update_plugin_with_options(project, options)
+                    .await
+                    .map(|_| ())
+            }
             other => Err(AppError::invalid_input(
                 "adapter.unreal.execute_action",
                 format!("Unknown UnrealAdapter action '{other}'."),
@@ -1449,6 +1664,125 @@ impl EngineAdapter for UnrealAdapter {
         }
 
         env
+    }
+}
+
+fn build_install_plugin_action(
+    has_uproject: bool,
+    has_running_editor: bool,
+    project_dir: &Path,
+    descriptor: Option<&UProjectDescriptor>,
+) -> EngineAction {
+    if !has_uproject {
+        return EngineAction {
+            id: ACTION_INSTALL_PLUGIN.to_string(),
+            label: "Install Editor Plugin".to_string(),
+            i18n_key: "adapter.unreal.installPlugin".to_string(),
+            icon: "plug".to_string(),
+            enabled: false,
+            disabled_reason: Some("No .uproject file found for this project.".to_string()),
+            requires_mutation_lane: true,
+            is_primary: false,
+        };
+    }
+
+    let info = detect_plugin_status(project_dir, descriptor);
+    let editor_guard_reason =
+        "Close Unreal Editor before installing or updating GitQuayEditorPlugin.".to_string();
+
+    match info.status {
+        PluginInstallStatus::NotInstalled => {
+            let (label, i18n_key) = if info.legacy_dgs_plugin_enabled {
+                (
+                    "Migrate & Install Editor Plugin",
+                    "adapter.unreal.migratePlugin",
+                )
+            } else {
+                ("Install Editor Plugin", "adapter.unreal.installPlugin")
+            };
+            EngineAction {
+                id: ACTION_INSTALL_PLUGIN.to_string(),
+                label: label.to_string(),
+                i18n_key: i18n_key.to_string(),
+                icon: "plug".to_string(),
+                enabled: !has_running_editor,
+                disabled_reason: has_running_editor.then_some(editor_guard_reason),
+                requires_mutation_lane: true,
+                is_primary: false,
+            }
+        }
+        PluginInstallStatus::Outdated => {
+            let (label, i18n_key) = if info.legacy_dgs_plugin_enabled {
+                (
+                    "Migrate & Update Editor Plugin",
+                    "adapter.unreal.migratePlugin",
+                )
+            } else {
+                ("Update Editor Plugin", "adapter.unreal.updatePlugin")
+            };
+            EngineAction {
+                id: ACTION_INSTALL_PLUGIN.to_string(),
+                label: label.to_string(),
+                i18n_key: i18n_key.to_string(),
+                icon: "plug".to_string(),
+                enabled: !has_running_editor,
+                disabled_reason: has_running_editor.then_some(editor_guard_reason),
+                requires_mutation_lane: true,
+                is_primary: false,
+            }
+        }
+        PluginInstallStatus::UpToDate if info.legacy_dgs_plugin_enabled => EngineAction {
+            id: ACTION_INSTALL_PLUGIN.to_string(),
+            label: "Disable Legacy DGSPlugin".to_string(),
+            i18n_key: "adapter.unreal.migratePlugin".to_string(),
+            icon: "plug".to_string(),
+            enabled: !has_running_editor,
+            disabled_reason: has_running_editor.then_some(editor_guard_reason),
+            requires_mutation_lane: true,
+            is_primary: false,
+        },
+        PluginInstallStatus::UpToDate => EngineAction {
+            id: ACTION_INSTALL_PLUGIN.to_string(),
+            label: "Editor Plugin Up to Date".to_string(),
+            i18n_key: "adapter.unreal.pluginUpToDate".to_string(),
+            icon: "plug-check".to_string(),
+            enabled: false,
+            disabled_reason: Some(
+                "GitQuayEditorPlugin is already installed and up to date.".to_string(),
+            ),
+            requires_mutation_lane: true,
+            is_primary: false,
+        },
+        PluginInstallStatus::Newer => EngineAction {
+            id: ACTION_INSTALL_PLUGIN.to_string(),
+            label: "Editor Plugin Newer Than Bundled".to_string(),
+            i18n_key: "adapter.unreal.pluginNewer".to_string(),
+            icon: "plug".to_string(),
+            enabled: false,
+            disabled_reason: Some(
+                "Installed GitQuayEditorPlugin is newer than the version bundled with GitQuay."
+                    .to_string(),
+            ),
+            requires_mutation_lane: true,
+            is_primary: false,
+        },
+        PluginInstallStatus::LocallyModified => {
+            let mut affected = info.modified_files;
+            affected.extend(info.unmanaged_files);
+            EngineAction {
+                id: ACTION_INSTALL_PLUGIN.to_string(),
+                label: "Editor Plugin Locally Modified".to_string(),
+                i18n_key: "adapter.unreal.pluginLocallyModified".to_string(),
+                icon: "plug".to_string(),
+                enabled: false,
+                disabled_reason: Some(format!(
+                    "GitQuayEditorPlugin has local modifications or unmanaged files in [{}]. Use force reinstall to overwrite local changes.",
+                    affected.join(", ")
+                )),
+                requires_mutation_lane: true,
+                is_primary: false,
+            }
+        }
     }
 }
 

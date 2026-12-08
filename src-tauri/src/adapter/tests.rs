@@ -16,8 +16,8 @@ use crate::adapter::registry::AdapterRegistry;
 use crate::adapter::unreal::{
     discover_uproject, parse_uproject_file, parse_uproject_str, requires_sln_regeneration,
     ResolvedUnrealEngine, UeHostOs, UnrealAdapter, ACTION_BUILD_PROJECT,
-    ACTION_GENERATE_PROJECT_FILES, ACTION_OPEN_EDITOR, ACTION_OPEN_SLN, ACTION_START_STANDALONE,
-    OVERRIDE_UE_BUILD_CONFIG, OVERRIDE_UE_BUILD_TARGET, UNREAL_ADAPTER_ID,
+    ACTION_GENERATE_PROJECT_FILES, ACTION_INSTALL_PLUGIN, ACTION_OPEN_EDITOR, ACTION_OPEN_SLN,
+    ACTION_START_STANDALONE, OVERRIDE_UE_BUILD_CONFIG, OVERRIDE_UE_BUILD_TARGET, UNREAL_ADAPTER_ID,
 };
 use crate::adapter::{
     AdapterAfterUpdateHook, AdapterEditorGuard, ChangedFile, CommandOutput, CommandRunner,
@@ -1541,6 +1541,7 @@ async fn unreal_quick_actions_open_focus_standalone_sln_regen_and_build() {
             ACTION_OPEN_SLN,
             ACTION_GENERATE_PROJECT_FILES,
             ACTION_BUILD_PROJECT,
+            ACTION_INSTALL_PLUGIN,
         ]
     );
     assert!(actions.iter().all(|a| a.enabled));
