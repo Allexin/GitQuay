@@ -1,0 +1,87 @@
+{
+  "id": "code-feature",
+  "name": "Code feature (Neon -> Tests -> Sol 6.2)",
+  "description": "Implements any GitQuay code change (feature, refactor, or small fix): Implementer (Gemini 4 Neon) -> Build & Test checks -> Reviewer (Sol 6.2) -> Commit.",
+  "engineVersion": 6,
+  "params": {
+    "taskSpec": {
+      "type": "string",
+      "description": "What to implement, including relevant docs/SPECIFICATION.md sections and technical details"
+    },
+    "acceptance": {
+      "type": "string[]",
+      "description": "Concrete acceptance criteria that must hold when the task is complete"
+    }
+  },
+  "defaults": {
+    "cli": "antigravity",
+    "effort": "medium",
+    "timeoutMin": 45
+  },
+  "steps": [
+    {
+      "type": "loop",
+      "id": "build",
+      "name": "Implement, test, and review",
+      "maxIterations": 4,
+      "steps": [
+        {
+          "type": "agent",
+          "id": "implement",
+          "summary": "implements the task using Gemini 4 Neon; on later iterations fixes check failures or review findings",
+          "cli": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "medium",
+          "role": "roles/implementer.md",
+          "output": "implementerReport",
+          "inputs": ["params.taskSpec", "params.acceptance"],
+          "escalateIf": "outputs.implement.status != 'done'",
+          "escalateMessage": "Implementer reported status != 'done' (blocked or plan_wrong). Read outputs.implement.summary: reply 'retry' with concrete guidance if the obstacle can be resolved, 'continue' only if the work is already complete, or 'stop' to abort."
+        },
+        {
+          "type": "check",
+          "id": "tests",
+          "summary": "runs Rust cargo test & clippy and Frontend typecheck, tests & build via scripts/check.ps1",
+          "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1"
+        },
+        {
+          "type": "agent",
+          "id": "review",
+          "summary": "reviews the diff against the task spec and acceptance criteria using Sol 6.2",
+          "cli": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium",
+          "permissions": "read-only",
+          "role": "roles/code-reviewer.md",
+          "output": "reviewVerdict",
+          "inputs": [
+            "params.taskSpec",
+            "params.acceptance",
+            {
+              "ref": "run.diff",
+              "exclude": ["pnpm-lock.yaml", "src-tauri/Cargo.lock"]
+            }
+          ],
+          "repeatIf": "outputs.review.verdict != 'accept'"
+        }
+      ]
+    },
+    {
+      "type": "commit",
+      "id": "commit",
+      "summary": "stages the change and commits it with the AIDE co-author trailer",
+      "review": "algorithmic",
+      "prep": {
+        "type": "agent",
+        "id": "commitPrep",
+        "summary": "stages the change and writes the commit message",
+        "cli": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "low",
+        "role": "roles/commit-prep.md",
+        "session": "continue:implement",
+        "output": "commitPrep"
+      }
+    }
+  ]
+}
