@@ -172,16 +172,67 @@ pub async fn resolve_git_dirs(
     })
 }
 
-/// Git state markers for operations that GitQuay NEVER initiates itself.
-/// Shared across preflight, snapshot revalidation, rollback, and Phase 2 marker cleanup
-/// so foreign-operation guards cannot drift.
-pub(crate) const NON_GITQUAY_GIT_STATE_MARKERS: [(&str, ExternalGitStateKind); 6] = [
-    ("REBASE_HEAD", ExternalGitStateKind::Rebase),
-    ("rebase-merge", ExternalGitStateKind::Rebase),
-    ("rebase-apply", ExternalGitStateKind::Rebase),
-    ("REVERT_HEAD", ExternalGitStateKind::Revert),
-    ("BISECT_LOG", ExternalGitStateKind::Bisect),
-    ("sequencer", ExternalGitStateKind::Sequencer),
+#[derive(Debug, Clone, Copy)]
+struct GitStateMarkerSpec {
+    marker: &'static str,
+    kind: ExternalGitStateKind,
+    /// Whether GitQuay itself can initiate this Git state during a transaction
+    /// (`MERGE_HEAD`, `CHERRY_PICK_HEAD`). Rollback still verifies ownership against
+    /// the expected commit rather than assuming an active journal owns the marker.
+    gitquay_can_initiate: bool,
+}
+
+/// Canonical ordered list of external in-progress Git state markers.
+///
+/// Order is load-bearing: rebase markers must precede `CHERRY_PICK_HEAD` because a
+/// conflicted `exec git cherry-pick` inside an interactive rebase can leave both
+/// `rebase-merge` and `CHERRY_PICK_HEAD`, and recovery must abort the rebase rather
+/// than only the inner cherry-pick.
+///
+/// Both [`detect_external_git_state`] and [`detect_non_gitquay_git_state`] derive
+/// from this single table so the full external-state list and the foreign-state
+/// guard list cannot drift.
+const EXTERNAL_GIT_STATE_MARKERS: [GitStateMarkerSpec; 8] = [
+    GitStateMarkerSpec {
+        marker: "MERGE_HEAD",
+        kind: ExternalGitStateKind::Merge,
+        gitquay_can_initiate: true,
+    },
+    GitStateMarkerSpec {
+        marker: "REBASE_HEAD",
+        kind: ExternalGitStateKind::Rebase,
+        gitquay_can_initiate: false,
+    },
+    GitStateMarkerSpec {
+        marker: "rebase-merge",
+        kind: ExternalGitStateKind::Rebase,
+        gitquay_can_initiate: false,
+    },
+    GitStateMarkerSpec {
+        marker: "rebase-apply",
+        kind: ExternalGitStateKind::Rebase,
+        gitquay_can_initiate: false,
+    },
+    GitStateMarkerSpec {
+        marker: "CHERRY_PICK_HEAD",
+        kind: ExternalGitStateKind::CherryPick,
+        gitquay_can_initiate: true,
+    },
+    GitStateMarkerSpec {
+        marker: "REVERT_HEAD",
+        kind: ExternalGitStateKind::Revert,
+        gitquay_can_initiate: false,
+    },
+    GitStateMarkerSpec {
+        marker: "BISECT_LOG",
+        kind: ExternalGitStateKind::Bisect,
+        gitquay_can_initiate: false,
+    },
+    GitStateMarkerSpec {
+        marker: "sequencer",
+        kind: ExternalGitStateKind::Sequencer,
+        gitquay_can_initiate: false,
+    },
 ];
 
 /// Inspects `git_dir` for any Git state marker that GitQuay never initiates itself
@@ -189,37 +240,32 @@ pub(crate) const NON_GITQUAY_GIT_STATE_MARKERS: [(&str, ExternalGitStateKind); 6
 pub(crate) fn detect_non_gitquay_git_state(
     git_dir: &Path,
 ) -> Result<Option<ExternalGitState>, AppError> {
-    detect_markers(git_dir, &NON_GITQUAY_GIT_STATE_MARKERS)
+    detect_markers(
+        git_dir,
+        EXTERNAL_GIT_STATE_MARKERS
+            .iter()
+            .copied()
+            .filter(|spec| !spec.gitquay_can_initiate),
+    )
 }
 
-/// Inspects `git_dir` for external in-progress Git state markers:
-/// `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REBASE_HEAD` (`rebase-merge`, `rebase-apply`),
+/// Inspects `git_dir` for external in-progress Git state markers in precedence order:
+/// `MERGE_HEAD`, `REBASE_HEAD` (`rebase-merge`, `rebase-apply`), `CHERRY_PICK_HEAD`,
 /// `REVERT_HEAD`, `BISECT_LOG`, and `sequencer`.
 pub fn detect_external_git_state(git_dir: &Path) -> Result<Option<ExternalGitState>, AppError> {
-    const ALL_MARKERS: [(&str, ExternalGitStateKind); 8] = [
-        ("MERGE_HEAD", ExternalGitStateKind::Merge),
-        ("REBASE_HEAD", ExternalGitStateKind::Rebase),
-        ("rebase-merge", ExternalGitStateKind::Rebase),
-        ("rebase-apply", ExternalGitStateKind::Rebase),
-        ("CHERRY_PICK_HEAD", ExternalGitStateKind::CherryPick),
-        ("REVERT_HEAD", ExternalGitStateKind::Revert),
-        ("BISECT_LOG", ExternalGitStateKind::Bisect),
-        ("sequencer", ExternalGitStateKind::Sequencer),
-    ];
-
-    detect_markers(git_dir, &ALL_MARKERS)
+    detect_markers(git_dir, EXTERNAL_GIT_STATE_MARKERS.iter().copied())
 }
 
 fn detect_markers(
     git_dir: &Path,
-    markers: &[(&str, ExternalGitStateKind)],
+    markers: impl IntoIterator<Item = GitStateMarkerSpec>,
 ) -> Result<Option<ExternalGitState>, AppError> {
-    for &(marker, kind) in markers {
-        let candidate = git_dir.join(marker);
+    for spec in markers {
+        let candidate = git_dir.join(spec.marker);
         match std::fs::symlink_metadata(&candidate) {
             Ok(_) => {
                 return Ok(Some(ExternalGitState {
-                    kind,
+                    kind: spec.kind,
                     marker_path: candidate.display().to_string(),
                 }));
             }
@@ -364,4 +410,74 @@ pub(crate) async fn validate_preflight_for_dirs(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn external_and_non_gitquay_marker_lists_are_derived_and_consistent() {
+        let unique_names: HashSet<&str> = EXTERNAL_GIT_STATE_MARKERS
+            .iter()
+            .map(|spec| spec.marker)
+            .collect();
+        assert_eq!(
+            unique_names.len(),
+            EXTERNAL_GIT_STATE_MARKERS.len(),
+            "duplicate entry in EXTERNAL_GIT_STATE_MARKERS"
+        );
+
+        let dir = TempDir::new().expect("create temp git dir");
+
+        for spec in EXTERNAL_GIT_STATE_MARKERS {
+            let path = dir.path().join(spec.marker);
+            std::fs::write(&path, "marker\n").expect("write git state marker");
+
+            let ext = detect_external_git_state(dir.path())
+                .expect("detect_external_git_state should succeed")
+                .expect("marker should be detected as external state");
+            assert_eq!(ext.kind, spec.kind);
+
+            let non_gq = detect_non_gitquay_git_state(dir.path())
+                .expect("detect_non_gitquay_git_state should succeed");
+            if spec.gitquay_can_initiate {
+                assert!(
+                    non_gq.is_none(),
+                    "GitQuay-initiable marker {} must not be reported as non-GitQuay state",
+                    spec.marker
+                );
+            } else {
+                let detected = non_gq.expect("non-GitQuay marker should be detected");
+                assert_eq!(detected.kind, spec.kind);
+            }
+
+            std::fs::remove_file(&path).expect("remove git state marker");
+        }
+    }
+
+    #[test]
+    fn rebase_markers_take_precedence_over_cherry_pick_head() {
+        let dir = TempDir::new().expect("create temp git dir");
+
+        // Simulate a conflicted `exec git cherry-pick` during an interactive rebase,
+        // which leaves both `rebase-merge` and `CHERRY_PICK_HEAD` in `.git/`.
+        std::fs::create_dir(dir.path().join("rebase-merge")).expect("create rebase-merge");
+        std::fs::write(dir.path().join("CHERRY_PICK_HEAD"), "deadbeef\n")
+            .expect("write CHERRY_PICK_HEAD");
+
+        let detected = detect_external_git_state(dir.path())
+            .expect("detect_external_git_state should succeed")
+            .expect("coexisting rebase-merge and CHERRY_PICK_HEAD should be detected");
+        assert_eq!(detected.kind, ExternalGitStateKind::Rebase);
+        assert!(
+            detected.marker_path.ends_with("rebase-merge"),
+            "expected rebase-merge marker, got {}",
+            detected.marker_path
+        );
+    }
 }
