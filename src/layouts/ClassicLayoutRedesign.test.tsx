@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { AppSettings, ProjectDashboardResponse, UpdateCheckResult } from "../bindings";
+import { formatSendBadgeText } from "../components/ClassicProjectPane";
 import { MESSAGES } from "../i18n";
 import {
   makeAppError,
@@ -235,24 +236,78 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
     expect(within(topStrip).queryByText(MESSAGES.en.layoutClassic)).not.toBeInTheDocument();
     expect(within(topStrip).queryByText("v0.1.0-qa.3")).not.toBeInTheDocument();
 
-    // Unreal toolbar shows .uproject path, UE Plugin badge, and External Assets Viewer action
+    // Separate project path bar and dedicated action toolbar with short labels (no false active highlight)
+    expect(screen.getByTestId("classic-project-path-bar")).toBeInTheDocument();
     expect(screen.getByTestId("classic-toolbar-path")).toHaveTextContent(
       "E:/Projects/StarlightGame/StarlightGame.uproject",
+    );
+    const ueEditorBtn = screen.getByTestId("classic-toolbar-action-open_editor");
+    expect(ueEditorBtn).toHaveTextContent(MESSAGES.en.classicToolbarUeEditor);
+    expect(ueEditorBtn.className).not.toContain("bg-[var(--gq-accent-soft)]");
+    expect(screen.getByTestId("classic-toolbar-action-build_project")).toHaveTextContent(
+      MESSAGES.en.classicToolbarBuild,
+    );
+    expect(screen.getByTestId("classic-toolbar-action-open_sln")).toHaveTextContent(
+      MESSAGES.en.classicToolbarSln,
+    );
+    expect(screen.getByTestId("classic-toolbar-open-folder")).toHaveTextContent(
+      MESSAGES.en.classicToolbarFolder,
+    );
+    expect(screen.getByTestId("classic-toolbar-scripts")).toHaveTextContent(
+      MESSAGES.en.classicToolbarScripts,
     );
     expect(screen.getByTestId("classic-plugin-badge")).toHaveTextContent(MESSAGES.en.pluginConnected);
     expect(screen.getByTestId("classic-action-external-assets")).toBeInTheDocument();
     expect(screen.getByTestId("classic-lfs-locks")).toBeInTheDocument();
     expect(screen.getByTestId("classic-resolve-conflicts-banner")).toBeInTheDocument();
 
-    // Live count badges on Update, Local Changes, Send
-    expect(screen.getByTestId("classic-update-badge")).toHaveTextContent("↓ 3");
-    expect(screen.getByTestId("classic-changes-badge")).toHaveTextContent("✎ 4");
-    expect(screen.getByTestId("classic-send-badge")).toHaveTextContent("✎ 4");
-    expect(screen.getByTestId("classic-send-badge")).toHaveTextContent("↑ 2");
+    // Redundant 'Local commits' row removed; inline icon-only Copy & Edit on URL/User, Copy on Branch with right-aligned Switch/Create
+    const metaBlock = screen.getByTestId("classic-metadata-block");
+    expect(within(metaBlock).queryByText(MESSAGES.en.classicMetaLocalCommits)).not.toBeInTheDocument();
+    expect(screen.getByTestId("classic-meta-copy-remote")).toHaveAttribute(
+      "aria-label",
+      `${MESSAGES.en.dashboardCopy} ${MESSAGES.en.dashboardRemoteUrl}`,
+    );
+    expect(screen.getByTestId("classic-meta-edit-remote")).toHaveAttribute(
+      "aria-label",
+      `${MESSAGES.en.dashboardEdit} ${MESSAGES.en.dashboardRemoteUrl}`,
+    );
+    expect(screen.getByTestId("classic-meta-copy-email")).toHaveAttribute(
+      "aria-label",
+      `${MESSAGES.en.dashboardCopy} ${MESSAGES.en.dashboardUserEmail}`,
+    );
+    expect(screen.getByTestId("classic-meta-edit-email")).toHaveAttribute(
+      "aria-label",
+      `${MESSAGES.en.dashboardEdit} ${MESSAGES.en.dashboardUserEmail}`,
+    );
+    expect(screen.getByTestId("classic-meta-copy-branch")).toHaveAttribute(
+      "aria-label",
+      MESSAGES.en.copyBranch,
+    );
+    expect(screen.getByTestId("classic-meta-switch-branch-btn")).toHaveTextContent(
+      MESSAGES.en.switchBranchShort,
+    );
+    expect(screen.getByTestId("classic-meta-create-branch-btn")).toHaveTextContent(
+      MESSAGES.en.classicBranchCreateShort,
+    );
 
-    // AIDE-style bottom-right status bar shows red current -> teal latest version
+    // Live count badges on Update, Local Changes, Send (human-readable '4 files · 2 commits')
+    expect(screen.getByTestId("classic-update-badge")).toHaveTextContent("↓ 3");
+    expect(screen.getByTestId("classic-changes-badge")).toHaveTextContent("(4)");
+    expect(screen.getByTestId("classic-send-badge")).toHaveTextContent("4 files · 2 commits");
+
+    // Integration buttons have consistent ellipses
+    expect(screen.getByTestId("classic-action-integrate-into-current")).toHaveTextContent("...");
+    expect(screen.getByTestId("classic-action-integrate-current-into")).toHaveTextContent("...");
+    expect(screen.getByTestId("classic-action-diff-branch")).toHaveTextContent("...");
+
+    // Copy Diagnostic Bundle is hidden from the collapsed status strip (lives inside expanded drawer)
+    expect(screen.queryByTestId("drawer-copy-diagnostics-btn")).not.toBeInTheDocument();
+
+    // AIDE-style bottom-right status bar shows clear high-contrast update pill
     await waitFor(() => {
       const indicator = screen.getByTestId("status-bar-version-indicator");
+      expect(indicator).toHaveTextContent(`${MESSAGES.en.statusBarUpdatePrefix}:`);
       expect(indicator).toHaveTextContent("v0.1.0-qa.3");
       expect(indicator).toHaveTextContent("→");
       expect(indicator).toHaveTextContent("v0.1.0-qa.4");
@@ -316,6 +371,12 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
     await waitFor(() => {
       expect(screen.getByTestId("classic-project-pane")).toBeInTheDocument();
       expect(screen.getByTestId("classic-plugin-badge")).toBeInTheDocument();
+      expect(screen.getByTestId("classic-toolbar-action-start_standalone")).toHaveTextContent(
+        MESSAGES.en.classicToolbarPlay,
+      );
+      expect(screen.getByTestId("classic-toolbar-action-generate_project_files")).toHaveTextContent(
+        MESSAGES.en.classicToolbarGenFiles,
+      );
       expect(screen.getByTestId("classic-toolbar-action-install_plugin")).toBeInTheDocument();
       expect(screen.getByTestId("status-bar-version-indicator")).toHaveTextContent("v0.1.0-qa.4");
     });
@@ -326,7 +387,7 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
     });
     unmount();
 
-    // Dev-only ?demo=classic-generic hides UE UI AND renders seeded inline diff in Local Changes
+    // Dev-only ?demo=classic-generic hides UE UI, collapses empty unconfigured My Tasks to 1-line link, AND renders seeded inline diff
     window.history.replaceState({}, "", "/?demo=classic-generic");
     const resGeneric = render(<App />);
     await waitFor(() => {
@@ -334,7 +395,22 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
       expect(screen.queryByTestId("classic-plugin-badge")).not.toBeInTheDocument();
       expect(screen.queryByTestId("classic-toolbar-action-install_plugin")).not.toBeInTheDocument();
       expect(screen.queryByTestId("classic-action-external-assets")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("branch-my-tasks-empty")).not.toBeInTheDocument();
+      expect(screen.getByTestId("branch-connect-tracker-link")).toHaveTextContent(
+        MESSAGES.en.branchesConnectTaskTracker,
+      );
     });
+    // Non-current branch row exposes 1-click Switch button while current branch does not
+    expect(screen.getByTestId("branch-switch-btn-local-feature/ui-redesign")).toBeInTheDocument();
+    expect(screen.queryByTestId("branch-switch-btn-local-main")).not.toBeInTheDocument();
+
+    // Clicking Connect task tracker... opens Settings -> Task Tracker
+    fireEvent.click(screen.getByTestId("branch-connect-tracker-link"));
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-panel-task-tracker")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.classicCloseDialog }));
+
     fireEvent.click(screen.getByTestId("classic-action-show-changes"));
     await waitFor(() => {
       expect(screen.getByTestId("changes-view")).toBeInTheDocument();
@@ -342,11 +418,13 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
     });
     resGeneric.unmount();
 
+    // Dev-only ?demo=classic-empty hides the browser-mode folder-picker note for clean desktop demos
     window.history.replaceState({}, "", "/?demo=classic-empty");
     render(<App />);
     await waitFor(() => {
       expect(screen.getByTestId("welcome-empty-workspace")).toBeInTheDocument();
       expect(screen.queryByTestId("classic-branch-tree-slot")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("welcome-desktop-picker-note")).not.toBeInTheDocument();
     });
   });
 
@@ -1026,6 +1104,165 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
       expect(
         screen.getByText("Could not write projects.json to disk (permission denied)."),
       ).toBeInTheDocument();
+    });
+  });
+
+  it("supports inline copy feedback on metadata rows, 1-click branch Switch in compact tree, and browser-mode picker note outside demo mode", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const switchPreflightCalls: string[] = [];
+
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === "get_app_info") {
+        return { name: "GitQuay", version: "0.1.0-qa.3", os: "windows", arch: "x86_64" };
+      }
+      if (cmd === "get_app_settings") return makeBaseSettings({ uiLayout: "classic" });
+      if (cmd === "list_projects") return { version: 1, projects: [makeProject()] };
+      if (cmd === "get_project_dashboard") return makeDashboard();
+      if (cmd === "list_branch_tree") return makeBranchTree();
+      if (cmd === "list_lfs_locks") return makeLfsLocks();
+      if (cmd === "preflight_switch_branch") {
+        const req = (args as { request: { targetBranch: string } }).request;
+        switchPreflightCalls.push(req.targetBranch);
+        return {
+          projectId: "proj-unreal",
+          currentBranch: "feature/PROJ-42",
+          targetBranch: req.targetBranch,
+          resolvedLocalBranch: "main",
+          alreadyOnTarget: false,
+          willCreateTrackingBranch: false,
+          canSwitch: true,
+          potentiallyConflictingPaths: [],
+          collidingUntrackedPaths: [],
+          blockingIssues: [],
+        };
+      }
+      if (cmd === "switch_branch") {
+        return {
+          projectId: "proj-unreal",
+          resolvedBranch: "main",
+          finalized: true,
+          step: { journal: makeTransactionJournal({ state: "FINALIZING" }) },
+        };
+      }
+      return null;
+    });
+
+    const { unmount } = render(<App initialLocale="en" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("classic-project-pane")).toBeInTheDocument();
+    });
+
+    // Inline copy feedback on Branch row
+    const copyBranchBtn = screen.getByTestId("classic-meta-copy-branch");
+    expect(copyBranchBtn).toHaveAttribute("data-copied", "false");
+    fireEvent.click(copyBranchBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("feature/PROJ-42");
+      expect(copyBranchBtn).toHaveAttribute("data-copied", "true");
+    });
+
+    // 1-click Switch button on non-current branch row in compact sidebar
+    const switchMainBtn = screen.getByTestId("branch-switch-btn-local-main");
+    fireEvent.click(switchMainBtn);
+    await waitFor(() => {
+      expect(switchPreflightCalls).toEqual(["refs/heads/main"]);
+      expect(invoke).toHaveBeenCalledWith(
+        "switch_branch",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            projectId: "proj-unreal",
+            targetBranch: "refs/heads/main",
+          }),
+        }),
+      );
+    });
+    unmount();
+
+    // Outside desktop AND outside demo mode -> browser-mode folder picker note IS displayed
+    vi.mocked(isTauri).mockReturnValue(false);
+    render(
+      <App
+        initialLocale="en"
+        initialState={{
+          settings: { uiLayout: "classic" },
+          projects: [],
+        }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("welcome-empty-workspace")).toBeInTheDocument();
+      expect(screen.getByTestId("welcome-desktop-picker-note")).toBeInTheDocument();
+    });
+  });
+
+  it("applies locale-specific pluralization rules for 1, 2, 5, 11, and 21 in both English and Russian", async () => {
+    // English uses singular ONLY for 1 (11 and 21 MUST be plural!)
+    expect(formatSendBadgeText(1, 1, "en", MESSAGES.en)).toBe("1 file · 1 commit");
+    expect(formatSendBadgeText(2, 2, "en", MESSAGES.en)).toBe("2 files · 2 commits");
+    expect(formatSendBadgeText(5, 5, "en", MESSAGES.en)).toBe("5 files · 5 commits");
+    expect(formatSendBadgeText(11, 11, "en", MESSAGES.en)).toBe("11 files · 11 commits");
+    expect(formatSendBadgeText(21, 21, "en", MESSAGES.en)).toBe("21 files · 21 commits");
+    expect(formatSendBadgeText(21, 0, "en", MESSAGES.en)).toBe("21 files");
+    expect(formatSendBadgeText(0, 21, "en", MESSAGES.en)).toBe("21 commits");
+
+    // Russian uses Slavic plural rules (1/21 -> one, 2/22 -> few, 5/11 -> many)
+    expect(formatSendBadgeText(1, 1, "ru", MESSAGES.ru)).toBe("1 файл · 1 коммит");
+    expect(formatSendBadgeText(2, 2, "ru", MESSAGES.ru)).toBe("2 файла · 2 коммита");
+    expect(formatSendBadgeText(5, 1, "ru", MESSAGES.ru)).toBe("5 файлов · 1 коммит");
+    expect(formatSendBadgeText(11, 11, "ru", MESSAGES.ru)).toBe("11 файлов · 11 коммитов");
+    expect(formatSendBadgeText(21, 21, "ru", MESSAGES.ru)).toBe("21 файл · 21 коммит");
+    expect(formatSendBadgeText(22, 22, "ru", MESSAGES.ru)).toBe("22 файла · 22 коммита");
+
+    // End-to-end render check for 21 modified files and 21 outgoing commits in EN and RU
+    vi.mocked(isTauri).mockReturnValue(false);
+    const dash21 = makeDashboard({
+      modifiedCount: 21,
+      branch: {
+        oid: "95cc36763c49bd05229c0f0db0451fbbddacf167",
+        head: "feature/PROJ-42",
+        upstream: "origin/feature/PROJ-42",
+        ahead: 21,
+        behind: 0,
+        detached: false,
+        initial: false,
+      },
+    });
+    const { unmount } = render(
+      <App
+        initialLocale="en"
+        initialState={{
+          settings: { uiLayout: "classic", language: "en" },
+          projects: [makeProject()],
+          dashboard: dash21,
+          branchTree: makeBranchTree(),
+        }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("classic-send-badge")).toHaveTextContent("21 files · 21 commits");
+    });
+    unmount();
+
+    render(
+      <App
+        initialLocale="ru"
+        initialState={{
+          settings: { uiLayout: "classic", language: "ru" },
+          projects: [makeProject()],
+          dashboard: dash21,
+          branchTree: makeBranchTree(),
+        }}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("classic-send-badge")).toHaveTextContent("21 файл · 21 коммит");
     });
   });
 });

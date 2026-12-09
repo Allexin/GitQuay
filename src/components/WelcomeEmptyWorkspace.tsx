@@ -3,7 +3,7 @@ import { useWorkspace } from "../store/workspaceStore";
 
 export function WelcomeEmptyWorkspace() {
   const { t } = useI18n();
-  const { isDesktopRuntime, addingExistingProject, addExistingProject, setActiveView } =
+  const { isDesktopRuntime, isDemoMode, addingExistingProject, addExistingProject, setActiveView } =
     useWorkspace();
 
   return (
@@ -45,8 +45,13 @@ export function WelcomeEmptyWorkspace() {
           </button>
         </div>
 
-        {!isDesktopRuntime && (
-          <p className="text-[11px] text-[var(--gq-text-subtle)]">{t.welcomeDesktopPickerNote}</p>
+        {!isDesktopRuntime && !isDemoMode && (
+          <p
+            data-testid="welcome-desktop-picker-note"
+            className="text-[11px] text-[var(--gq-text-subtle)]"
+          >
+            {t.welcomeDesktopPickerNote}
+          </p>
         )}
       </section>
     </main>

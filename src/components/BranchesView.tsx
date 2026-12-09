@@ -1109,7 +1109,9 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           e.preventDefault();
           openContextMenuForBranch(branch, e.clientX, e.clientY);
         }}
-        className={`group flex items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 transition-colors ${
+        className={`group flex items-center justify-between gap-1 transition-colors ${
+          compact ? "rounded px-1.5 h-[26px]" : "rounded-lg px-2 py-1.5 gap-1.5"
+        } ${
           isSelected
             ? "bg-[var(--gq-accent-soft)] text-[var(--gq-accent-text)]"
             : "hover:bg-[var(--gq-surface-elevated)] text-[var(--gq-text)]"
@@ -1134,7 +1136,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           className="min-w-0 flex-1 flex items-center gap-1.5 text-left cursor-pointer"
         >
           <span
-            className={`font-mono text-xs truncate ${
+            className={`font-mono text-xs truncate leading-none ${
               branch.isCurrent
                 ? "font-semibold text-[var(--gq-accent-text)]"
                 : branch.kind === "REMOTE"
@@ -1146,25 +1148,41 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
             {branch.isCurrent ? `● ${branch.name}` : branch.name}
           </span>
           {branch.isCurrent && (
-            <span className="shrink-0 rounded bg-[var(--gq-accent-soft)] px-1.5 py-0.2 text-[10px] font-semibold text-[var(--gq-accent-text)]">
+            <span className="shrink-0 rounded bg-[var(--gq-accent-soft)] px-1.5 py-0 text-[10px] leading-4 font-semibold text-[var(--gq-accent-text)]">
               {t.branchesCurrentBadge}
             </span>
           )}
           {branch.taskKey && (
-            <span className="shrink-0 rounded bg-[var(--gq-surface-subtle)] px-1.5 py-0.2 text-[10px] font-mono text-[var(--gq-text-muted)]">
+            <span className="shrink-0 rounded bg-[var(--gq-surface-subtle)] px-1 py-0 text-[10px] leading-4 font-mono text-[var(--gq-text-muted)]">
               {branch.taskKey}
             </span>
           )}
           {linkedTask && (
             <span
-              className={`shrink-0 rounded px-1.5 py-0.2 text-[10px] font-medium ${getTaskStatusBadgeClass(linkedTask.statusCategory)}`}
+              className={`shrink-0 rounded px-1.5 py-0 text-[10px] leading-4 font-medium ${getTaskStatusBadgeClass(linkedTask.statusCategory)}`}
             >
               {linkedTask.statusLabel}
             </span>
           )}
         </button>
 
-        <div className="shrink-0 flex items-center gap-1">
+        <div className="shrink-0 flex items-center gap-0.5">
+          {!branch.isCurrent && (
+            <button
+              type="button"
+              data-testid={`branch-switch-btn-${sectionPrefix}-${branch.name}`}
+              disabled={switchBusy}
+              aria-label={`${t.branchesMenuSwitch} ${branch.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleStartSwitchBranch(branch);
+              }}
+              className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus:opacity-100 focus:pointer-events-auto rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:border-[var(--gq-accent)]/60 hover:bg-[var(--gq-accent-soft)] hover:text-[var(--gq-accent-text)] disabled:opacity-40 px-1.5 h-5 text-[10px] font-medium text-[var(--gq-text-muted)] transition-opacity cursor-pointer"
+            >
+              {t.branchesMenuSwitch}
+            </button>
+          )}
+
           <button
             type="button"
             aria-label={
@@ -1178,8 +1196,8 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
             }}
             className={
               branch.isFavorite
-                ? "px-1 text-amber-500 hover:opacity-80 cursor-pointer"
-                : "px-1 text-[var(--gq-text-subtle)] hover:text-amber-500 cursor-pointer"
+                ? "px-1 h-5 inline-flex items-center text-amber-500 hover:opacity-80 cursor-pointer"
+                : "px-1 h-5 inline-flex items-center text-[var(--gq-text-subtle)] opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-amber-500 cursor-pointer"
             }
           >
             {branch.isFavorite ? "★" : "☆"}
@@ -1194,7 +1212,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
               const rect = e.currentTarget.getBoundingClientRect();
               openContextMenuForBranch(branch, rect.right - 200, rect.bottom + 4);
             }}
-            className="rounded px-1.5 py-0.5 text-xs text-[var(--gq-text-muted)] hover:bg-[var(--gq-surface-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
+            className="rounded px-1 h-5 inline-flex items-center text-xs text-[var(--gq-text-muted)] hover:bg-[var(--gq-surface-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
           >
             ⋯
           </button>
@@ -1210,6 +1228,109 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     const canTransition = Boolean(
       trackerCapabilities?.getTransitions && trackerCapabilities?.transitionTask,
     );
+
+    if (compact) {
+      return (
+        <li
+          key={`task-${task.key}`}
+          data-testid={`branch-task-row-${task.key}`}
+          className={`rounded-md border px-2 py-1 space-y-0.5 transition-colors ${
+            isSelected
+              ? "border-[var(--gq-accent)] bg-[var(--gq-accent-soft)]/40"
+              : "border-[var(--gq-border)]/70 bg-[var(--gq-surface-elevated)]/80 hover:border-[var(--gq-border-strong)]"
+          }`}
+        >
+          <button
+            type="button"
+            data-testid={`branch-task-select-${task.key}`}
+            onClick={() => selectTaskRow(task)}
+            className="w-full flex items-center justify-between gap-1.5 text-left cursor-pointer min-w-0"
+          >
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <span className="font-mono text-[11px] font-semibold text-[var(--gq-text)] shrink-0">
+                {task.key}
+              </span>
+              {task.title && (
+                <span
+                  className="text-[11px] text-[var(--gq-text-muted)] truncate min-w-0"
+                  title={task.title}
+                >
+                  {task.title}
+                </span>
+              )}
+            </div>
+            <span
+              data-testid={`task-status-badge-${task.key}`}
+              className={`rounded px-1.5 py-0 text-[10px] leading-4 font-semibold shrink-0 ${getTaskStatusBadgeClass(task.statusCategory)}`}
+            >
+              {task.statusLabel}
+            </span>
+          </button>
+
+          <div className="flex items-center justify-between gap-1.5 text-[10px] leading-4">
+            {matchedBranch ? (
+              <button
+                type="button"
+                onClick={() => void handleStartSwitchBranch(matchedBranch)}
+                className="font-mono text-[var(--gq-accent-text)] hover:underline truncate cursor-pointer min-w-0"
+              >
+                {matchedBranch.name}
+              </button>
+            ) : (
+              <span className="text-[var(--gq-text-subtle)] truncate">
+                {t.branchesMyTasksNoBranch}
+              </span>
+            )}
+
+            <div className="flex items-center gap-1 shrink-0">
+              {!matchedBranch && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCreateDialog({
+                      open: true,
+                      startPoint: null,
+                      taskKey: task.key,
+                      taskType: task.taskType ?? null,
+                      task,
+                    })
+                  }
+                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0 text-[10px] leading-4 font-medium text-[var(--gq-text)] cursor-pointer"
+                >
+                  {t.branchesMyTasksCreateBranch}
+                </button>
+              )}
+              {canTransition && activeProjectId && (
+                <button
+                  type="button"
+                  data-testid={`branch-task-transition-${task.key}`}
+                  onClick={() =>
+                    setTransitionDialog({
+                      projectId: activeProjectId,
+                      task,
+                      taskUrl: task.url ?? null,
+                    })
+                  }
+                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0 text-[10px] leading-4 font-medium text-[var(--gq-text)] cursor-pointer"
+                >
+                  {t.trackerTransitionAction}
+                </button>
+              )}
+              {hasUrl && (
+                <button
+                  type="button"
+                  onClick={() => openSafeExternalUrl(task.url)}
+                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0 text-[10px] leading-4 font-medium text-[var(--gq-accent-text)] cursor-pointer"
+                >
+                  {t.branchesMenuOpenTask}
+                </button>
+              )}
+            </div>
+          </div>
+        </li>
+      );
+    }
+
     return (
       <li
         key={`task-${task.key}`}
@@ -1313,20 +1434,23 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     );
   };
 
+  const hideEmptyCompactTasksSection =
+    compact && !trackerConfigured && myTasks.length === 0 && !trackerLoading && !trackerError;
+
   const renderCategorizedTree = () => (
     <div
       className={
         compact
-          ? "flex-1 min-h-0 overflow-y-auto p-2 space-y-2.5 text-xs"
+          ? "flex-1 min-h-0 overflow-y-auto p-1.5 space-y-2 text-xs"
           : "flex-1 min-h-0 overflow-y-auto p-3 space-y-4 text-xs"
       }
     >
       {/* Favorites */}
-      <section data-testid="branch-section-favorites" className="space-y-1">
+      <section data-testid="branch-section-favorites" className="space-y-0.5">
         <button
           type="button"
           onClick={() => toggleSection("favorites")}
-          className="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
+          className="w-full flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
         >
           <span>
             {collapsedSections.favorites ? "▸" : "▾"} {t.branchSectionFavorites}
@@ -1339,90 +1463,94 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
               {filterQuery.trim() ? t.branchNoMatches : t.sidebarFavoritesEmpty}
             </p>
           ) : (
-            <ul className="space-y-0.5">
+            <ul className={compact ? "space-y-px" : "space-y-0.5"}>
               {filteredFavorites.map((b) => renderBranchRow(b, "fav"))}
             </ul>
           )
         )}
       </section>
 
-      {/* My Tasks */}
-      <section data-testid="branch-section-my-tasks" className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => toggleSection("myTasks")}
-            className="flex-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
-          >
-            <span>
-              {collapsedSections.myTasks ? "▸" : "▾"} {t.branchSectionMyTasks}
-            </span>
-            <span className="font-mono tabular-nums">{filteredTasks.length}</span>
-          </button>
-          {trackerConfigured && activeProjectId && (
+      {/* My Tasks (hidden/collapsed to a subtle 1-line link in compact sidebar when unconfigured & 0 tasks) */}
+      {!hideEmptyCompactTasksSection && (
+        <section data-testid="branch-section-my-tasks" className="space-y-1">
+          <div className="flex items-center justify-between gap-2 px-1">
             <button
               type="button"
-              data-testid="branch-my-tasks-refresh-btn"
-              disabled={trackerLoading}
-              title={t.trackerRefreshTasks}
-              onClick={() => void refreshTasks(activeProjectId, { force: true })}
-              className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[var(--gq-text-muted)] cursor-pointer"
+              onClick={() => toggleSection("myTasks")}
+              className="flex-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
             >
-              ↻
+              <span>
+                {collapsedSections.myTasks ? "▸" : "▾"} {t.branchSectionMyTasks}
+              </span>
+              <span className="font-mono tabular-nums">{filteredTasks.length}</span>
             </button>
-          )}
-        </div>
-        {!collapsedSections.myTasks && (
-          trackerLoading && filteredTasks.length === 0 ? (
-            <p className="text-[var(--gq-text-subtle)] py-0.5 pl-3">{t.trackerLoadingTasks}</p>
-          ) : trackerError && filteredTasks.length === 0 ? (
-            <div
-              data-testid="branch-my-tasks-error"
-              className="rounded-lg border border-rose-500/40 bg-[var(--gq-danger-soft)] p-2.5 space-y-1.5 text-[11px]"
-            >
-              <p className="font-semibold text-[var(--gq-danger)]">{t.trackerLoadError}</p>
-              <p className="text-[var(--gq-text-muted)]">{trackerError.message}</p>
-              <div className="flex flex-wrap gap-1.5">
-                {activeProjectId && (
+            {trackerConfigured && activeProjectId && (
+              <button
+                type="button"
+                data-testid="branch-my-tasks-refresh-btn"
+                disabled={trackerLoading}
+                title={t.trackerRefreshTasks}
+                onClick={() => void refreshTasks(activeProjectId, { force: true })}
+                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[var(--gq-text-muted)] cursor-pointer"
+              >
+                ↻
+              </button>
+            )}
+          </div>
+          {!collapsedSections.myTasks && (
+            trackerLoading && filteredTasks.length === 0 ? (
+              <p className="text-[var(--gq-text-subtle)] py-0.5 pl-3">{t.trackerLoadingTasks}</p>
+            ) : trackerError && filteredTasks.length === 0 ? (
+              <div
+                data-testid="branch-my-tasks-error"
+                className="rounded-lg border border-rose-500/40 bg-[var(--gq-danger-soft)] p-2.5 space-y-1.5 text-[11px]"
+              >
+                <p className="font-semibold text-[var(--gq-danger)]">{t.trackerLoadError}</p>
+                <p className="text-[var(--gq-text-muted)]">{trackerError.message}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeProjectId && (
+                    <button
+                      type="button"
+                      onClick={() => void refreshTasks(activeProjectId, { force: true })}
+                      className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium cursor-pointer"
+                    >
+                      {t.trackerRefreshTasks}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void refreshTasks(activeProjectId, { force: true })}
-                    className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium cursor-pointer"
+                    onClick={() => {
+                      setSettingsSection("task-tracker");
+                      setActiveView("settings");
+                    }}
+                    className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-accent-text)] cursor-pointer"
                   >
-                    {t.trackerRefreshTasks}
+                    {t.trackerOpenSettings}
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettingsSection("task-tracker");
-                    setActiveView("settings");
-                  }}
-                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-accent-text)] cursor-pointer"
-                >
-                  {t.trackerOpenSettings}
-                </button>
+                </div>
               </div>
-            </div>
-          ) : filteredTasks.length === 0 ? (
-            <p
-              data-testid="branch-my-tasks-empty"
-              className="text-[var(--gq-text-subtle)] py-0.5 pl-3 leading-relaxed"
-            >
-              {filterQuery.trim() ? t.branchNoMatches : t.branchesMyTasksPlaceholder}
-            </p>
-          ) : (
-            <ul className="space-y-1.5">{filteredTasks.map(renderTaskRow)}</ul>
-          )
-        )}
-      </section>
+            ) : filteredTasks.length === 0 ? (
+              <p
+                data-testid="branch-my-tasks-empty"
+                className="text-[var(--gq-text-subtle)] py-0.5 pl-3 leading-relaxed"
+              >
+                {filterQuery.trim() ? t.branchNoMatches : t.branchesMyTasksPlaceholder}
+              </p>
+            ) : (
+              <ul className={compact ? "space-y-1" : "space-y-1.5"}>
+                {filteredTasks.map(renderTaskRow)}
+              </ul>
+            )
+          )}
+        </section>
+      )}
 
       {/* Local */}
-      <section data-testid="branch-section-local" className="space-y-1">
+      <section data-testid="branch-section-local" className="space-y-0.5">
         <button
           type="button"
           onClick={() => toggleSection("local")}
-          className="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
+          className="w-full flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
         >
           <span>
             {collapsedSections.local ? "▸" : "▾"} {t.branchSectionLocal}
@@ -1435,7 +1563,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
               {filterQuery.trim() ? t.branchNoMatches : t.branchesEmptyLocal}
             </p>
           ) : (
-            <ul className="space-y-0.5">
+            <ul className={compact ? "space-y-px" : "space-y-0.5"}>
               {filteredLocal.map((b) => renderBranchRow(b, "local"))}
             </ul>
           )
@@ -1443,11 +1571,11 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
       </section>
 
       {/* Remotes */}
-      <section data-testid="branch-section-remotes" className="space-y-1">
+      <section data-testid="branch-section-remotes" className="space-y-0.5">
         <button
           type="button"
           onClick={() => toggleSection("remotes")}
-          className="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
+          className="w-full flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
         >
           <span>
             {collapsedSections.remotes ? "▸" : "▾"} {t.branchSectionRemotes}
@@ -1460,12 +1588,29 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
               {filterQuery.trim() ? t.branchNoMatches : t.branchesEmptyRemotes}
             </p>
           ) : (
-            <ul className="space-y-0.5">
+            <ul className={compact ? "space-y-px" : "space-y-0.5"}>
               {filteredRemotes.map((b) => renderBranchRow(b, "remote"))}
             </ul>
           )
         )}
       </section>
+
+      {/* Subtle 1-line Connect task tracker link in compact mode when unconfigured & 0 tasks */}
+      {hideEmptyCompactTasksSection && (
+        <div className="pt-1 border-t border-[var(--gq-border)]/60 px-1">
+          <button
+            type="button"
+            data-testid="branch-connect-tracker-link"
+            onClick={() => {
+              setSettingsSection("task-tracker");
+              setActiveView("settings");
+            }}
+            className="text-[11px] text-[var(--gq-text-subtle)] hover:text-[var(--gq-accent-text)] hover:underline cursor-pointer"
+          >
+            {t.branchesConnectTaskTracker}
+          </button>
+        </div>
+      )}
     </div>
   );
 

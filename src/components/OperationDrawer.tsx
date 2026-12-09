@@ -142,14 +142,6 @@ export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => void copyDiagnosticBundle()}
-            className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] transition-colors cursor-pointer"
-          >
-            {diagnosticBundleCopied ? t.drawerCopiedDiagnostics : t.drawerCopyDiagnostics}
-          </button>
-
           {currentVersion && (
             <button
               type="button"
@@ -160,22 +152,33 @@ export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
                   ? t.statusBarUpdateTooltip.replace("{version}", latestVersion)
                   : t.statusBarVersionTooltip.replace("{version}", currentVersion)
               }
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] hover:bg-[var(--gq-surface-subtle)] transition-colors cursor-pointer shrink-0"
+              className={
+                latestVersion
+                  ? "inline-flex items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/10 hover:bg-emerald-500/20 hover:border-emerald-400/70 px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer shrink-0"
+                  : "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] hover:bg-[var(--gq-surface-subtle)] transition-colors cursor-pointer shrink-0"
+              }
             >
               {latestVersion ? (
                 <>
-                  <span className="text-rose-600 dark:text-rose-400">v{currentVersion}</span>
-                  <span aria-hidden="true" className="text-[var(--gq-text-subtle)]">
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="text-[var(--gq-text)] font-medium">
+                    {t.statusBarUpdatePrefix}:
+                  </span>
+                  <span className="font-mono text-rose-600 dark:text-rose-300">
+                    v{currentVersion}
+                  </span>
+                  <span aria-hidden="true" className="text-[var(--gq-text-muted)]">
                     →
                   </span>
-                  <span className="font-semibold text-emerald-600 dark:text-teal-400">
+                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
                     v{latestVersion}
                   </span>
                 </>
               ) : (
-                <span className="text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)]">
-                  v{currentVersion}
-                </span>
+                <span>v{currentVersion}</span>
               )}
             </button>
           )}
@@ -274,9 +277,19 @@ export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
 
           {/* Streaming log tail (raw redacted Git & workflow diagnostics) */}
           <div className="lg:col-span-7 flex flex-col min-h-0">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] mb-2">
-              {t.drawerLogsTitle}
-            </h4>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
+                {t.drawerLogsTitle}
+              </h4>
+              <button
+                type="button"
+                data-testid="drawer-copy-diagnostics-btn"
+                onClick={() => void copyDiagnosticBundle()}
+                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] transition-colors cursor-pointer shrink-0"
+              >
+                {diagnosticBundleCopied ? t.drawerCopiedDiagnostics : t.drawerCopyDiagnostics}
+              </button>
+            </div>
             <div
               data-testid="operation-drawer-logs"
               className="flex-1 rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] p-2.5 font-mono text-[11px] space-y-1 overflow-y-auto max-h-44"

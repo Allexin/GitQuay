@@ -8,6 +8,7 @@ import {
 } from "../i18n";
 import { copyTextToClipboard, REDACTED_MARKER, redactSecrets } from "../lib/diagnostics";
 import { useWorkspace } from "../store/workspaceStore";
+import { InlineCopyButton, InlineEditButton } from "./InlineIconButtons";
 
 export function DashboardView() {
   const { t } = useI18n();
@@ -327,27 +328,24 @@ export function DashboardView() {
           {/* Branch, Last Commit, User Email, Remote URL */}
           <dl className="divide-y divide-[var(--gq-border)] text-sm">
             {/* Current Branch */}
-            <div className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <dt className="text-xs text-[var(--gq-text-subtle)]">{t.dashboardCurrentBranch}</dt>
-                <dd className="font-mono font-medium flex items-center gap-2 mt-0.5">
-                  <span data-testid="dashboard-branch-name">{branchDisplay}</span>
-                  <span className="text-xs text-[var(--gq-text-subtle)]">
-                    {dashboard.branch.upstream
-                      ? `→ ${dashboard.branch.upstream}`
-                      : `(${t.dashboardNoUpstream})`}
-                  </span>
-                </dd>
-              </div>
-              {dashboard.branch.head && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopy("branch", dashboard.branch.head!)}
-                  className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs cursor-pointer"
-                >
-                  {copiedField === "branch" ? t.copied : t.dashboardCopy}
-                </button>
-              )}
+            <div className="py-2.5">
+              <dt className="text-xs text-[var(--gq-text-subtle)]">{t.dashboardCurrentBranch}</dt>
+              <dd className="font-mono font-medium flex flex-wrap items-center gap-1.5 mt-0.5">
+                <span data-testid="dashboard-branch-name">{branchDisplay}</span>
+                {dashboard.branch.head && (
+                  <InlineCopyButton
+                    copied={copiedField === "branch"}
+                    label={t.copyBranch}
+                    copiedLabel={t.copied}
+                    onClick={() => void handleCopy("branch", dashboard.branch.head!)}
+                  />
+                )}
+                <span className="text-xs text-[var(--gq-text-subtle)]">
+                  {dashboard.branch.upstream
+                    ? `→ ${dashboard.branch.upstream}`
+                    : `(${t.dashboardNoUpstream})`}
+                </span>
+              </dd>
             </div>
 
             {/* Last Commit */}
@@ -377,39 +375,31 @@ export function DashboardView() {
 
             {/* User Email with inline copy/edit */}
             <div className="py-2.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <dt className="text-xs text-[var(--gq-text-subtle)]">{t.dashboardUserEmail}</dt>
-                  {!editingEmail && (
-                    <dd
+              <div className="min-w-0">
+                <dt className="text-xs text-[var(--gq-text-subtle)]">{t.dashboardUserEmail}</dt>
+                {!editingEmail && (
+                  <dd className="flex items-center gap-1 mt-0.5 min-w-0">
+                    <span
                       data-testid="dashboard-user-email"
-                      className="font-mono text-xs sm:text-sm mt-0.5 break-all"
+                      className="font-mono text-xs sm:text-sm break-all"
                     >
                       {dashboard.userEmail ?? t.dashboardNotConfigured}
-                    </dd>
-                  )}
-                </div>
-                {!editingEmail && (
-                  <div className="flex items-center gap-1.5">
-                    {dashboard.userEmail && (
-                      <button
-                        type="button"
-                        aria-label={`${t.dashboardCopy} ${t.dashboardUserEmail}`}
-                        onClick={() => void handleCopy("email", dashboard.userEmail!)}
-                        className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs cursor-pointer"
-                      >
-                        {copiedField === "email" ? t.copied : t.dashboardCopy}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={`${t.dashboardEdit} ${t.dashboardUserEmail}`}
-                      onClick={beginEditEmail}
-                      className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs cursor-pointer"
-                    >
-                      {t.dashboardEdit}
-                    </button>
-                  </div>
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 shrink-0">
+                      {dashboard.userEmail && (
+                        <InlineCopyButton
+                          copied={copiedField === "email"}
+                          label={`${t.dashboardCopy} ${t.dashboardUserEmail}`}
+                          copiedLabel={t.copied}
+                          onClick={() => void handleCopy("email", dashboard.userEmail!)}
+                        />
+                      )}
+                      <InlineEditButton
+                        label={`${t.dashboardEdit} ${t.dashboardUserEmail}`}
+                        onClick={beginEditEmail}
+                      />
+                    </span>
+                  </dd>
                 )}
               </div>
 
@@ -445,42 +435,34 @@ export function DashboardView() {
 
             {/* Remote URL with masked default display/copy and inline edit */}
             <div className="py-2.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <dt className="text-xs text-[var(--gq-text-subtle)]">
-                    {t.dashboardRemoteUrl}
-                    {dashboard.remoteName ? ` (${dashboard.remoteName})` : ""}
-                  </dt>
-                  {!editingRemote && (
-                    <dd
+              <div className="min-w-0">
+                <dt className="text-xs text-[var(--gq-text-subtle)]">
+                  {t.dashboardRemoteUrl}
+                  {dashboard.remoteName ? ` (${dashboard.remoteName})` : ""}
+                </dt>
+                {!editingRemote && (
+                  <dd className="flex items-center gap-1 mt-0.5 min-w-0">
+                    <span
                       data-testid="dashboard-remote-url"
-                      className="font-mono text-xs sm:text-sm mt-0.5 break-all"
+                      className="font-mono text-xs sm:text-sm break-all"
                     >
                       {maskedRemoteUrl ?? t.dashboardNoRemote}
-                    </dd>
-                  )}
-                </div>
-                {!editingRemote && (
-                  <div className="flex items-center gap-1.5">
-                    {maskedRemoteUrl && (
-                      <button
-                        type="button"
-                        aria-label={`${t.dashboardCopy} ${t.dashboardRemoteUrl}`}
-                        onClick={() => void handleCopy("remote", maskedRemoteUrl)}
-                        className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs cursor-pointer"
-                      >
-                        {copiedField === "remote" ? t.copied : t.dashboardCopy}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={`${t.dashboardEdit} ${t.dashboardRemoteUrl}`}
-                      onClick={beginEditRemote}
-                      className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs cursor-pointer"
-                    >
-                      {t.dashboardEdit}
-                    </button>
-                  </div>
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 shrink-0">
+                      {maskedRemoteUrl && (
+                        <InlineCopyButton
+                          copied={copiedField === "remote"}
+                          label={`${t.dashboardCopy} ${t.dashboardRemoteUrl}`}
+                          copiedLabel={t.copied}
+                          onClick={() => void handleCopy("remote", maskedRemoteUrl)}
+                        />
+                      )}
+                      <InlineEditButton
+                        label={`${t.dashboardEdit} ${t.dashboardRemoteUrl}`}
+                        onClick={beginEditRemote}
+                      />
+                    </span>
+                  </dd>
                 )}
               </div>
 

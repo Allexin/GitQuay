@@ -1307,10 +1307,13 @@ mod project_management_tests {
         entered.notified().await;
 
         // Removal MUST fail immediately instead of hanging while Pull is active.
-        let err = services
-            .remove_project(&added.id)
-            .await
-            .expect_err("remove_project must reject while an exclusive mutation is running");
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            services.remove_project(&added.id),
+        )
+        .await
+        .expect("remove_project must fail immediately instead of hanging while Pull is active")
+        .expect_err("remove_project must reject while an exclusive mutation is running");
         assert_eq!(err.category, ErrorCategory::InvalidInput);
         assert_eq!(err.stage, "projects.remove.mutation_active");
 

@@ -353,10 +353,12 @@ describe("Operation Progress & Diagnostics Drawer", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("operation-drawer")).toBeInTheDocument();
+      expect(screen.getByTestId("operation-drawer-body")).toBeInTheDocument();
     });
 
-    const copyButtons = screen.getAllByRole("button", { name: MESSAGES.en.drawerCopyDiagnostics });
-    fireEvent.click(copyButtons[copyButtons.length - 1]);
+    // Copy Diagnostic Bundle lives inside the expanded drawer body
+    const copyButton = screen.getByTestId("drawer-copy-diagnostics-btn");
+    fireEvent.click(copyButton);
 
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledTimes(1);
@@ -368,5 +370,32 @@ describe("Operation Progress & Diagnostics Drawer", () => {
     expect(copiedPayload).not.toContain("secret_bearer_token_abc");
     expect(copiedPayload).toContain(REDACTED_MARKER);
     expect(screen.getByText(MESSAGES.en.drawerCopiedDiagnostics)).toBeInTheDocument();
+  });
+
+  it("keeps Copy Diagnostic Bundle out of the collapsed status bar strip until expanded", async () => {
+    vi.mocked(isTauri).mockReturnValue(false);
+
+    render(
+      <App
+        initialLocale="en"
+        initialState={{
+          settings: { uiLayout: "classic" },
+          projects: [],
+          drawerOpen: false,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("operation-drawer")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByTestId("drawer-copy-diagnostics-btn")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.drawerExpand }));
+    await waitFor(() => {
+      expect(screen.getByTestId("operation-drawer-body")).toBeInTheDocument();
+      expect(screen.getByTestId("drawer-copy-diagnostics-btn")).toBeInTheDocument();
+    });
   });
 });

@@ -1011,16 +1011,29 @@ export function resolveDevDemoInitialState(): WorkspaceInitialState | undefined 
   const theme = themeParam === "light" ? "light" : "dark";
   const langParam = params.get("lang");
   const locale: Locale = langParam === "ru" ? "ru" : "en";
+  const tabsParam = Number.parseInt(params.get("tabs") ?? "", 10);
+  const extraTabCount =
+    Number.isFinite(tabsParam) && tabsParam > 3 ? Math.min(tabsParam - 3, 25) : 0;
 
   switch (preset) {
     case "classic-unreal": {
       const data = buildUnrealDemoData();
+      const extraProjects: ProjectEntry[] = Array.from({ length: extraTabCount }, (_, idx) => ({
+        id: `proj-extra-${idx + 1}`,
+        name: `StudioProject_${idx + 1}`,
+        path: `E:/Radar/Projects/StudioProject_${idx + 1}`,
+        projectFile: `StudioProject_${idx + 1}.uproject`,
+        adapterId: "unreal",
+        enginePathOverride: null,
+        customOverrides: {},
+      }));
       return {
         appInfo: DEMO_APP_INFO,
+        isDemoMode: true,
         updateCheck: DEMO_UPDATE_AVAILABLE,
         locale,
         settings: { uiLayout: "classic", theme, language: locale, updateChannel: "qa" },
-        projects: data.projects,
+        projects: [...data.projects, ...extraProjects],
         activeProjectId: data.activeProjectId,
         dashboardsByProject: data.dashboardsByProject,
         branchTreesByProject: data.branchTreesByProject,
@@ -1035,6 +1048,7 @@ export function resolveDevDemoInitialState(): WorkspaceInitialState | undefined 
       const data = buildGenericDemoData();
       return {
         appInfo: DEMO_APP_INFO,
+        isDemoMode: true,
         updateCheck: DEMO_UPDATE_AVAILABLE,
         locale,
         settings: { uiLayout: "classic", theme, language: locale, updateChannel: "qa" },
@@ -1050,6 +1064,7 @@ export function resolveDevDemoInitialState(): WorkspaceInitialState | undefined 
     case "classic-empty":
       return {
         appInfo: DEMO_APP_INFO,
+        isDemoMode: true,
         updateCheck: DEMO_UPDATE_AVAILABLE,
         locale,
         settings: { uiLayout: "classic", theme, language: locale, updateChannel: "qa" },
@@ -1061,6 +1076,7 @@ export function resolveDevDemoInitialState(): WorkspaceInitialState | undefined 
       const data = buildUnrealDemoData();
       return {
         appInfo: DEMO_APP_INFO,
+        isDemoMode: true,
         updateCheck: DEMO_UPDATE_AVAILABLE,
         locale,
         settings: { uiLayout: "modern", theme, language: locale, updateChannel: "qa" },
@@ -1079,6 +1095,7 @@ export function resolveDevDemoInitialState(): WorkspaceInitialState | undefined 
       const data = buildGenericDemoData();
       return {
         appInfo: DEMO_APP_INFO,
+        isDemoMode: true,
         updateCheck: DEMO_UPDATE_AVAILABLE,
         locale,
         settings: { uiLayout: "modern", theme, language: locale, updateChannel: "qa" },

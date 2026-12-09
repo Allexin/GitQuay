@@ -148,6 +148,7 @@ export interface McpPartialCommitState {
 
 export interface WorkspaceInitialState {
   appInfo?: AppInfo | null;
+  isDemoMode?: boolean;
   updateCheck?: UpdateCheckResult | null;
   locale?: Locale;
   settings?: Partial<AppSettings>;
@@ -180,6 +181,7 @@ export interface WorkspaceContextValue {
   loading: boolean;
   appInfo: AppInfo | null;
   isDesktopRuntime: boolean;
+  isDemoMode: boolean;
   updateCheck: UpdateCheckResult | null;
   setUpdateCheck: (result: UpdateCheckResult | null) => void;
   beginUpdateCheck: () => number;
@@ -415,6 +417,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   const [loading, setLoading] = useState(true);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(initialState?.appInfo ?? null);
   const [isDesktopRuntime, setIsDesktopRuntime] = useState(false);
+  const isDemoMode = Boolean(initialState?.isDemoMode);
   const [updateCheck, setUpdateCheckState] = useState<UpdateCheckResult | null>(
     initialState?.updateCheck ?? null,
   );
@@ -3552,6 +3555,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       loading,
       appInfo,
       isDesktopRuntime,
+      isDemoMode,
       updateCheck,
       setUpdateCheck,
       beginUpdateCheck,
@@ -3666,6 +3670,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       loading,
       appInfo,
       isDesktopRuntime,
+      isDemoMode,
       updateCheck,
       setUpdateCheck,
       beginUpdateCheck,

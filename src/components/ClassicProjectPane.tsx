@@ -1,11 +1,70 @@
 import { useEffect, useState } from "react";
-import { formatRelativeAge, localizeAdapterName, useI18n } from "../i18n";
+import {
+  formatRelativeAge,
+  localizeAdapterName,
+  useI18n,
+  type Locale,
+  type Messages,
+} from "../i18n";
 import { copyTextToClipboard, REDACTED_MARKER, redactSecrets } from "../lib/diagnostics";
 import { useWorkspace } from "../store/workspaceStore";
 import { CreateBranchDialog } from "./CreateBranchDialog";
+import { InlineCopyButton, InlineEditButton } from "./InlineIconButtons";
+
+export function selectLocalizedCount(
+  count: number,
+  locale: Locale,
+  one: string,
+  few: string,
+  many: string,
+): string {
+  const abs = Math.abs(count);
+  if (locale === "en") {
+    return (abs === 1 ? one : many).replace("{count}", String(count));
+  }
+  const mod100 = abs % 100;
+  const mod10 = abs % 10;
+  if (mod10 === 1 && mod100 !== 11) return one.replace("{count}", String(count));
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return few.replace("{count}", String(count));
+  }
+  return many.replace("{count}", String(count));
+}
+
+export function formatSendBadgeText(
+  modifiedCount: number,
+  unpushedCount: number,
+  locale: Locale,
+  t: Messages,
+): string {
+  const parts: string[] = [];
+  if (modifiedCount > 0) {
+    parts.push(
+      selectLocalizedCount(
+        modifiedCount,
+        locale,
+        t.classicSendBadgeFileOne,
+        t.classicSendBadgeFileFew,
+        t.classicSendBadgeFileMany,
+      ),
+    );
+  }
+  if (unpushedCount > 0) {
+    parts.push(
+      selectLocalizedCount(
+        unpushedCount,
+        locale,
+        t.classicSendBadgeCommitOne,
+        t.classicSendBadgeCommitFew,
+        t.classicSendBadgeCommitMany,
+      ),
+    );
+  }
+  return parts.join(" · ");
+}
 
 export function ClassicProjectPane() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const {
     activeProjectId,
     activeProject,
@@ -184,7 +243,7 @@ export function ClassicProjectPane() {
   return (
     <div
       data-testid="classic-project-pane"
-      className="h-full min-h-0 rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] p-2.5 overflow-y-auto space-y-2.5"
+      className="h-full min-h-0 rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] p-2.5 overflow-y-auto space-y-2"
     >
       {/* Top Status Strip: Online badge + Adapter chip + Refresh */}
       <div className="flex items-center justify-between gap-2">
@@ -221,27 +280,45 @@ export function ClassicProjectPane() {
         </button>
       </div>
 
-      {/* Compact 6-Row Repository Metadata Block */}
+      {/* Compact 5-Row Repository Metadata Block */}
       <dl
         data-testid="classic-metadata-block"
         className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)]/60 divide-y divide-[var(--gq-border)]/70 text-xs"
       >
         {/* 1. URL */}
-        <div className="px-2.5 py-1.5">
-          <div className="grid grid-cols-[100px_1fr_auto] items-center gap-2">
+        <div className="px-2.5 py-1">
+          <div className="grid grid-cols-[100px_1fr] items-center gap-2">
             <dt className="text-[11px] font-medium text-[var(--gq-text-subtle)] truncate">
               {t.classicMetaUrl}
             </dt>
             {!editingRemote ? (
-              <dd
-                data-testid="dashboard-remote-url"
-                title={maskedRemoteUrl ?? t.dashboardNoRemote}
-                className="font-mono text-[11px] text-[var(--gq-text)] truncate min-w-0"
-              >
-                {maskedRemoteUrl ?? t.dashboardNoRemote}
+              <dd className="flex items-center gap-1 min-w-0">
+                <span
+                  data-testid="dashboard-remote-url"
+                  title={maskedRemoteUrl ?? t.dashboardNoRemote}
+                  className="font-mono text-[11px] text-[var(--gq-text)] truncate min-w-0"
+                >
+                  {maskedRemoteUrl ?? t.dashboardNoRemote}
+                </span>
+                <span className="inline-flex items-center gap-0.5 shrink-0">
+                  {maskedRemoteUrl && (
+                    <InlineCopyButton
+                      testId="classic-meta-copy-remote"
+                      copied={copiedField === "remote"}
+                      label={`${t.dashboardCopy} ${t.dashboardRemoteUrl}`}
+                      copiedLabel={t.copied}
+                      onClick={() => void handleCopy("remote", maskedRemoteUrl)}
+                    />
+                  )}
+                  <InlineEditButton
+                    testId="classic-meta-edit-remote"
+                    label={`${t.dashboardEdit} ${t.dashboardRemoteUrl}`}
+                    onClick={beginEditRemote}
+                  />
+                </span>
               </dd>
             ) : (
-              <dd className="col-span-2 space-y-1">
+              <dd className="space-y-1 min-w-0">
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
@@ -285,51 +362,47 @@ export function ClassicProjectPane() {
                 )}
               </dd>
             )}
-            {!editingRemote && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  aria-label={`${t.dashboardEdit} ${t.dashboardRemoteUrl}`}
-                  onClick={beginEditRemote}
-                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
-                >
-                  {t.dashboardEdit}
-                </button>
-                {maskedRemoteUrl && (
-                  <button
-                    type="button"
-                    aria-label={`${t.dashboardCopy} ${t.dashboardRemoteUrl}`}
-                    onClick={() => void handleCopy("remote", maskedRemoteUrl)}
-                    className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
-                  >
-                    {copiedField === "remote" ? t.copied : t.dashboardCopy}
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         </div>
 
         {/* 2. User Email */}
-        <div className="px-2.5 py-1.5">
-          <div className="grid grid-cols-[100px_1fr_auto] items-center gap-2">
+        <div className="px-2.5 py-1">
+          <div className="grid grid-cols-[100px_1fr] items-center gap-2">
             <dt className="text-[11px] font-medium text-[var(--gq-text-subtle)] truncate">
               {t.classicMetaUser}
             </dt>
             {!editingEmail ? (
-              <dd
-                data-testid="dashboard-user-email"
-                title={dashboard.userEmail ?? t.dashboardNotConfigured}
-                className={`font-mono text-[11px] truncate min-w-0 ${
-                  dashboard.userEmail
-                    ? "text-[var(--gq-text)]"
-                    : "text-[var(--gq-warning)] font-medium"
-                }`}
-              >
-                {dashboard.userEmail ?? t.dashboardNotConfigured}
+              <dd className="flex items-center gap-1 min-w-0">
+                <span
+                  data-testid="dashboard-user-email"
+                  title={dashboard.userEmail ?? t.dashboardNotConfigured}
+                  className={`font-mono text-[11px] truncate min-w-0 ${
+                    dashboard.userEmail
+                      ? "text-[var(--gq-text)]"
+                      : "text-[var(--gq-warning)] font-medium"
+                  }`}
+                >
+                  {dashboard.userEmail ?? t.dashboardNotConfigured}
+                </span>
+                <span className="inline-flex items-center gap-0.5 shrink-0">
+                  {dashboard.userEmail && (
+                    <InlineCopyButton
+                      testId="classic-meta-copy-email"
+                      copied={copiedField === "email"}
+                      label={`${t.dashboardCopy} ${t.dashboardUserEmail}`}
+                      copiedLabel={t.copied}
+                      onClick={() => void handleCopy("email", dashboard.userEmail!)}
+                    />
+                  )}
+                  <InlineEditButton
+                    testId="classic-meta-edit-email"
+                    label={`${t.dashboardEdit} ${t.dashboardUserEmail}`}
+                    onClick={beginEditEmail}
+                  />
+                </span>
               </dd>
             ) : (
-              <dd className="col-span-2 flex items-center gap-1.5">
+              <dd className="flex items-center gap-1.5 min-w-0">
                 <input
                   type="email"
                   aria-label={t.dashboardUserEmail}
@@ -356,47 +429,34 @@ export function ClassicProjectPane() {
                 </button>
               </dd>
             )}
-            {!editingEmail && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  aria-label={`${t.dashboardEdit} ${t.dashboardUserEmail}`}
-                  onClick={beginEditEmail}
-                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
-                >
-                  {t.dashboardEdit}
-                </button>
-                {dashboard.userEmail && (
-                  <button
-                    type="button"
-                    aria-label={`${t.dashboardCopy} ${t.dashboardUserEmail}`}
-                    onClick={() => void handleCopy("email", dashboard.userEmail!)}
-                    className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
-                  >
-                    {copiedField === "email" ? t.copied : t.dashboardCopy}
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         </div>
 
-        {/* 3. Branch */}
-        <div className="px-2.5 py-1.5">
+        {/* 3. Branch (inline Copy icon next to branch name; Switch & Create aligned right) */}
+        <div className="px-2.5 py-1">
           <div className="grid grid-cols-[100px_1fr_auto] items-center gap-2">
             <dt className="text-[11px] font-medium text-[var(--gq-text-subtle)] truncate">
               {t.classicMetaBranch}
             </dt>
-            <dd className="flex items-center gap-1.5 min-w-0 font-mono text-[11px]">
+            <dd className="flex items-center gap-1 min-w-0 font-mono text-[11px]">
               <span
                 data-testid="dashboard-branch-name"
-                className="font-semibold text-[var(--gq-accent-text)] truncate"
+                className="font-semibold text-[var(--gq-accent-text)] truncate min-w-0"
                 title={branchDisplay}
               >
                 {branchDisplay}
               </span>
+              {dashboard.branch.head && (
+                <InlineCopyButton
+                  testId="classic-meta-copy-branch"
+                  copied={copiedField === "branch"}
+                  label={t.copyBranch}
+                  copiedLabel={t.copied}
+                  onClick={() => void handleCopy("branch", dashboard.branch.head!)}
+                />
+              )}
               {dashboard.branch.upstream && (
-                <span className="text-[10px] text-[var(--gq-text-subtle)] truncate hidden sm:inline">
+                <span className="text-[10px] text-[var(--gq-text-subtle)] truncate hidden sm:inline ml-0.5">
                   → {dashboard.branch.upstream}
                 </span>
               )}
@@ -404,8 +464,9 @@ export function ClassicProjectPane() {
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
+                data-testid="classic-meta-switch-branch-btn"
                 onClick={openSwitchBranch}
-                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
+                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
               >
                 {t.switchBranchShort}
               </button>
@@ -413,26 +474,16 @@ export function ClassicProjectPane() {
                 type="button"
                 data-testid="classic-meta-create-branch-btn"
                 onClick={() => setCreateBranchOpen(true)}
-                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
+                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
               >
                 {t.classicBranchCreateShort}
               </button>
-              {dashboard.branch.head && (
-                <button
-                  type="button"
-                  aria-label={t.copyBranch}
-                  onClick={() => void handleCopy("branch", dashboard.branch.head!)}
-                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
-                >
-                  {copiedField === "branch" ? t.copied : t.dashboardCopy}
-                </button>
-              )}
             </div>
           </div>
         </div>
 
         {/* 4. Last Update */}
-        <div className="px-2.5 py-1.5">
+        <div className="px-2.5 py-1">
           <div className="grid grid-cols-[100px_1fr] items-center gap-2">
             <dt className="text-[11px] font-medium text-[var(--gq-text-subtle)] truncate">
               {t.classicMetaLastUpdate}
@@ -464,7 +515,7 @@ export function ClassicProjectPane() {
         </div>
 
         {/* 5. Workspace State */}
-        <div className="px-2.5 py-1.5">
+        <div className="px-2.5 py-1">
           <div className="grid grid-cols-[100px_1fr] items-center gap-2">
             <dt className="text-[11px] font-medium text-[var(--gq-text-subtle)] truncate">
               {t.classicMetaWorkspaceState}
@@ -505,18 +556,6 @@ export function ClassicProjectPane() {
             </dd>
           </div>
         </div>
-
-        {/* 6. Local Commits */}
-        <div className="px-2.5 py-1.5">
-          <div className="grid grid-cols-[100px_1fr] items-center gap-2">
-            <dt className="text-[11px] font-medium text-[var(--gq-text-subtle)] truncate">
-              {t.classicMetaLocalCommits}
-            </dt>
-            <dd className="font-mono text-[11px] font-semibold tabular-nums text-[var(--gq-text)]">
-              {unpushedCount}
-            </dd>
-          </div>
-        </div>
       </dl>
 
       {/* Conditional Resolve Conflicts Urgent Action (only when active transaction or conflicts exist) */}
@@ -544,75 +583,26 @@ export function ClassicProjectPane() {
         </div>
       )}
 
-      {/* Primary DGS-Style Action Group */}
-      <div className="space-y-1.5">
+      {/* Compact 2-Column Primary & Secondary Action Grid */}
+      <div data-testid="classic-action-grid" className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+        {/* Primary Row: Update Project from Server | Send Local Changes to Server... */}
         <button
           type="button"
           data-testid="classic-action-update"
           onClick={() => void updateFromServer(projectId)}
-          className={`w-full flex items-center justify-between gap-2 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+          className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border px-2.5 py-1.5 text-left text-xs font-semibold leading-snug transition-colors cursor-pointer min-w-0 ${
             incomingCount > 0
-              ? "bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] text-white dark:text-slate-950 shadow-xs"
-              : "border border-[var(--gq-border-strong)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] text-[var(--gq-text)]"
+              ? "border-[var(--gq-accent)]/60 bg-[var(--gq-accent-soft)] hover:bg-[var(--gq-accent)]/20 text-[var(--gq-text)]"
+              : "border-[var(--gq-border-strong)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] text-[var(--gq-text)]"
           }`}
         >
-          <span>{t.classicActionUpdateProject}</span>
+          <span data-testid="classic-action-update-label">{t.classicActionUpdateProject}</span>
           {incomingCount > 0 && (
             <span
               data-testid="classic-update-badge"
-              className="rounded-full bg-black/20 dark:bg-black/20 px-2 py-0.2 font-mono text-[11px] font-bold tabular-nums"
+              className="shrink-0 rounded-full border border-[var(--gq-accent)]/40 bg-[var(--gq-accent)]/20 px-2 py-0.5 font-mono text-[10px] font-bold text-[var(--gq-accent-text)] tabular-nums"
             >
               ↓ {incomingCount}
-            </span>
-          )}
-        </button>
-
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            data-testid="classic-action-switch-commit"
-            onClick={() => setActiveView("history")}
-            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
-          >
-            {t.classicActionSwitchCommit}
-          </button>
-          <button
-            type="button"
-            data-testid="classic-action-review"
-            onClick={() => setActiveView("history")}
-            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
-          >
-            {t.classicActionReview}
-          </button>
-        </div>
-      </div>
-
-      {/* Local Changes Group */}
-      <div className="space-y-1.5 pt-0.5">
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] shrink-0">
-            {t.classicGroupLocalChanges}
-          </span>
-          <div className="h-px flex-1 bg-[var(--gq-border)]" />
-        </div>
-
-        <button
-          type="button"
-          data-testid="classic-action-show-changes"
-          onClick={() => setActiveView("changes")}
-          className={`w-full flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-            modifiedCount > 0
-              ? "border-amber-500/50 bg-[var(--gq-warning-soft)]/50 hover:bg-[var(--gq-warning-soft)] text-[var(--gq-text)]"
-              : "border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] text-[var(--gq-text)]"
-          }`}
-        >
-          <span>{t.classicActionShowLocalChanges}</span>
-          {modifiedCount > 0 && (
-            <span
-              data-testid="classic-changes-badge"
-              className="rounded-full bg-[var(--gq-warning-soft)] px-2 py-0.2 font-mono text-[11px] font-semibold text-[var(--gq-warning)] tabular-nums"
-            >
-              ✎ {modifiedCount}
             </span>
           )}
         </button>
@@ -621,39 +611,77 @@ export function ClassicProjectPane() {
           type="button"
           data-testid="classic-action-send-changes"
           onClick={() => void sendToServer(projectId)}
-          className={`w-full flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+          className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-md border px-2.5 py-1.5 text-left text-xs leading-snug transition-colors cursor-pointer min-w-0 ${
             isDirtyOrAhead
-              ? "border-emerald-500/50 bg-[var(--gq-success-soft)]/60 hover:bg-[var(--gq-success-soft)] text-[var(--gq-text)]"
-              : "border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] text-[var(--gq-text)] font-medium"
+              ? "border-emerald-500/50 bg-[var(--gq-success-soft)]/50 hover:bg-[var(--gq-success-soft)] font-semibold text-[var(--gq-text)]"
+              : "border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] font-medium text-[var(--gq-text)]"
           }`}
         >
-          <span>{t.classicActionSendLocalChanges}</span>
+          <span data-testid="classic-action-send-label">{t.classicActionSendLocalChanges}</span>
           {isDirtyOrAhead && (
             <span
               data-testid="classic-send-badge"
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--gq-success-soft)] px-2 py-0.2 font-mono text-[11px] font-semibold text-[var(--gq-success)] tabular-nums"
+              className="shrink-0 rounded-full bg-[var(--gq-success-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--gq-success)] tabular-nums whitespace-nowrap"
             >
-              {modifiedCount > 0 && <span>✎ {modifiedCount}</span>}
-              {modifiedCount > 0 && unpushedCount > 0 && <span>/</span>}
-              {unpushedCount > 0 && <span>↑ {unpushedCount}</span>}
+              {formatSendBadgeText(modifiedCount, unpushedCount, locale, t)}
             </span>
           )}
         </button>
 
-        {/* External Assets Viewer (Unreal Engine only) */}
+        {/* Secondary Row 1: Show Local Changes... (N) | Switch to Commit... */}
+        <button
+          type="button"
+          data-testid="classic-action-show-changes"
+          onClick={() => setActiveView("changes")}
+          className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-md border px-2.5 py-1.5 text-left text-xs font-medium leading-snug transition-colors cursor-pointer min-w-0 ${
+            modifiedCount > 0
+              ? "border-amber-500/50 bg-[var(--gq-warning-soft)]/40 hover:bg-[var(--gq-warning-soft)] text-[var(--gq-text)]"
+              : "border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] text-[var(--gq-text)]"
+          }`}
+        >
+          <span>{t.classicActionShowLocalChanges}</span>
+          {modifiedCount > 0 && (
+            <span
+              data-testid="classic-changes-badge"
+              className="shrink-0 rounded-full bg-[var(--gq-warning-soft)] px-2 py-0.2 font-mono text-[10px] font-semibold text-[var(--gq-warning)] tabular-nums"
+            >
+              ({modifiedCount})
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          data-testid="classic-action-switch-commit"
+          onClick={() => setActiveView("history")}
+          className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
+        >
+          {t.classicActionSwitchCommit}
+        </button>
+
+        {/* Secondary Row 2: Review... | External Assets Viewer... (Unreal only) */}
+        <button
+          type="button"
+          data-testid="classic-action-review"
+          onClick={() => setActiveView("history")}
+          className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
+        >
+          {t.classicActionReview}
+        </button>
+
         {isUnreal && (
           <button
             type="button"
             data-testid="classic-action-external-assets"
             onClick={() => setActiveView("world-partition")}
-            className="w-full flex items-center justify-between gap-2 rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer"
+            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
           >
-            <span>{t.classicActionExternalAssets}</span>
+            {t.classicActionExternalAssets}
           </button>
         )}
       </div>
 
-      {/* Integration Group */}
+      {/* Integration Group (compact 3-column row with consistent ellipses) */}
       <div className="space-y-1.5 pt-0.5">
         <div className="flex items-center gap-2">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] shrink-0">
@@ -662,32 +690,34 @@ export function ClassicProjectPane() {
           <div className="h-px flex-1 bg-[var(--gq-border)]" />
         </div>
 
-        <button
-          type="button"
-          data-testid="classic-action-integrate-into-current"
-          onClick={() => openBranchWorkflow("integrate-into-current", projectId)}
-          className="w-full rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-3 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer"
-        >
-          {t.classicActionIntegrateIntoCurrent}
-        </button>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            data-testid="classic-action-integrate-into-current"
+            onClick={() => openBranchWorkflow("integrate-into-current", projectId)}
+            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
+          >
+            {t.classicActionIntegrateIntoCurrent}
+          </button>
 
-        <button
-          type="button"
-          data-testid="classic-action-integrate-current-into"
-          onClick={() => openBranchWorkflow("integrate-current-into", projectId)}
-          className="w-full rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-3 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer"
-        >
-          {t.classicActionIntegrateCurrentInto}
-        </button>
+          <button
+            type="button"
+            data-testid="classic-action-integrate-current-into"
+            onClick={() => openBranchWorkflow("integrate-current-into", projectId)}
+            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
+          >
+            {t.classicActionIntegrateCurrentInto}
+          </button>
 
-        <button
-          type="button"
-          data-testid="classic-action-diff-branch"
-          onClick={() => openBranchWorkflow("diff-with-branch", projectId)}
-          className="w-full rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-3 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer"
-        >
-          {t.classicActionDiffWithBranch}
-        </button>
+          <button
+            type="button"
+            data-testid="classic-action-diff-branch"
+            onClick={() => openBranchWorkflow("diff-with-branch", projectId)}
+            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
+          >
+            {t.classicActionDiffWithBranch}
+          </button>
+        </div>
       </div>
 
       {/* Conditional Compact Git LFS Locks Summary (only when lfsLocksEnabled === true) */}

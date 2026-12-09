@@ -990,6 +990,15 @@ export interface Messages {
   classicProjectLabel: string;
   classicToolbarOpenFolder: string;
   classicToolbarScripts: string;
+  classicToolbarPlay: string;
+  classicToolbarUeEditor: string;
+  classicToolbarSln: string;
+  classicToolbarBuild: string;
+  classicToolbarGenFiles: string;
+  classicToolbarFolder: string;
+  classicToolbarTerminal: string;
+  classicToolbarIde: string;
+  branchesConnectTaskTracker: string;
   classicMetaUrl: string;
   classicMetaUser: string;
   classicMetaBranch: string;
@@ -1000,6 +1009,12 @@ export interface Messages {
   classicStateIncoming: string;
   classicStateModified: string;
   classicStateAhead: string;
+  classicSendBadgeFileOne: string;
+  classicSendBadgeFileFew: string;
+  classicSendBadgeFileMany: string;
+  classicSendBadgeCommitOne: string;
+  classicSendBadgeCommitFew: string;
+  classicSendBadgeCommitMany: string;
   classicBranchCreateShort: string;
   classicActionUpdateProject: string;
   classicActionSwitchCommit: string;
@@ -1014,6 +1029,7 @@ export interface Messages {
   classicActionDiffWithBranch: string;
   classicActionResolveConflicts: string;
   classicConflictsBannerHint: string;
+  statusBarUpdatePrefix: string;
   statusBarUpdateTooltip: string;
   statusBarVersionTooltip: string;
   branchesWorkflowIntegrateIntoPrompt: string;
@@ -2080,6 +2096,15 @@ export const MESSAGES: Record<Locale, Messages> = {
     classicProjectLabel: "Project",
     classicToolbarOpenFolder: "Open Project Folder",
     classicToolbarScripts: "Scripts",
+    classicToolbarPlay: "Play",
+    classicToolbarUeEditor: "UE Editor",
+    classicToolbarSln: ".sln",
+    classicToolbarBuild: "Build",
+    classicToolbarGenFiles: "Gen Files",
+    classicToolbarFolder: "Folder",
+    classicToolbarTerminal: "Terminal",
+    classicToolbarIde: "IDE",
+    branchesConnectTaskTracker: "Connect task tracker…",
     classicMetaUrl: "URL",
     classicMetaUser: "User",
     classicMetaBranch: "Branch",
@@ -2090,6 +2115,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     classicStateIncoming: "{count} incoming",
     classicStateModified: "{count} modified",
     classicStateAhead: "{count} unpushed",
+    classicSendBadgeFileOne: "{count} file",
+    classicSendBadgeFileFew: "{count} files",
+    classicSendBadgeFileMany: "{count} files",
+    classicSendBadgeCommitOne: "{count} commit",
+    classicSendBadgeCommitFew: "{count} commits",
+    classicSendBadgeCommitMany: "{count} commits",
     classicBranchCreateShort: "Create",
     classicActionUpdateProject: "Update Project from Server",
     classicActionSwitchCommit: "Switch to Commit...",
@@ -2099,11 +2130,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     classicActionSendLocalChanges: "Send Local Changes to Server...",
     classicActionExternalAssets: "External Assets Viewer...",
     classicGroupIntegration: "Integration",
-    classicActionIntegrateIntoCurrent: "Integrate another branch to current",
-    classicActionIntegrateCurrentInto: "Integrate current branch to another",
-    classicActionDiffWithBranch: "Diff with another branch...",
+    classicActionIntegrateIntoCurrent: "Integrate into Current...",
+    classicActionIntegrateCurrentInto: "Integrate Current into...",
+    classicActionDiffWithBranch: "Diff with Branch...",
     classicActionResolveConflicts: "Resolve Conflicts...",
     classicConflictsBannerHint: "Active zero-stash transaction requires your review or conflict resolution.",
+    statusBarUpdatePrefix: "Update",
     statusBarUpdateTooltip: "Version v{version} is available. Click to update.",
     statusBarVersionTooltip: "GitQuay v{version} — click to open Updates settings",
     branchesWorkflowIntegrateIntoPrompt:
@@ -3178,6 +3210,15 @@ export const MESSAGES: Record<Locale, Messages> = {
     classicProjectLabel: "Проект",
     classicToolbarOpenFolder: "Открыть папку проекта",
     classicToolbarScripts: "Скрипты",
+    classicToolbarPlay: "Запуск",
+    classicToolbarUeEditor: "UE Editor",
+    classicToolbarSln: ".sln",
+    classicToolbarBuild: "Сборка",
+    classicToolbarGenFiles: "Ген. файлы",
+    classicToolbarFolder: "Папка",
+    classicToolbarTerminal: "Терминал",
+    classicToolbarIde: "IDE",
+    branchesConnectTaskTracker: "Подключить трекер задач…",
     classicMetaUrl: "URL",
     classicMetaUser: "Пользователь",
     classicMetaBranch: "Ветка",
@@ -3188,6 +3229,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     classicStateIncoming: "входящих: {count}",
     classicStateModified: "изменено: {count}",
     classicStateAhead: "не отправлено: {count}",
+    classicSendBadgeFileOne: "{count} файл",
+    classicSendBadgeFileFew: "{count} файла",
+    classicSendBadgeFileMany: "{count} файлов",
+    classicSendBadgeCommitOne: "{count} коммит",
+    classicSendBadgeCommitFew: "{count} коммита",
+    classicSendBadgeCommitMany: "{count} коммитов",
     classicBranchCreateShort: "Создать",
     classicActionUpdateProject: "Обновить проект с сервера",
     classicActionSwitchCommit: "Переключиться на коммит...",
@@ -3197,11 +3244,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     classicActionSendLocalChanges: "Отправить локальные изменения на сервер...",
     classicActionExternalAssets: "Просмотр внешних ассетов...",
     classicGroupIntegration: "Интеграция",
-    classicActionIntegrateIntoCurrent: "Интегрировать другую ветку в текущую",
-    classicActionIntegrateCurrentInto: "Интегрировать текущую ветку в другую",
-    classicActionDiffWithBranch: "Сравнить с другой веткой...",
+    classicActionIntegrateIntoCurrent: "Интегрировать в текущую...",
+    classicActionIntegrateCurrentInto: "Интегрировать текущую в...",
+    classicActionDiffWithBranch: "Сравнить с веткой...",
     classicActionResolveConflicts: "Разрешить конфликты...",
     classicConflictsBannerHint: "Активная транзакция без stash требует проверки или разрешения конфликтов.",
+    statusBarUpdatePrefix: "Обновление",
     statusBarUpdateTooltip: "Доступна версия v{version}. Нажмите для обновления.",
     statusBarVersionTooltip: "GitQuay v{version} — нажмите, чтобы открыть настройки обновлений",
     branchesWorkflowIntegrateIntoPrompt:

@@ -11,6 +11,7 @@ import {
   localizeAdapterActionLabel,
   localizeAdapterDisabledReason,
   useI18n,
+  type Messages,
 } from "../i18n";
 import { useWorkspace } from "../store/workspaceStore";
 
@@ -18,21 +19,48 @@ function ToolbarIcon({ kind }: { kind: string }) {
   switch (kind) {
     case "play":
       return (
-        <svg viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5" aria-hidden="true">
-          <path d="M4.5 3.25a.75.75 0 0 1 1.14-.64l7.25 4.75a.75.75 0 0 1 0 1.28l-7.25 4.75A.75.75 0 0 1 4.5 12.75V3.25Z" />
+        <svg
+          viewBox="0 0 16 16"
+          fill="currentColor"
+          className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+          aria-hidden="true"
+        >
+          <path d="M4.5 3.1a.75.75 0 0 1 1.15-.63l7.35 4.9a.75.75 0 0 1 0 1.26l-7.35 4.9A.75.75 0 0 1 4.5 12.9V3.1Z" />
         </svg>
       );
     case "unreal":
       return (
-        <span className="font-bold text-[10px] tracking-tight leading-none" aria-hidden="true">
-          UE
-        </span>
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400"
+          aria-hidden="true"
+        >
+          <circle cx="8" cy="8" r="6" />
+          <path d="M5.75 5.25v4a2.25 2.25 0 0 0 4.5 0v-4" />
+        </svg>
       );
     case "file-code":
       return (
-        <span className="font-mono font-bold text-[10px] leading-none" aria-hidden="true">
-          .sln
-        </span>
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
+          aria-hidden="true"
+        >
+          <path d="M9.5 2.25H4.25A1.25 1.25 0 0 0 3 3.5v9a1.25 1.25 0 0 0 1.25 1.25h7.5A1.25 1.25 0 0 0 13 12.5V5.75L9.5 2.25Z" />
+          <path d="M9.25 2.5V6h3.5" />
+          <path d="M6.5 8.5 5.25 9.75 6.5 11" />
+          <path d="M9.5 8.5 10.75 9.75 9.5 11" />
+        </svg>
       );
     case "hammer":
       return (
@@ -40,14 +68,15 @@ function ToolbarIcon({ kind }: { kind: string }) {
           viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"
-          strokeWidth="1.5"
+          strokeWidth="1.45"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-3.5 w-3.5"
+          className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
           aria-hidden="true"
         >
-          <path d="M9.5 3.5 12.5 6.5 10.5 8.5 7.5 5.5l2-2Z" />
-          <path d="M8.5 6.5 3 12" />
+          <path d="M9.5 3.25 12.75 6.5l-2 2-3.25-3.25 2-2Z" />
+          <path d="M8.5 6.5 2.75 12.25" />
+          <path d="M6.75 4.75 5.25 3.25" />
         </svg>
       );
     case "wrench":
@@ -59,10 +88,10 @@ function ToolbarIcon({ kind }: { kind: string }) {
           strokeWidth="1.4"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-3.5 w-3.5"
+          className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-400"
           aria-hidden="true"
         >
-          <path d="M10.5 3.2a3 3 0 0 0-3.7 3.7L3 10.7a1.1 1.1 0 0 0 1.6 1.6l3.8-3.8a3 3 0 0 0 3.7-3.7l-1.6 1.6-1.6-1.6 1.6-1.6Z" />
+          <path d="M10.75 3.1a3.1 3.1 0 0 0-3.85 3.85l-3.9 3.9a1.15 1.15 0 0 0 1.65 1.65l3.9-3.9a3.1 3.1 0 0 0 3.85-3.85l-1.65 1.65-1.65-1.65 1.65-1.65Z" />
         </svg>
       );
     case "folder":
@@ -74,7 +103,7 @@ function ToolbarIcon({ kind }: { kind: string }) {
           strokeWidth="1.4"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-3.5 w-3.5"
+          className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400"
           aria-hidden="true"
         >
           <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h2.9l1.4 1.5h4.7a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" />
@@ -89,7 +118,7 @@ function ToolbarIcon({ kind }: { kind: string }) {
           strokeWidth="1.5"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-3.5 w-3.5"
+          className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400"
           aria-hidden="true"
         >
           <path d="M3 4.5 6.5 8 3 11.5" />
@@ -105,7 +134,7 @@ function ToolbarIcon({ kind }: { kind: string }) {
           strokeWidth="1.5"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-3.5 w-3.5"
+          className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
           aria-hidden="true"
         >
           <path d="M5.5 4.5 2 8l3.5 3.5" />
@@ -121,7 +150,7 @@ function ToolbarIcon({ kind }: { kind: string }) {
           strokeWidth="1.4"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-3.5 w-3.5"
+          className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-400"
           aria-hidden="true"
         >
           <path d="M4 2.5h6.5L13 5v8.5H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z" />
@@ -135,12 +164,35 @@ function ToolbarIcon({ kind }: { kind: string }) {
           fill="none"
           stroke="currentColor"
           strokeWidth="1.5"
-          className="h-3.5 w-3.5"
+          className="h-4 w-4 shrink-0 text-[var(--gq-text-muted)]"
           aria-hidden="true"
         >
           <circle cx="8" cy="8" r="3" />
         </svg>
       );
+  }
+}
+
+function getToolbarShortLabel(action: EngineAction, t: Messages): string {
+  switch (action.id) {
+    case "start_standalone":
+      return t.classicToolbarPlay;
+    case "open_editor":
+      return t.classicToolbarUeEditor;
+    case "open_sln":
+      return t.classicToolbarSln;
+    case "build_project":
+      return t.classicToolbarBuild;
+    case "generate_project_files":
+      return t.classicToolbarGenFiles;
+    case "open_folder":
+      return t.classicToolbarFolder;
+    case "open_terminal":
+      return t.classicToolbarTerminal;
+    case "open_ide":
+      return t.classicToolbarIde;
+    default:
+      return localizeAdapterActionLabel(action, t);
   }
 }
 
@@ -371,7 +423,7 @@ export function ClassicLayout() {
   return (
     <div
       data-testid="classic-layout"
-      className="h-screen flex flex-col bg-[var(--gq-bg)] text-[var(--gq-text)] overflow-hidden"
+      className="h-screen w-screen flex flex-col bg-[var(--gq-bg)] text-[var(--gq-text)] overflow-hidden"
     >
       {/* Single Compact Top Tab Strip (1 row) */}
       <header
@@ -397,7 +449,7 @@ export function ClassicLayout() {
               <nav
                 aria-label={t.sidebarProjects}
                 role="tablist"
-                className="flex items-end gap-0.5 min-w-0 overflow-x-auto"
+                className="flex items-end gap-0.5 min-w-0 overflow-x-auto overflow-y-hidden"
               >
                 {projects.map((proj) => {
                   const selected = proj.id === activeProjectId;
@@ -412,8 +464,8 @@ export function ClassicLayout() {
                       onContextMenu={(e) => handleOpenTabContextMenu(proj, e)}
                       className={
                         selected
-                          ? "rounded-t-md border border-b-0 border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-3 py-1 text-xs font-semibold text-[var(--gq-accent-text)] cursor-pointer shrink-0 -mb-px"
-                          : "rounded-t-md px-2.5 py-1 text-xs text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] hover:bg-[var(--gq-surface-elevated)]/60 cursor-pointer shrink-0"
+                          ? "rounded-t-md border border-b-0 border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-3 py-1 text-xs font-semibold text-[var(--gq-accent-text)] cursor-pointer shrink-0 leading-snug"
+                          : "rounded-t-md border border-transparent border-b-0 px-2.5 py-1 text-xs text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] hover:bg-[var(--gq-surface-elevated)]/60 cursor-pointer shrink-0 leading-snug"
                       }
                     >
                       {proj.name}
@@ -481,32 +533,34 @@ export function ClassicLayout() {
           </div>
         </div>
 
-        {/* 1-Row Compact Project Toolbar (only when a project is active) */}
+        {/* Dedicated Project Path Info Row (separate from the action toolbar) */}
         {!isEmptyWorkspace && activeProject && (
-          <div
-            data-testid="classic-project-toolbar"
-            className="flex items-center justify-between gap-2 px-2.5 py-1 border-t border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] text-xs"
-          >
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 min-w-0 shrink">
-                <span className="text-[11px] font-medium text-[var(--gq-text-subtle)] shrink-0">
-                  {t.classicProjectLabel}:
-                </span>
-                <span
-                  data-testid="classic-toolbar-path"
-                  title={toolbarPath}
-                  className="font-mono text-[11px] text-[var(--gq-text)] truncate"
-                >
-                  {toolbarPath}
-                </span>
-              </div>
+          <>
+            <div
+              data-testid="classic-project-path-bar"
+              className="flex items-center gap-1.5 px-3 py-1 border-t border-[var(--gq-border)] bg-[var(--gq-surface-elevated)]/70 text-xs min-w-0"
+            >
+              <span className="text-[11px] font-medium text-[var(--gq-text-subtle)] shrink-0">
+                {t.classicProjectLabel}:
+              </span>
+              <span
+                data-testid="classic-toolbar-path"
+                title={toolbarPath}
+                className="font-mono text-[11px] text-[var(--gq-text)] truncate min-w-0"
+              >
+                {toolbarPath}
+              </span>
+            </div>
 
-              <div className="h-3.5 w-px bg-[var(--gq-border)] shrink-0" aria-hidden="true" />
-
-              {/* Crisp Icon Buttons with Tooltips (No Remove/Trash button on toolbar) */}
-              <div className="flex items-center gap-1 shrink-0">
+            {/* Dedicated Project Action Toolbar Row (~36px medium buttons with distinct icons + short labels) */}
+            <div
+              data-testid="classic-project-toolbar"
+              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 border-t border-[var(--gq-border)]/70 bg-[var(--gq-surface-elevated)] text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 {toolbarAdapterActions.map((action) => {
-                  const label = localizeAdapterActionLabel(action, t);
+                  const fullLabel = localizeAdapterActionLabel(action, t);
+                  const shortLabel = getToolbarShortLabel(action, t);
                   const disabledReason = localizeAdapterDisabledReason(action, t);
                   return (
                     <button
@@ -514,20 +568,17 @@ export function ClassicLayout() {
                       type="button"
                       data-testid={`classic-toolbar-action-${action.id}`}
                       disabled={!action.enabled}
-                      aria-label={label}
-                      title={disabledReason ?? label}
+                      aria-label={fullLabel}
+                      title={disabledReason ?? fullLabel}
                       onClick={() => {
                         if (dashboard) {
                           void runAdapterAction(action, dashboard.projectId);
                         }
                       }}
-                      className={`inline-flex items-center justify-center h-6 min-w-6 px-1.5 rounded border text-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        action.isPrimary && action.enabled
-                          ? "border-[var(--gq-accent)]/50 bg-[var(--gq-accent-soft)] hover:bg-[var(--gq-accent)]/25 text-[var(--gq-accent-text)]"
-                          : "border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] text-[var(--gq-text)]"
-                      }`}
+                      className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] hover:border-[var(--gq-border-strong)] text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                     >
                       <ToolbarIcon kind={action.icon} />
+                      <span>{shortLabel}</span>
                     </button>
                   );
                 })}
@@ -539,9 +590,10 @@ export function ClassicLayout() {
                     aria-label={t.classicToolbarOpenFolder}
                     title={t.classicToolbarOpenFolder}
                     onClick={() => void openProjectFolder(activeProject.id)}
-                    className="inline-flex items-center justify-center h-6 min-w-6 px-1.5 rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] text-[var(--gq-text)] transition-colors cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] hover:border-[var(--gq-border-strong)] text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer shrink-0"
                   >
                     <ToolbarIcon kind="folder" />
+                    <span>{t.classicToolbarFolder}</span>
                   </button>
                 )}
 
@@ -551,55 +603,63 @@ export function ClassicLayout() {
                   aria-label={t.classicToolbarScripts}
                   title={t.classicToolbarScripts}
                   onClick={() => setActiveView("scripts")}
-                  className="inline-flex items-center gap-1 h-6 px-1.5 rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] text-[11px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] hover:border-[var(--gq-border-strong)] text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer shrink-0"
                 >
                   <ToolbarIcon kind="scripts" />
-                  <span className="hidden sm:inline">{t.classicToolbarScripts}</span>
+                  <span>{t.classicToolbarScripts}</span>
                 </button>
               </div>
-            </div>
 
-            {/* Unreal-Only UE Plugin Status Badge + Install/Update Plugin Action */}
-            {isUnreal && dashboard && (
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span
-                  data-testid="classic-plugin-badge"
-                  title={
-                    dashboard.pluginStatus.connected
-                      ? t.pluginTooltipConnected
-                      : t.pluginTooltipOffline
-                  }
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium shrink-0 ${
-                    dashboard.pluginStatus.connected
-                      ? "bg-[var(--gq-accent-soft)] text-[var(--gq-accent-text)]"
-                      : "bg-[var(--gq-surface-subtle)] text-[var(--gq-text-muted)]"
-                  }`}
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                  {dashboard.pluginStatus.connected ? t.pluginConnected : t.pluginOffline}
-                </span>
-                {installPluginAction && (() => {
-                  const pluginActionLabel = localizeAdapterActionLabel(installPluginAction, t);
-                  const pluginDisabledReason = localizeAdapterDisabledReason(
-                    installPluginAction,
-                    t,
-                  );
-                  return (
-                    <button
-                      type="button"
-                      data-testid="classic-toolbar-action-install_plugin"
-                      disabled={!installPluginAction.enabled}
-                      title={pluginDisabledReason ?? pluginActionLabel}
-                      onClick={() => void runAdapterAction(installPluginAction, dashboard.projectId)}
-                      className="inline-flex items-center h-6 px-2 rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-medium text-[var(--gq-text)] transition-colors cursor-pointer shrink-0"
-                    >
-                      {pluginActionLabel}
-                    </button>
-                  );
-                })()}
-              </div>
-            )}
-          </div>
+              {/* Unreal-Only Passive UE Plugin Status Indicator + Install/Update Plugin Action */}
+              {isUnreal && dashboard && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    data-testid="classic-plugin-badge"
+                    title={
+                      dashboard.pluginStatus.connected
+                        ? t.pluginTooltipConnected
+                        : t.pluginTooltipOffline
+                    }
+                    className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] font-medium shrink-0 select-none ${
+                      dashboard.pluginStatus.connected
+                        ? "text-[var(--gq-success)]"
+                        : "text-[var(--gq-text-subtle)]"
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        dashboard.pluginStatus.connected
+                          ? "bg-[var(--gq-success)]"
+                          : "bg-[var(--gq-text-subtle)]/60"
+                      }`}
+                    />
+                    <span>
+                      {dashboard.pluginStatus.connected ? t.pluginConnected : t.pluginOffline}
+                    </span>
+                  </span>
+                  {installPluginAction && (() => {
+                    const pluginActionLabel = localizeAdapterActionLabel(installPluginAction, t);
+                    const pluginDisabledReason = localizeAdapterDisabledReason(
+                      installPluginAction,
+                      t,
+                    );
+                    return (
+                      <button
+                        type="button"
+                        data-testid="classic-toolbar-action-install_plugin"
+                        disabled={!installPluginAction.enabled}
+                        title={pluginDisabledReason ?? pluginActionLabel}
+                        onClick={() => void runAdapterAction(installPluginAction, dashboard.projectId)}
+                        className="inline-flex items-center h-9 px-2.5 rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] hover:border-[var(--gq-border-strong)] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer shrink-0"
+                      >
+                        {pluginActionLabel}
+                      </button>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+          </>
         )}
       </header>
 
