@@ -2,6 +2,12 @@
 
 All notable changes to GitQuay are documented in this file.
 
+## [v0.1.0-qa.3] - 2026-12-09 (QA)
+
+- chore: sync Cargo.lock package version to 0.1.0-qa.2 (b794240)
+- fix(ci): resolve cross-platform release CI failures and upgrade to Node 24 actions (d3fa42d)
+- Stream GitHub Actions release progress in deploy toolbar script (4248d05)
+
 ## [v0.1.0-qa.2] - 2026-12-09 (QA)
 
 - Release v0.1.0-qa.2
