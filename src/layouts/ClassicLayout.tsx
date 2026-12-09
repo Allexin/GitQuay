@@ -1,23 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
-import type { BranchItem } from "../bindings";
+import { Suspense, useEffect, useState } from "react";
 import { DashboardView } from "../components/DashboardView";
 import { OperationDrawer } from "../components/OperationDrawer";
 import { RecoveryBanner } from "../components/RecoveryBanner";
-import { SharedViewRouter } from "../components/SharedViewRouter";
+import { LazyBranchesView, SharedViewRouter } from "../components/SharedViewRouter";
 import { StructuredErrorBannerList } from "../components/StructuredErrorBanner";
 import { ThemeAndLocaleControls } from "../components/ThemeAndLocaleControls";
 import { useI18n } from "../i18n";
 import { useWorkspace, type WorkspaceView } from "../store/workspaceStore";
-
-function filterBranches(items: BranchItem[], query: string): BranchItem[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return items;
-  return items.filter(
-    (item) =>
-      item.name.toLowerCase().includes(q) ||
-      (item.taskKey ? item.taskKey.toLowerCase().includes(q) : false),
-  );
-}
 
 export function ClassicLayout() {
   const { t } = useI18n();
@@ -29,14 +18,10 @@ export function ClassicLayout() {
     activeProjectId,
     selectProject,
     dashboard,
-    branchTree,
     activeView,
     setActiveView,
-    toggleFavoriteBranch,
-    quickSwitchBranch,
   } = useWorkspace();
 
-  const [branchFilter, setBranchFilter] = useState("");
   const [showConsole, setShowConsole] = useState(true);
 
   // Close overlay sub-view dialog on Escape.
@@ -50,19 +35,6 @@ export function ClassicLayout() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeView, setActiveView]);
-
-  const filteredFavorites = useMemo(
-    () => filterBranches(branchTree?.favorites ?? [], branchFilter),
-    [branchTree?.favorites, branchFilter],
-  );
-  const filteredLocal = useMemo(
-    () => filterBranches(branchTree?.local ?? [], branchFilter),
-    [branchTree?.local, branchFilter],
-  );
-  const filteredRemotes = useMemo(
-    () => filterBranches(branchTree?.remotes ?? [], branchFilter),
-    [branchTree?.remotes, branchFilter],
-  );
 
   const hasActiveTransaction = Boolean(
     dashboard?.activeTransaction &&
@@ -272,148 +244,16 @@ export function ClassicLayout() {
             <DashboardView />
           </main>
 
-          {/* Right Split: Categorized Branch Tree Slot */}
-          <aside
-            aria-label={t.classicBranchTreeTitle}
-            data-testid="classic-branch-tree-slot"
-            className="lg:col-span-4 min-h-0 rounded-xl border border-[var(--gq-border)] bg-[var(--gq-surface)] flex flex-col overflow-hidden"
+          {/* Right Split: Shared Categorized Branch Tree with Context Menu & Create Branch */}
+          <Suspense
+            fallback={
+              <aside className="w-80 xl:w-96 shrink-0 border-l border-[var(--gq-border)] bg-[var(--gq-surface)] p-4 text-xs text-[var(--gq-text-muted)]">
+                {t.branchesLoading}
+              </aside>
+            }
           >
-            <div className="p-3 border-b border-[var(--gq-border)] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
-                  {t.classicBranchTreeTitle}
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setActiveView("branches")}
-                  className="text-xs text-[var(--gq-accent-text)] hover:underline cursor-pointer"
-                >
-                  {t.navBranches}
-                </button>
-              </div>
-              <input
-                type="search"
-                value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
-                placeholder={t.classicBranchFilterPlaceholder}
-                aria-label={t.classicBranchFilterPlaceholder}
-                className="w-full rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-2.5 py-1.5 text-xs text-[var(--gq-text)]"
-              />
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-3 space-y-4 text-xs">
-              {/* Favorites */}
-              <section className="space-y-1">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
-                  {t.branchSectionFavorites}
-                </h3>
-                {filteredFavorites.length === 0 ? (
-                  <p className="text-[var(--gq-text-subtle)] py-0.5">{t.sidebarFavoritesEmpty}</p>
-                ) : (
-                  <ul className="space-y-1">
-                    {filteredFavorites.map((b) => (
-                      <li
-                        key={`fav-${b.refname}`}
-                        className="flex items-center justify-between gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--gq-surface-elevated)]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void quickSwitchBranch(b.refname, dashboard?.projectId)}
-                          className="font-mono truncate text-left flex-1 cursor-pointer"
-                        >
-                          {b.isCurrent ? `● ${b.name}` : b.name}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Unfavorite ${b.name}`}
-                          onClick={() => void toggleFavoriteBranch(b.name, dashboard?.projectId)}
-                          className="text-amber-500 cursor-pointer"
-                        >
-                          ★
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              {/* My Tasks Slot */}
-              <section className="space-y-1">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
-                  {t.branchSectionMyTasks}
-                </h3>
-                <p className="text-[var(--gq-text-subtle)] py-0.5">{t.sidebarMyTasksEmpty}</p>
-              </section>
-
-              {/* Local */}
-              <section className="space-y-1">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
-                  {t.branchSectionLocal}
-                </h3>
-                {filteredLocal.length === 0 ? (
-                  <p className="text-[var(--gq-text-subtle)] py-0.5">{t.branchNoMatches}</p>
-                ) : (
-                  <ul className="space-y-1">
-                    {filteredLocal.map((b) => (
-                      <li
-                        key={b.refname}
-                        className="flex items-center justify-between gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--gq-surface-elevated)]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void quickSwitchBranch(b.refname, dashboard?.projectId)}
-                          className={`font-mono truncate text-left flex-1 cursor-pointer ${
-                            b.isCurrent ? "font-semibold text-[var(--gq-accent-text)]" : ""
-                          }`}
-                        >
-                          {b.isCurrent ? `● ${b.name}` : b.name}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Favorite ${b.name}`}
-                          onClick={() => void toggleFavoriteBranch(b.name, dashboard?.projectId)}
-                          className={
-                            b.isFavorite
-                              ? "text-amber-500 cursor-pointer"
-                              : "text-[var(--gq-text-subtle)] hover:text-amber-500 cursor-pointer"
-                          }
-                        >
-                          {b.isFavorite ? "★" : "☆"}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              {/* Remotes */}
-              <section className="space-y-1">
-                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
-                  {t.branchSectionRemotes}
-                </h3>
-                {filteredRemotes.length === 0 ? (
-                  <p className="text-[var(--gq-text-subtle)] py-0.5">{t.branchNoMatches}</p>
-                ) : (
-                  <ul className="space-y-1">
-                    {filteredRemotes.map((b) => (
-                      <li
-                        key={b.refname}
-                        className="flex items-center justify-between gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--gq-surface-elevated)]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void quickSwitchBranch(b.refname, dashboard?.projectId)}
-                          className="font-mono truncate text-left flex-1 text-[var(--gq-text-muted)] cursor-pointer"
-                        >
-                          {b.name}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            </div>
-          </aside>
+            <LazyBranchesView key={`classic-branches-${activeProjectId ?? "none"}`} compact />
+          </Suspense>
         </div>
       </div>
 
@@ -430,7 +270,12 @@ export function ClassicLayout() {
         >
           <div
             className={`w-full ${
-              activeView === "changes" || activeView === "conflicts" ? "max-w-6xl" : "max-w-4xl"
+              activeView === "changes" ||
+              activeView === "conflicts" ||
+              activeView === "branches" ||
+              activeView === "history"
+                ? "max-w-6xl"
+                : "max-w-4xl"
             } max-h-[88vh] rounded-2xl border border-[var(--gq-border-strong)] bg-[var(--gq-bg)] shadow-2xl flex flex-col overflow-hidden`}
           >
             <div className="flex items-center justify-between gap-3 border-b border-[var(--gq-border)] bg-[var(--gq-surface)] px-5 py-3">

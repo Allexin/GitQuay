@@ -175,7 +175,7 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
       "true",
     );
     expect(screen.getByRole("tab", { name: "BuildTools" })).toBeInTheDocument();
-    expect(screen.getByTestId("classic-branch-tree-slot")).toBeInTheDocument();
+    expect(await screen.findByTestId("classic-branch-tree-slot")).toBeInTheDocument();
     expect(screen.getByTestId("dashboard-view")).toBeInTheDocument();
 
     const filterInput = screen.getByPlaceholderText(MESSAGES.en.classicBranchFilterPlaceholder);
@@ -186,7 +186,7 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
     fireEvent.click(settingsButtons[0]);
 
     expect(screen.getByTestId("classic-overlay-dialog")).toBeInTheDocument();
-    expect(screen.getByTestId("settings-view")).toBeInTheDocument();
+    expect(await screen.findByTestId("settings-view")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "BuildTools" }));
     fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.layoutModern }));
@@ -194,7 +194,7 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
     await waitFor(() => {
       expect(screen.getByTestId("modern-layout")).toBeInTheDocument();
     });
-    expect(screen.getByTestId("settings-view")).toBeInTheDocument();
+    expect(await screen.findByTestId("settings-view")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /BuildTools/i })).toHaveAttribute(
       "aria-current",
       "true",
@@ -205,10 +205,13 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
     fireEvent.click(
       screen.getByRole("button", { name: new RegExp(`^${MESSAGES.en.navChanges}\\b`) }),
     );
-    expect(screen.getByTestId("changes-view")).toBeInTheDocument();
+    expect(await screen.findByTestId("changes-view")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navBranches }));
+    expect(await screen.findByTestId("branches-view")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navHistory }));
-    expect(screen.getByTestId("stub-view-history")).toBeInTheDocument();
+    expect(await screen.findByTestId("history-view")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navWorldPartition }));
     expect(screen.getByTestId("stub-view-world-partition")).toBeInTheDocument();

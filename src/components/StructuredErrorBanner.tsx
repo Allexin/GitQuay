@@ -75,11 +75,17 @@ function isPrimaryRecoveryAction(action: RecoveryAction): boolean {
   );
 }
 
-interface SingleErrorCardProps {
+export interface StructuredErrorCardProps {
   entry: StructuredErrorEntry;
+  onDismiss?: () => void;
+  onActionTriggered?: (action: RecoveryAction) => void;
 }
 
-function SingleErrorCard({ entry }: SingleErrorCardProps) {
+export function StructuredErrorCard({
+  entry,
+  onDismiss,
+  onActionTriggered,
+}: StructuredErrorCardProps) {
   const { t } = useI18n();
   const { dismissError, executeRecoveryAction } = useWorkspace();
   const [expanded, setExpanded] = useState(false);
@@ -125,7 +131,7 @@ function SingleErrorCard({ entry }: SingleErrorCardProps) {
 
         <button
           type="button"
-          onClick={() => dismissError(entry.id)}
+          onClick={() => (onDismiss ? onDismiss() : dismissError(entry.id))}
           aria-label={t.errorDismiss}
           className="shrink-0 rounded-md px-2 py-1 text-xs text-[var(--gq-text-muted)] hover:bg-[var(--gq-surface)] hover:text-[var(--gq-text)] transition-colors cursor-pointer"
         >
@@ -139,7 +145,10 @@ function SingleErrorCard({ entry }: SingleErrorCardProps) {
           <button
             key={`${action.kind}-${idx}`}
             type="button"
-            onClick={() => void executeRecoveryAction(action, entry)}
+            onClick={() => {
+              onActionTriggered?.(action);
+              void executeRecoveryAction(action, entry);
+            }}
             className={
               isPrimaryRecoveryAction(action)
                 ? "rounded-md bg-rose-600 hover:bg-rose-700 px-3 py-1.5 text-xs font-medium text-white transition-colors cursor-pointer"
@@ -230,7 +239,7 @@ export function StructuredErrorBannerList() {
   return (
     <div className="space-y-2" data-testid="structured-error-list">
       {errors.map((entry) => (
-        <SingleErrorCard key={entry.id} entry={entry} />
+        <StructuredErrorCard key={entry.id} entry={entry} />
       ))}
     </div>
   );

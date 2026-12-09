@@ -1,6 +1,14 @@
 import type {
   AppError,
+  BranchDiffResponse,
+  BranchNamePreview,
+  BranchNamingRulesResponse,
   BranchTreeResponse,
+  CodeReviewDiffResponse,
+  CodeReviewFileDiffResponse,
+  CommitDetailsResponse,
+  CommitHistoryResponse,
+  CommitInfo,
   FileDiffResponse,
   LfsLocksResponse,
   LocalChangesResponse,
@@ -11,6 +19,7 @@ import type {
   TransactionState,
   TransactionStatusResponse,
 } from "../bindings";
+import type { TaskTrackerBranchItem } from "../lib/branches";
 
 export function makeProject(overrides: Partial<ProjectEntry> = {}): ProjectEntry {
   return {
@@ -570,6 +579,261 @@ export function makeTransactionStatus(
         conflict: null,
       },
     ],
+    ...overrides,
+  };
+}
+
+export function makeBranchNamingRules(
+  overrides: Partial<BranchNamingRulesResponse> = {},
+): BranchNamingRulesResponse {
+  return {
+    projectId: "proj-unreal",
+    isConfigured: true,
+    configSource: "GIT_QUAY_JSON",
+    rules: {
+      defaultTemplate: "{user}/{name:PascalCase}",
+      templates: {
+        personal: "{user}/{name:PascalCase}",
+        feature: "feature/{taskKey}",
+        bugfix: "bugfix/{taskKey}",
+      },
+      validationRegex: "^(feature|bugfix)/[A-Z]+-[0-9]+$|^[A-Za-z0-9_-]+/[A-Z][A-Za-z0-9]+$",
+      validationHint: "Use feature/PROJ-123, bugfix/PROJ-123, or User/PascalCaseName",
+      strict: true,
+    },
+    resolvedUserHandle: "Allex",
+    availableTemplates: [
+      { key: "personal", template: "{user}/{name:PascalCase}", isDefault: true },
+      { key: "feature", template: "feature/{taskKey}", isDefault: false },
+      { key: "bugfix", template: "bugfix/{taskKey}", isDefault: false },
+    ],
+    ...overrides,
+  };
+}
+
+export function makeBranchNamePreview(
+  overrides: Partial<BranchNamePreview> = {},
+): BranchNamePreview {
+  return {
+    projectId: "proj-unreal",
+    candidate: "Allex/FixVehicleCrash",
+    selectedTemplateKey: "personal",
+    selectedTemplate: "{user}/{name:PascalCase}",
+    usedFreeText: false,
+    isConfigured: true,
+    strict: true,
+    isValidGitRef: true,
+    matchesRegex: true,
+    blockedByStrictRule: false,
+    canCreate: true,
+    missingPlaceholders: [],
+    unknownPlaceholders: [],
+    validationHint: "Use feature/PROJ-123, bugfix/PROJ-123, or User/PascalCaseName",
+    errors: [],
+    warnings: [],
+    ...overrides,
+  };
+}
+
+export function makeTaskItems(): TaskTrackerBranchItem[] {
+  return [
+    {
+      key: "PROJ-42",
+      title: "Tune vehicle suspension damping",
+      taskType: "Story",
+      branchHint: "feature/PROJ-42",
+      statusLabel: "In Progress",
+      statusCategory: "in_progress",
+      priority: "High",
+      url: "https://tracker.studio.dev/browse/PROJ-42",
+    },
+    {
+      key: "PROJ-99",
+      title: "Fix desert map skybox seam",
+      taskType: "Bug",
+      branchHint: "bugfix/PROJ-99",
+      statusLabel: "To Do",
+      statusCategory: "todo",
+      priority: "Medium",
+      url: "https://tracker.studio.dev/browse/PROJ-99",
+    },
+  ];
+}
+
+export function makeBranchDiff(
+  overrides: Partial<BranchDiffResponse> = {},
+): BranchDiffResponse {
+  return {
+    projectId: "proj-unreal",
+    baseRef: "HEAD",
+    baseOid: "95cc36763c49bd05229c0f0db0451fbbddacf167",
+    targetRef: "refs/heads/main",
+    targetOid: "1111111111111111111111111111111111111111",
+    mergeBaseOid: "1111111111111111111111111111111111111111",
+    threeDot: false,
+    aheadBehind: { ahead: 2, behind: 1 },
+    files: [
+      {
+        path: "Source/Vehicles/Suspension.cpp",
+        oldPath: null,
+        status: "MODIFIED",
+        score: null,
+        category: "SOURCE",
+        isBinaryAsset: false,
+      },
+      {
+        path: "Content/Vehicles/Buggy.uasset",
+        oldPath: null,
+        status: "MODIFIED",
+        score: null,
+        category: "CONTENT",
+        isBinaryAsset: true,
+      },
+    ],
+    totalCount: 2,
+    ...overrides,
+  };
+}
+
+export function makeCommitList(): CommitInfo[] {
+  return [
+    {
+      hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      shortHash: "aaaaaaa",
+      authorName: "Allex",
+      authorEmail: "allex@studio.dev",
+      authoredAt: "2026-12-09T04:00:00Z",
+      subject: "PROJ-42 Refine steering response curve",
+      body: "Adjusted high-speed steering damping curve.",
+    },
+    {
+      hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      shortHash: "bbbbbbb",
+      authorName: "Nina",
+      authorEmail: "nina@studio.dev",
+      authoredAt: "2026-12-08T18:30:00Z",
+      subject: "PROJ-42 Update buggy chassis asset",
+      body: "",
+    },
+    {
+      hash: "cccccccccccccccccccccccccccccccccccccccc",
+      shortHash: "ccccccc",
+      authorName: "Allex",
+      authorEmail: "allex@studio.dev",
+      authoredAt: "2026-12-07T14:00:00Z",
+      subject: "PROJ-41 Initial suspension tuning",
+      body: "",
+    },
+  ];
+}
+
+export function makeCommitHistory(
+  overrides: Partial<CommitHistoryResponse> = {},
+): CommitHistoryResponse {
+  const commits = overrides.commits ?? makeCommitList();
+  return {
+    projectId: "proj-unreal",
+    branch: "feature/PROJ-42",
+    resolvedOid: commits[0]?.hash ?? null,
+    commits,
+    skip: 0,
+    limit: 50,
+    hasMore: false,
+    ...overrides,
+  };
+}
+
+export function makeCommitDetails(
+  overrides: Partial<CommitDetailsResponse> = {},
+): CommitDetailsResponse {
+  const commits = makeCommitList();
+  return {
+    projectId: "proj-unreal",
+    commit: commits[0],
+    parents: [commits[1].hash],
+    isRootCommit: false,
+    isMergeCommit: false,
+    baseOid: commits[1].hash,
+    files: [
+      {
+        path: "Source/Vehicles/Steering.cpp",
+        oldPath: null,
+        status: "MODIFIED",
+        score: null,
+        category: "SOURCE",
+        isBinaryAsset: false,
+      },
+    ],
+    totalCount: 1,
+    ...overrides,
+  };
+}
+
+export function makeCodeReviewDiff(
+  overrides: Partial<CodeReviewDiffResponse> = {},
+): CodeReviewDiffResponse {
+  const commits = makeCommitList();
+  return {
+    projectId: "proj-unreal",
+    branch: "feature/PROJ-42",
+    oldestCommit: commits[2].hash,
+    newestCommit: commits[0].hash,
+    baseOid: "dddddddddddddddddddddddddddddddddddddddd",
+    commits,
+    files: [
+      {
+        path: "Source/Vehicles/Steering.cpp",
+        oldPath: null,
+        status: "MODIFIED",
+        score: null,
+        category: "SOURCE",
+        isBinaryAsset: false,
+      },
+      {
+        path: "Content/Vehicles/Buggy.uasset",
+        oldPath: null,
+        status: "MODIFIED",
+        score: null,
+        category: "CONTENT",
+        isBinaryAsset: true,
+      },
+    ],
+    totalCount: 2,
+    ...overrides,
+  };
+}
+
+export function makeCodeReviewFileDiff(
+  overrides: Partial<CodeReviewFileDiffResponse> = {},
+): CodeReviewFileDiffResponse {
+  return {
+    projectId: "proj-unreal",
+    oldestCommit: "cccccccccccccccccccccccccccccccccccccccc",
+    newestCommit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    baseOid: "dddddddddddddddddddddddddddddddddddddddd",
+    path: "Source/Vehicles/Steering.cpp",
+    patch: [
+      "diff --git a/Source/Vehicles/Steering.cpp b/Source/Vehicles/Steering.cpp",
+      "index 1111111..2222222 100644",
+      "--- a/Source/Vehicles/Steering.cpp",
+      "+++ b/Source/Vehicles/Steering.cpp",
+      "@@ -5,3 +5,4 @@ float ComputeSteer()",
+      "   const float angle = 15.0f;",
+      "-  return angle * 0.8f;",
+      "+  const float curve = 0.92f;",
+      "+  return angle * curve;",
+    ].join("\n"),
+    isBinary: false,
+    truncated: false,
+    diffTool: {
+      kind: "TEXT",
+      diffCommand: null,
+      mergeCommand: null,
+      supportsLiveEditorDiff: false,
+      editorExe: null,
+      projectFile: null,
+      warning: null,
+    },
     ...overrides,
   };
 }

@@ -9,6 +9,7 @@ import {
   localizeAdapterDisabledReason,
   useI18n,
 } from "../i18n";
+import { getTaskStatusBadgeClass } from "../lib/branches";
 import { copyTextToClipboard } from "../lib/diagnostics";
 import { useWorkspace, type WorkspaceView } from "../store/workspaceStore";
 
@@ -24,6 +25,7 @@ export function ModernLayout() {
     selectProject,
     dashboard,
     branchTree,
+    myTasks,
     activeView,
     setActiveView,
     runAdapterAction,
@@ -225,7 +227,28 @@ export function ModernLayout() {
             <h2 className="px-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
               {t.sidebarMyTasks}
             </h2>
-            <p className="px-2 text-xs text-[var(--gq-text-subtle)]">{t.sidebarMyTasksEmpty}</p>
+            {myTasks.length === 0 ? (
+              <p className="px-2 text-xs text-[var(--gq-text-subtle)]">{t.sidebarMyTasksEmpty}</p>
+            ) : (
+              <ul className="space-y-1">
+                {myTasks.map((task) => (
+                  <li key={task.key}>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView("branches")}
+                      className="w-full rounded-md px-2 py-1 text-left text-xs hover:bg-[var(--gq-surface-elevated)] flex items-center justify-between gap-1.5 cursor-pointer"
+                    >
+                      <span className="font-mono text-[var(--gq-text)] truncate">{task.key}</span>
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.2 text-[10px] font-medium ${getTaskStatusBadgeClass(task.statusCategory)}`}
+                      >
+                        {task.statusLabel}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         </div>
       </aside>

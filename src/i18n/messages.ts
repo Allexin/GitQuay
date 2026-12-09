@@ -491,6 +491,163 @@ export interface Messages {
   conflictsSideServer: string;
   conflictsSidePresent: string;
   conflictsSideAbsent: string;
+
+  // Branches View & Create Branch Dialog
+  branchesTitle: string;
+  branchesSubtitle: string;
+  branchesNoProject: string;
+  branchesLoading: string;
+  branchesFilterPlaceholder: string;
+  branchesFilterClear: string;
+  branchesNewBranch: string;
+  branchesCurrentBadge: string;
+  branchesUpstreamLabel: string;
+  branchesRemoteLabel: string;
+  branchesTaskLinkedBadge: string;
+  branchesMyTasksPlaceholder: string;
+  branchesMyTasksCreateBranch: string;
+  branchesMyTasksNoBranch: string;
+  branchesEmptyLocal: string;
+  branchesEmptyRemotes: string;
+  branchesActionsAria: string;
+  branchesMenuSwitch: string;
+  branchesMenuCreateFrom: string;
+  branchesMenuIntegrateIntoCurrent: string;
+  branchesMenuIntegrateCurrentInto: string;
+  branchesMenuDiffWithCurrent: string;
+  branchesMenuReview: string;
+  branchesMenuFavorite: string;
+  branchesMenuUnfavorite: string;
+  branchesMenuDeleteLocal: string;
+  branchesMenuOpenTask: string;
+  branchesMenuOpenTaskUnavailable: string;
+  branchesMenuDeleteCurrentDisabled: string;
+  branchesMenuDeleteRemoteDisabled: string;
+  branchesSelectPrompt: string;
+  branchesSelectedRefLabel: string;
+  branchesSelectedOidLabel: string;
+  branchesDiffTitle: string;
+  branchesDiffModeDirect: string;
+  branchesDiffModeThreeDot: string;
+  branchesDiffLoading: string;
+  branchesDiffEmpty: string;
+  branchesDiffFilterPlaceholder: string;
+  branchesDiffAheadBehind: string;
+  branchesDiffFileCount: string;
+  branchesSwitchPreflightTitle: string;
+  branchesSwitchPreflightDescription: string;
+  branchesSwitchPreflightConflictsTitle: string;
+  branchesSwitchPreflightUntrackedTitle: string;
+  branchesSwitchPreflightBlockedTitle: string;
+  branchesSwitchPreflightCreateTracking: string;
+  branchesSwitchConfirmAction: string;
+  branchesSwitchBusy: string;
+  branchesSwitchSuccess: string;
+  branchesIntegrateIntoTitle: string;
+  branchesIntegrateIntoDescription: string;
+  branchesIntegrateAlreadyMerged: string;
+  branchesIntegrateOlderFilesTitle: string;
+  branchesIntegrateOlderFilesDescription: string;
+  branchesIntegrateConfirmAction: string;
+  branchesIntegrateBusy: string;
+  branchesIntegrateCurrentIntoTitle: string;
+  branchesIntegrateCurrentIntoDescription: string;
+  branchesIntegrateCurrentIntoConfirmAction: string;
+  branchesIntegrateCurrentIntoSuccess: string;
+  branchesIntegrateCurrentIntoUpToDate: string;
+  branchesDeleteConfirmTitle: string;
+  branchesDeleteConfirmDescription: string;
+  branchesDeleteForceLabel: string;
+  branchesDeleteForceHint: string;
+  branchesDeleteConfirmAction: string;
+  branchesDeleteBusy: string;
+  branchesDeleteSuccess: string;
+  branchesAgeSeconds: string;
+  branchesAgeMinutes: string;
+  branchesAgeHours: string;
+  branchesAgeDays: string;
+
+  // Create Branch Dialog (branchNaming rules)
+  createBranchTitle: string;
+  createBranchSubtitle: string;
+  createBranchModeTemplate: string;
+  createBranchModeCustom: string;
+  createBranchTemplateLabel: string;
+  createBranchTaskKeyLabel: string;
+  createBranchTaskKeyPlaceholder: string;
+  createBranchNameLabel: string;
+  createBranchNamePlaceholder: string;
+  createBranchNameTransformHint: string;
+  createBranchUserLabel: string;
+  createBranchUserPlaceholder: string;
+  createBranchDateLabel: string;
+  createBranchDatePlaceholder: string;
+  createBranchCustomNameLabel: string;
+  createBranchCustomNamePlaceholder: string;
+  createBranchStartPointLabel: string;
+  createBranchStartPointHead: string;
+  createBranchCheckoutOption: string;
+  createBranchPushOption: string;
+  createBranchPreviewTitle: string;
+  createBranchPreviewEmpty: string;
+  createBranchPreviewLoading: string;
+  createBranchPolicyStrict: string;
+  createBranchPolicySoft: string;
+  createBranchPolicyFreeText: string;
+  createBranchValidationHintLabel: string;
+  createBranchRegexLabel: string;
+  createBranchStatusValid: string;
+  createBranchStatusBlocked: string;
+  createBranchStatusWarning: string;
+  createBranchSubmit: string;
+  createBranchSubmitting: string;
+  createBranchSuccess: string;
+  createBranchSuccessPushed: string;
+  createBranchFallbackEmptyError: string;
+  createBranchFallbackInvalidRefError: string;
+
+  // History & Review View
+  historyTitle: string;
+  historySubtitle: string;
+  historyNoProject: string;
+  historyLoading: string;
+  historyEmptyTitle: string;
+  historyEmptyDescription: string;
+  historyBranchSelectorLabel: string;
+  historyBranchCurrentHead: string;
+  historyFirstParentBadge: string;
+  historyLoadMore: string;
+  historyLoadingMore: string;
+  historyRangeHint: string;
+  historyRangeActiveBadge: string;
+  historyRangeClear: string;
+  historyRangeAddCommit: string;
+  historyRangeStartBadge: string;
+  historyRangeEndBadge: string;
+  historyCommitAuthorLabel: string;
+  historyCommitDateLabel: string;
+  historyCommitHashLabel: string;
+  historyCommitParentsLabel: string;
+  historyCommitRootBadge: string;
+  historyCommitMergeBadge: string;
+  historyRangeReviewTitle: string;
+  historyRangeCommitsSummary: string;
+  historyRangeBaselineLabel: string;
+  historyChangedFilesTitle: string;
+  historyChangedFilesEmpty: string;
+  historyChangedFilesFilterPlaceholder: string;
+  historySelectCommitPrompt: string;
+  historyDetailsLoading: string;
+  historyResetButton: string;
+  historyResetOnlyCheckedOutTooltip: string;
+  historyResetConfirmTitle: string;
+  historyResetConfirmDescription: string;
+  historyResetPreservesNote: string;
+  historyResetBranchLabel: string;
+  historyResetTargetLabel: string;
+  historyResetConfirmAction: string;
+  historyResetBusy: string;
+  historyResetSuccess: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -1008,6 +1165,170 @@ export const MESSAGES: Record<Locale, Messages> = {
     conflictsSideServer: "Server",
     conflictsSidePresent: "Present",
     conflictsSideAbsent: "Deleted / Absent",
+
+    branchesTitle: "Branches",
+    branchesSubtitle: "Browse Favorites, My Tasks, Local, and Remote branches with safe zero-stash workflows",
+    branchesNoProject: "Select a project to browse and manage branches.",
+    branchesLoading: "Loading repository branches...",
+    branchesFilterPlaceholder: "Filter branches, tasks, or commits...",
+    branchesFilterClear: "Clear",
+    branchesNewBranch: "New Branch",
+    branchesCurrentBadge: "Current",
+    branchesUpstreamLabel: "Upstream",
+    branchesRemoteLabel: "Remote",
+    branchesTaskLinkedBadge: "Task",
+    branchesMyTasksPlaceholder:
+      "Connect a Task Tracker provider in repository settings to see assigned tasks and status badges here.",
+    branchesMyTasksCreateBranch: "Create Branch",
+    branchesMyTasksNoBranch: "No branch yet",
+    branchesEmptyLocal: "No local branches found.",
+    branchesEmptyRemotes: "No remote branches found.",
+    branchesActionsAria: "Actions for {branch}",
+    branchesMenuSwitch: "Switch",
+    branchesMenuCreateFrom: "Create Branch from Here...",
+    branchesMenuIntegrateIntoCurrent: "Integrate into Current",
+    branchesMenuIntegrateCurrentInto: "Integrate Current into...",
+    branchesMenuDiffWithCurrent: "Diff with Current",
+    branchesMenuReview: "Review",
+    branchesMenuFavorite: "Favorite",
+    branchesMenuUnfavorite: "Remove Favorite",
+    branchesMenuDeleteLocal: "Delete Local",
+    branchesMenuOpenTask: "Open Task",
+    branchesMenuOpenTaskUnavailable: "No linked task URL available for this branch",
+    branchesMenuDeleteCurrentDisabled: "Cannot delete the currently checked-out branch",
+    branchesMenuDeleteRemoteDisabled: "Only local branches can be deleted here",
+    branchesSelectPrompt: "Select a branch to inspect details, compare changes, or run branch actions.",
+    branchesSelectedRefLabel: "Git Ref",
+    branchesSelectedOidLabel: "Commit",
+    branchesDiffTitle: "Diff with Current",
+    branchesDiffModeDirect: "Direct (A..B)",
+    branchesDiffModeThreeDot: "Merge-base (A...B)",
+    branchesDiffLoading: "Comparing branches...",
+    branchesDiffEmpty: "No differences between the selected branch and current HEAD.",
+    branchesDiffFilterPlaceholder: "Filter changed files...",
+    branchesDiffAheadBehind: "+{ahead} / -{behind}",
+    branchesDiffFileCount: "{count} file(s) changed",
+    branchesSwitchPreflightTitle: "Confirm Switch Branch",
+    branchesSwitchPreflightDescription:
+      "Switch from '{current}' to '{target}' via the Zero-Stash Transaction Engine.",
+    branchesSwitchPreflightConflictsTitle: "Modified files that may conflict ({count})",
+    branchesSwitchPreflightUntrackedTitle: "Untracked files colliding with target branch ({count})",
+    branchesSwitchPreflightBlockedTitle: "Blocking pre-flight issues",
+    branchesSwitchPreflightCreateTracking: "Creates local tracking branch '{branch}'.",
+    branchesSwitchConfirmAction: "Switch Branch",
+    branchesSwitchBusy: "Switching...",
+    branchesSwitchSuccess: "Switched to branch '{branch}'.",
+    branchesIntegrateIntoTitle: "Integrate Branch into Current",
+    branchesIntegrateIntoDescription:
+      "Integrate '{source}' into '{current}' via the Zero-Stash Transaction Engine (pauses for review before applying).",
+    branchesIntegrateAlreadyMerged: "Branch '{source}' is already merged into '{current}'.",
+    branchesIntegrateOlderFilesTitle: "Older file warnings ({count})",
+    branchesIntegrateOlderFilesDescription:
+      "These incoming files have older commit timestamps than your current branch. Review carefully before applying:",
+    branchesIntegrateConfirmAction: "Start Integration",
+    branchesIntegrateBusy: "Integrating...",
+    branchesIntegrateCurrentIntoTitle: "Integrate Current into Remote Branch",
+    branchesIntegrateCurrentIntoDescription:
+      "Push current branch '{current}' directly to remote branch '{target}' (non-force push).",
+    branchesIntegrateCurrentIntoConfirmAction: "Push to '{target}'",
+    branchesIntegrateCurrentIntoSuccess: "Integrated '{source}' into '{remote}/{target}'.",
+    branchesIntegrateCurrentIntoUpToDate: "Remote branch '{remote}/{target}' is already up to date.",
+    branchesDeleteConfirmTitle: "Delete Local Branch",
+    branchesDeleteConfirmDescription:
+      "Delete local branch '{branch}'? Remote tracking branches on the server are not affected.",
+    branchesDeleteForceLabel: "Force delete (-D)",
+    branchesDeleteForceHint: "Allow deleting even if the branch has unmerged commits.",
+    branchesDeleteConfirmAction: "Delete Branch",
+    branchesDeleteBusy: "Deleting...",
+    branchesDeleteSuccess: "Deleted local branch '{branch}'.",
+    branchesAgeSeconds: "{n}s older",
+    branchesAgeMinutes: "{n}m older",
+    branchesAgeHours: "{n}h older",
+    branchesAgeDays: "{n}d older",
+
+    createBranchTitle: "Create Branch",
+    createBranchSubtitle: "Generate a compliant branch name with live branchNaming preview & validation",
+    createBranchModeTemplate: "Template",
+    createBranchModeCustom: "Custom Name",
+    createBranchTemplateLabel: "Naming Template",
+    createBranchTaskKeyLabel: "Task Key ({taskKey})",
+    createBranchTaskKeyPlaceholder: "e.g. PROJ-123",
+    createBranchNameLabel: "Branch Name ({name})",
+    createBranchNamePlaceholder: "e.g. fix vehicle crash",
+    createBranchNameTransformHint: "Auto-formatted as {transform}",
+    createBranchUserLabel: "User Handle ({user})",
+    createBranchUserPlaceholder: "e.g. Allex",
+    createBranchDateLabel: "Date Override ({date}, optional)",
+    createBranchDatePlaceholder: "YYYYMMDD (defaults to today UTC)",
+    createBranchCustomNameLabel: "Branch Name",
+    createBranchCustomNamePlaceholder: "e.g. feature/my-change",
+    createBranchStartPointLabel: "Start Point",
+    createBranchStartPointHead: "Current HEAD",
+    createBranchCheckoutOption: "Switch to new branch immediately",
+    createBranchPushOption: "Push to remote and set upstream",
+    createBranchPreviewTitle: "Live Branch Name Preview",
+    createBranchPreviewEmpty: "Enter branch details to preview the resulting ref name.",
+    createBranchPreviewLoading: "Validating...",
+    createBranchPolicyStrict: "Strict mode",
+    createBranchPolicySoft: "Soft warning mode",
+    createBranchPolicyFreeText: "Git ref validation",
+    createBranchValidationHintLabel: "Naming rule",
+    createBranchRegexLabel: "Pattern",
+    createBranchStatusValid: "Valid branch name",
+    createBranchStatusBlocked: "Blocked by naming rules",
+    createBranchStatusWarning: "Warning (allowed in soft mode)",
+    createBranchSubmit: "Create Branch",
+    createBranchSubmitting: "Creating...",
+    createBranchSuccess: "Created branch '{branch}'.",
+    createBranchSuccessPushed: "Created and pushed branch '{branch}' to {remote}.",
+    createBranchFallbackEmptyError: "Branch name must not be empty.",
+    createBranchFallbackInvalidRefError: "Invalid Git branch reference format.",
+
+    historyTitle: "History & Review",
+    historySubtitle: "Inspect --first-parent commits, review contiguous commit ranges, and safely reset HEAD",
+    historyNoProject: "Select a project to browse commit history and code review diffs.",
+    historyLoading: "Loading commit history...",
+    historyEmptyTitle: "No commits found",
+    historyEmptyDescription: "This branch does not have any commits yet.",
+    historyBranchSelectorLabel: "Branch",
+    historyBranchCurrentHead: "Current HEAD",
+    historyFirstParentBadge: "--first-parent",
+    historyLoadMore: "Load More Commits",
+    historyLoadingMore: "Loading more...",
+    historyRangeHint: "Click a commit to inspect, or Shift+Click / use Range to review a contiguous range.",
+    historyRangeActiveBadge: "Range: {count} commits",
+    historyRangeClear: "Clear Range",
+    historyRangeAddCommit: "Range",
+    historyRangeStartBadge: "Newest",
+    historyRangeEndBadge: "Oldest",
+    historyCommitAuthorLabel: "Author",
+    historyCommitDateLabel: "Authored",
+    historyCommitHashLabel: "Commit",
+    historyCommitParentsLabel: "Parents",
+    historyCommitRootBadge: "Root Commit",
+    historyCommitMergeBadge: "Merge Commit",
+    historyRangeReviewTitle: "Contiguous Range Code Review",
+    historyRangeCommitsSummary: "{count} commits ({oldest}..{newest})",
+    historyRangeBaselineLabel: "Baseline",
+    historyChangedFilesTitle: "Changed Files ({count})",
+    historyChangedFilesEmpty: "No changed files in this selection.",
+    historyChangedFilesFilterPlaceholder: "Filter changed files...",
+    historySelectCommitPrompt: "Select a commit from the log to inspect its metadata and file diffs.",
+    historyDetailsLoading: "Loading commit changes...",
+    historyResetButton: "Reset to Commit...",
+    historyResetOnlyCheckedOutTooltip:
+      "Reset to Commit is only available when viewing the currently checked-out branch history.",
+    historyResetConfirmTitle: "Confirm Safe Reset to Commit",
+    historyResetConfirmDescription:
+      "Runs 'git reset --mixed' to move the current branch HEAD back to the selected commit.",
+    historyResetPreservesNote:
+      "Working-tree files are preserved as unstaged changes, while the staging index is reset to the target commit. Any staged-only version that differs from your current working-tree file will be dropped. Never deletes working-tree files and never uses git stash.",
+    historyResetBranchLabel: "Current Branch",
+    historyResetTargetLabel: "Target Commit",
+    historyResetConfirmAction: "Reset (--mixed)",
+    historyResetBusy: "Resetting...",
+    historyResetSuccess:
+      "Reset branch HEAD and staging index to {hash} (--mixed). Working-tree files were preserved.",
   },
   ru: {
     appName: "GitQuay",
@@ -1525,5 +1846,174 @@ export const MESSAGES: Record<Locale, Messages> = {
     conflictsSideServer: "Сервер",
     conflictsSidePresent: "Есть",
     conflictsSideAbsent: "Удалён / нет",
+
+    branchesTitle: "Ветки",
+    branchesSubtitle:
+      "Просмотр Избранного, Моих задач, Локальных и Удалённых веток с безопасными транзакциями без stash",
+    branchesNoProject: "Выберите проект для просмотра и управления ветками.",
+    branchesLoading: "Загрузка веток репозитория...",
+    branchesFilterPlaceholder: "Фильтр веток, задач или коммитов...",
+    branchesFilterClear: "Очистить",
+    branchesNewBranch: "Новая ветка",
+    branchesCurrentBadge: "Текущая",
+    branchesUpstreamLabel: "Отслеживает",
+    branchesRemoteLabel: "Сервер",
+    branchesTaskLinkedBadge: "Задача",
+    branchesMyTasksPlaceholder:
+      "Подключите провайдер трекера задач в настройках репозитория, чтобы видеть ваши задачи и статусы здесь.",
+    branchesMyTasksCreateBranch: "Создать ветку",
+    branchesMyTasksNoBranch: "Ветка не создана",
+    branchesEmptyLocal: "Локальные ветки не найдены.",
+    branchesEmptyRemotes: "Удалённые ветки не найдены.",
+    branchesActionsAria: "Действия для {branch}",
+    branchesMenuSwitch: "Переключиться",
+    branchesMenuCreateFrom: "Создать ветку отсюда...",
+    branchesMenuIntegrateIntoCurrent: "Интегрировать в текущую",
+    branchesMenuIntegrateCurrentInto: "Интегрировать текущую в...",
+    branchesMenuDiffWithCurrent: "Сравнить с текущей",
+    branchesMenuReview: "Код-ревью",
+    branchesMenuFavorite: "В избранное",
+    branchesMenuUnfavorite: "Убрать из избранного",
+    branchesMenuDeleteLocal: "Удалить локальную",
+    branchesMenuOpenTask: "Открыть задачу",
+    branchesMenuOpenTaskUnavailable: "Для этой ветки нет связанной ссылки на задачу",
+    branchesMenuDeleteCurrentDisabled: "Нельзя удалить текущую активную ветку",
+    branchesMenuDeleteRemoteDisabled: "Удалять здесь можно только локальные ветки",
+    branchesSelectPrompt:
+      "Выберите ветку для просмотра сведений, сравнения изменений или выполнения действий.",
+    branchesSelectedRefLabel: "Git-ссылка",
+    branchesSelectedOidLabel: "Коммит",
+    branchesDiffTitle: "Сравнение с текущей",
+    branchesDiffModeDirect: "Прямое (A..B)",
+    branchesDiffModeThreeDot: "От общей базы (A...B)",
+    branchesDiffLoading: "Сравнение веток...",
+    branchesDiffEmpty: "Между выбранной веткой и текущим HEAD нет различий.",
+    branchesDiffFilterPlaceholder: "Фильтр изменённых файлов...",
+    branchesDiffAheadBehind: "+{ahead} / -{behind}",
+    branchesDiffFileCount: "Изменено файлов: {count}",
+    branchesSwitchPreflightTitle: "Подтвердите переключение ветки",
+    branchesSwitchPreflightDescription:
+      "Переключиться с «{current}» на «{target}» через транзакционный движок без stash.",
+    branchesSwitchPreflightConflictsTitle: "Изменённые файлы с возможными конфликтами ({count})",
+    branchesSwitchPreflightUntrackedTitle: "Неотслеживаемые файлы с коллизией ({count})",
+    branchesSwitchPreflightBlockedTitle: "Блокирующие проверки",
+    branchesSwitchPreflightCreateTracking: "Будет создана локальная отслеживающая ветка «{branch}».",
+    branchesSwitchConfirmAction: "Переключить ветку",
+    branchesSwitchBusy: "Переключение...",
+    branchesSwitchSuccess: "Выполнен переход на ветку «{branch}».",
+    branchesIntegrateIntoTitle: "Интеграция ветки в текущую",
+    branchesIntegrateIntoDescription:
+      "Интегрировать «{source}» в «{current}» через транзакционный движок без stash (с остановкой на проверку перед применением).",
+    branchesIntegrateAlreadyMerged: "Ветка «{source}» уже влита в «{current}».",
+    branchesIntegrateOlderFilesTitle: "Предупреждения о более старых файлах ({count})",
+    branchesIntegrateOlderFilesDescription:
+      "У этих входящих файлов дата последнего коммита старше, чем в текущей ветке. Проверьте перед применением:",
+    branchesIntegrateConfirmAction: "Начать интеграцию",
+    branchesIntegrateBusy: "Интеграция...",
+    branchesIntegrateCurrentIntoTitle: "Интеграция текущей ветки в удалённую",
+    branchesIntegrateCurrentIntoDescription:
+      "Отправить текущую ветку «{current}» напрямую в удалённую ветку «{target}» (без force-push).",
+    branchesIntegrateCurrentIntoConfirmAction: "Отправить в «{target}»",
+    branchesIntegrateCurrentIntoSuccess: "Ветка «{source}» интегрирована в «{remote}/{target}».",
+    branchesIntegrateCurrentIntoUpToDate: "Удалённая ветка «{remote}/{target}» уже актуальна.",
+    branchesDeleteConfirmTitle: "Удалить локальную ветку",
+    branchesDeleteConfirmDescription:
+      "Удалить локальную ветку «{branch}»? Удалённые ветки на сервере затронуты не будут.",
+    branchesDeleteForceLabel: "Принудительное удаление (-D)",
+    branchesDeleteForceHint: "Разрешить удаление, даже если в ветке есть невлитые коммиты.",
+    branchesDeleteConfirmAction: "Удалить ветку",
+    branchesDeleteBusy: "Удаление...",
+    branchesDeleteSuccess: "Локальная ветка «{branch}» удалена.",
+    branchesAgeSeconds: "старше на {n} сек.",
+    branchesAgeMinutes: "старше на {n} мин.",
+    branchesAgeHours: "старше на {n} ч.",
+    branchesAgeDays: "старше на {n} дн.",
+
+    createBranchTitle: "Создать ветку",
+    createBranchSubtitle:
+      "Формирование имени ветки с предпросмотром и проверкой по правилам branchNaming",
+    createBranchModeTemplate: "По шаблону",
+    createBranchModeCustom: "Произвольное имя",
+    createBranchTemplateLabel: "Шаблон именования",
+    createBranchTaskKeyLabel: "Ключ задачи ({taskKey})",
+    createBranchTaskKeyPlaceholder: "например, PROJ-123",
+    createBranchNameLabel: "Название ветки ({name})",
+    createBranchNamePlaceholder: "например, fix vehicle crash",
+    createBranchNameTransformHint: "Автоформатирование: {transform}",
+    createBranchUserLabel: "Пользователь ({user})",
+    createBranchUserPlaceholder: "например, Allex",
+    createBranchDateLabel: "Дата ({date}, необязательно)",
+    createBranchDatePlaceholder: "YYYYMMDD (по умолчанию сегодня UTC)",
+    createBranchCustomNameLabel: "Имя ветки",
+    createBranchCustomNamePlaceholder: "например, feature/my-change",
+    createBranchStartPointLabel: "Исходная ветка / точка",
+    createBranchStartPointHead: "Текущий HEAD",
+    createBranchCheckoutOption: "Сразу переключиться на новую ветку",
+    createBranchPushOption: "Отправить на сервер и настроить отслеживание",
+    createBranchPreviewTitle: "Предпросмотр имени ветки",
+    createBranchPreviewEmpty: "Заполните поля, чтобы увидеть итоговое имя ветки.",
+    createBranchPreviewLoading: "Проверка...",
+    createBranchPolicyStrict: "Строгий режим",
+    createBranchPolicySoft: "Мягкий режим (предупреждение)",
+    createBranchPolicyFreeText: "Проверка Git-ссылки",
+    createBranchValidationHintLabel: "Правило именования",
+    createBranchRegexLabel: "Шаблон",
+    createBranchStatusValid: "Корректное имя ветки",
+    createBranchStatusBlocked: "Заблокировано правилами именования",
+    createBranchStatusWarning: "Предупреждение (разрешено в мягком режиме)",
+    createBranchSubmit: "Создать ветку",
+    createBranchSubmitting: "Создание...",
+    createBranchSuccess: "Создана ветка «{branch}».",
+    createBranchSuccessPushed: "Создана и отправлена ветка «{branch}» на {remote}.",
+    createBranchFallbackEmptyError: "Имя ветки не должно быть пустым.",
+    createBranchFallbackInvalidRefError: "Некорректный формат имени Git-ветки.",
+
+    historyTitle: "История и Код-ревью",
+    historySubtitle:
+      "Просмотр истории --first-parent, ревью диапазона коммитов и безопасный сброс HEAD",
+    historyNoProject: "Выберите проект для просмотра истории коммитов и код-ревью.",
+    historyLoading: "Загрузка истории коммитов...",
+    historyEmptyTitle: "Коммитов пока нет",
+    historyEmptyDescription: "В этой ветке ещё нет ни одного коммита.",
+    historyBranchSelectorLabel: "Ветка",
+    historyBranchCurrentHead: "Текущий HEAD",
+    historyFirstParentBadge: "--first-parent",
+    historyLoadMore: "Загрузить ещё коммиты",
+    historyLoadingMore: "Загрузка...",
+    historyRangeHint:
+      "Нажмите на коммит для просмотра или используйте Shift+Click / «Диапазон» для непрерывного ревью.",
+    historyRangeActiveBadge: "Диапазон: {count} комм.",
+    historyRangeClear: "Сбросить диапазон",
+    historyRangeAddCommit: "Диапазон",
+    historyRangeStartBadge: "Новейший",
+    historyRangeEndBadge: "Самый ранний",
+    historyCommitAuthorLabel: "Автор",
+    historyCommitDateLabel: "Дата",
+    historyCommitHashLabel: "Коммит",
+    historyCommitParentsLabel: "Родители",
+    historyCommitRootBadge: "Корневой коммит",
+    historyCommitMergeBadge: "Коммит слияния",
+    historyRangeReviewTitle: "Код-ревью диапазона коммитов",
+    historyRangeCommitsSummary: "Коммитов: {count} ({oldest}..{newest})",
+    historyRangeBaselineLabel: "Базовый коммит",
+    historyChangedFilesTitle: "Изменённые файлы ({count})",
+    historyChangedFilesEmpty: "В выбранных коммитах нет изменённых файлов.",
+    historyChangedFilesFilterPlaceholder: "Фильтр изменённых файлов...",
+    historySelectCommitPrompt: "Выберите коммит в списке для просмотра подробностей и diff файлов.",
+    historyDetailsLoading: "Загрузка изменений коммита...",
+    historyResetButton: "Сбросить к коммиту...",
+    historyResetOnlyCheckedOutTooltip:
+      "Сброс к коммиту доступен только при просмотре истории текущей активной ветки.",
+    historyResetConfirmTitle: "Подтвердите безопасный сброс к коммиту",
+    historyResetConfirmDescription:
+      "Выполнит «git reset --mixed», переведя указатель HEAD текущей ветки на выбранный коммит.",
+    historyResetPreservesNote:
+      "Файлы рабочей копии сохраняются как незакоммиченные изменения, а индекс (staging) сбрасывается к целевому коммиту. Отдельно проиндексированные версии, отличающиеся от текущих файлов на диске, будут сброшены. Файлы в рабочей копии не удаляются и git stash не используется.",
+    historyResetBranchLabel: "Текущая ветка",
+    historyResetTargetLabel: "Целевой коммит",
+    historyResetConfirmAction: "Сбросить (--mixed)",
+    historyResetBusy: "Сброс...",
+    historyResetSuccess:
+      "Указатель HEAD и индекс сброшены на {hash} (--mixed). Файлы рабочей копии сохранены.",
   },
 };

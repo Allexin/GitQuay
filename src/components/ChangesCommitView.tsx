@@ -124,7 +124,13 @@ export function ChangesCommitView() {
     return new Set(initial.items.filter((i) => i.defaultSelected).map((i) => i.path));
   });
   // Tracks paths whose checkbox state was already initialized from defaultSelected so refreshes preserve user choices
-  const seenPathsRef = useRef<Set<string>>(new Set());
+  const seenPathsRef = useRef<Set<string>>(
+    new Set(
+      !isTauri() && initialLocalChanges?.projectId === activeProjectId
+        ? initialLocalChanges.items.map((item) => item.path)
+        : [],
+    ),
+  );
 
   // Selected file for diff preview
   const [selectedPath, setSelectedPath] = useState<string | null>(() => {
@@ -164,8 +170,18 @@ export function ChangesCommitView() {
   const diffReqSeqRef = useRef(0);
   const wpReqSeqRef = useRef(0);
 
-  // Defensively clear all per-project state on project switch (in addition to keyed remount in SharedViewRouter)
+  // Defensively clear all per-project state on project switch (in addition to keyed remount in SharedViewRouter).
+  // Skip the initial mount because useState initializers already seeded state for the initial project;
+  // running an unconditional reset in a passive mount effect can race with user clicks under React 19 Suspense.
+  const prevResetDepsRef = useRef({ activeProjectId, initialLocalChanges });
   useEffect(() => {
+    if (
+      prevResetDepsRef.current.activeProjectId === activeProjectId &&
+      prevResetDepsRef.current.initialLocalChanges === initialLocalChanges
+    ) {
+      return;
+    }
+    prevResetDepsRef.current = { activeProjectId, initialLocalChanges };
     listReqSeqRef.current += 1;
     diffReqSeqRef.current += 1;
     wpReqSeqRef.current += 1;

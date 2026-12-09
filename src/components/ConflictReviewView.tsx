@@ -154,8 +154,18 @@ export function ConflictReviewView() {
   const diffSeqRef = useRef(0);
   const lastTxIdRef = useRef<string | null>(null);
 
-  // Reset local state when switching projects
+  // Reset local state when switching projects.
+  // Skip initial mount because useState initializers already seeded initial project state;
+  // an unconditional mount reset can race with user clicks under React 19 Suspense.
+  const prevResetDepsRef = useRef({ activeProjectId, initialTransactionStatus });
   useEffect(() => {
+    if (
+      prevResetDepsRef.current.activeProjectId === activeProjectId &&
+      prevResetDepsRef.current.initialTransactionStatus === initialTransactionStatus
+    ) {
+      return;
+    }
+    prevResetDepsRef.current = { activeProjectId, initialTransactionStatus };
     reqSeqRef.current += 1;
     diffSeqRef.current += 1;
     setSelectedConflicts(new Set());

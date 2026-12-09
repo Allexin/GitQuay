@@ -203,6 +203,14 @@ pub struct ResetToCommitRequest {
     /// Allows explicitly overriding the `EngineAdapter::is_editor_running` guard when `true`.
     #[serde(default)]
     pub allow_while_editor_running: bool,
+    /// Optional checked-out branch name guard verified under the Exclusive Mutation Lane lock
+    /// so a concurrent checkout can never cause a confirmed reset to move a different branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_branch: Option<String>,
+    /// Optional `HEAD` commit OID guard verified under the Exclusive Mutation Lane lock so a
+    /// stale history view can never reset after `HEAD` has already moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_head: Option<String>,
 }
 
 /// Outcome returned by [`reset_to_commit`].
@@ -876,6 +884,20 @@ pub async fn reset_to_commit(
     let raw_target = request.target_commit.trim().to_string();
     validate_ref_argument(&raw_target, "history.reset.validate")?;
 
+    let expected_branch = request
+        .expected_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("refs/heads/").unwrap_or(s).to_string());
+    let expected_head = match request.expected_head.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            validate_ref_argument(raw, "history.reset.validate")?;
+            Some(raw.to_string())
+        }
+        None => None,
+    };
+
     let allow_while_editor_running = request.allow_while_editor_running;
     let adapter = ctx.adapter();
     let project_ctx = ctx.project.clone();
@@ -925,6 +947,45 @@ pub async fn reset_to_commit(
                     None,
                 )
                 .await?;
+
+                // Guard 3: Verify expected branch & HEAD OID under the Exclusive Mutation Lane lock
+                // so a checkout or commit after confirmation can never reset the wrong branch/HEAD.
+                if let Some(ref exp_branch) = expected_branch {
+                    if status.branch.head.as_deref() != Some(exp_branch.as_str()) {
+                        let actual_label = status
+                            .branch
+                            .head
+                            .as_deref()
+                            .unwrap_or("(detached HEAD)");
+                        return Err(AppError::invalid_input(
+                            "history.reset.branch_changed",
+                            format!(
+                                "Checked-out branch changed from '{exp_branch}' to '{actual_label}' before reset could run. Refresh history and confirm again."
+                            ),
+                        ));
+                    }
+                }
+                if let Some(ref exp_head) = expected_head {
+                    let expected_head_oid = resolve_commit_oid(
+                        git,
+                        repo_path,
+                        exp_head,
+                        "history.reset.expected_head",
+                        None,
+                    )
+                    .await?;
+                    if !previous_head.eq_ignore_ascii_case(&expected_head_oid) {
+                        return Err(AppError::invalid_input(
+                            "history.reset.head_changed",
+                            format!(
+                                "Current HEAD changed from '{}' to '{}' before reset could run. Refresh history and confirm again.",
+                                &expected_head_oid[..expected_head_oid.len().min(7)],
+                                &previous_head[..previous_head.len().min(7)],
+                            ),
+                        ));
+                    }
+                }
+
                 let target_oid = resolve_commit_oid(
                     git,
                     repo_path,

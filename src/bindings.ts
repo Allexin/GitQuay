@@ -2143,7 +2143,17 @@ confirmed: boolean;
 /**
  * Allows explicitly overriding the `EngineAdapter::is_editor_running` guard when `true`.
  */
-allowWhileEditorRunning?: boolean }
+allowWhileEditorRunning?: boolean;
+/**
+ * Optional checked-out branch name guard verified under the Exclusive Mutation Lane lock
+ * so a concurrent checkout can never cause a confirmed reset to move a different branch.
+ */
+expectedBranch?: string | null;
+/**
+ * Optional `HEAD` commit OID guard verified under the Exclusive Mutation Lane lock so a
+ * stale history view can never reset after `HEAD` has already moved.
+ */
+expectedHead?: string | null }
 /**
  * Outcome returned by [`reset_to_commit`].
  */

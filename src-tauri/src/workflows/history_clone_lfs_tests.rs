@@ -753,6 +753,8 @@ async fn reset_to_commit_enforces_guards_and_preserves_working_tree_files() {
             target_commit: c1.clone(),
             confirmed: false,
             allow_while_editor_running: true,
+            expected_branch: None,
+            expected_head: None,
         },
     )
     .await
@@ -767,6 +769,8 @@ async fn reset_to_commit_enforces_guards_and_preserves_working_tree_files() {
             target_commit: c1.clone(),
             confirmed: true,
             allow_while_editor_running: false,
+            expected_branch: None,
+            expected_head: None,
         },
     )
     .await
@@ -787,6 +791,8 @@ async fn reset_to_commit_enforces_guards_and_preserves_working_tree_files() {
             target_commit: c1.clone(),
             confirmed: true,
             allow_while_editor_running: true,
+            expected_branch: None,
+            expected_head: None,
         },
     )
     .await
@@ -794,7 +800,47 @@ async fn reset_to_commit_enforces_guards_and_preserves_working_tree_files() {
     assert_eq!(lock_err.category, ErrorCategory::FsFileLocked);
     fs::remove_file(&index_lock).unwrap();
 
-    // 4. Execute safe `git reset --mixed <c1>`
+    // 3b. Expected branch mismatch blocks reset without moving HEAD
+    let branch_mismatch_err = reset_to_commit(
+        &ctx,
+        &ResetToCommitRequest {
+            project_id: "p-reset".to_string(),
+            target_commit: c1.clone(),
+            confirmed: true,
+            allow_while_editor_running: true,
+            expected_branch: Some("feature/other".to_string()),
+            expected_head: Some(c2.clone()),
+        },
+    )
+    .await
+    .expect_err("mismatched expected_branch must block reset");
+    assert_eq!(branch_mismatch_err.stage, "history.reset.branch_changed");
+    assert_eq!(
+        git_ok(&git, repo, "rev-parse", &["HEAD"]).await.trim(),
+        c2
+    );
+
+    // 3c. Expected HEAD OID mismatch blocks reset without moving HEAD
+    let head_mismatch_err = reset_to_commit(
+        &ctx,
+        &ResetToCommitRequest {
+            project_id: "p-reset".to_string(),
+            target_commit: c1.clone(),
+            confirmed: true,
+            allow_while_editor_running: true,
+            expected_branch: Some("main".to_string()),
+            expected_head: Some(c1.clone()),
+        },
+    )
+    .await
+    .expect_err("mismatched expected_head must block reset");
+    assert_eq!(head_mismatch_err.stage, "history.reset.head_changed");
+    assert_eq!(
+        git_ok(&git, repo, "rev-parse", &["HEAD"]).await.trim(),
+        c2
+    );
+
+    // 4. Execute safe `git reset --mixed <c1>` with matching expected_branch & expected_head
     let res = reset_to_commit(
         &ctx,
         &ResetToCommitRequest {
@@ -802,6 +848,8 @@ async fn reset_to_commit_enforces_guards_and_preserves_working_tree_files() {
             target_commit: c1.clone(),
             confirmed: true,
             allow_while_editor_running: true,
+            expected_branch: Some("main".to_string()),
+            expected_head: Some(c2.clone()),
         },
     )
     .await

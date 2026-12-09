@@ -32,6 +32,7 @@ import {
 } from "../bindings";
 import { detectInitialLocale, I18nProvider, MESSAGES, type Locale } from "../i18n";
 import { loadAppInfo } from "../lib/appInfo";
+import type { TaskTrackerBranchItem } from "../lib/branches";
 import {
   buildDiagnosticBundle,
   copyTextToClipboard,
@@ -110,6 +111,7 @@ export interface WorkspaceInitialState {
   activeProjectId?: string | null;
   dashboard?: ProjectDashboardResponse | null;
   branchTree?: BranchTreeResponse | null;
+  myTasks?: TaskTrackerBranchItem[];
   lfsLocks?: LfsLocksResponse | null;
   lfsLocksError?: AppError | null;
   localChanges?: LocalChangesResponse | null;
@@ -159,6 +161,12 @@ export interface WorkspaceContextValue {
   dashboardLoading: boolean;
   dashboardStale: boolean;
   branchTree: BranchTreeResponse | null;
+  myTasks: TaskTrackerBranchItem[];
+  historyBranchTarget: string | null;
+  openHistoryForBranch: (branchRef?: string | null, targetProjectId?: string) => void;
+  branchDiffTarget: string | null;
+  openBranchDiff: (branchRef: string, targetProjectId?: string) => void;
+  clearBranchDiffTarget: () => void;
   lfsLocks: LfsLocksResponse | null;
   lfsLocksLoading: boolean;
   lfsLocksError: AppError | null;
@@ -325,6 +333,27 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       : {},
   );
 
+  const [myTasksByProject] = useState<Record<string, TaskTrackerBranchItem[]>>(() => {
+    const pid =
+      initialState?.activeProjectId ??
+      initialState?.dashboard?.projectId ??
+      initialState?.branchTree?.projectId ??
+      initialState?.projects?.[0]?.id ??
+      null;
+    if (!pid || !initialState?.myTasks) {
+      return {};
+    }
+    return { [pid]: initialState.myTasks };
+  });
+
+  const [historyBranchTargetByProject, setHistoryBranchTargetByProject] = useState<
+    Record<string, string | null>
+  >({});
+
+  const [branchDiffTargetByProject, setBranchDiffTargetByProject] = useState<
+    Record<string, string | null>
+  >({});
+
   const [lfsByProject, setLfsByProject] = useState<Record<string, ProjectLfsState>>(() => {
     const pid = initialState?.lfsLocks?.projectId ?? initialState?.dashboard?.projectId ?? null;
     if (!pid || (!initialState?.lfsLocks && !initialState?.lfsLocksError)) {
@@ -434,6 +463,25 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     : false;
   const dashboardStale = activeProjectId ? Boolean(staleByProject[activeProjectId]) : false;
   const branchTree = activeProjectId ? (branchTreesByProject[activeProjectId] ?? null) : null;
+  const myTasks = useMemo(() => {
+    if (!activeProjectId) return [];
+    if (activeProjectId in myTasksByProject) {
+      return myTasksByProject[activeProjectId];
+    }
+    if (
+      initialState?.myTasks &&
+      (!initialState.activeProjectId || initialState.activeProjectId === activeProjectId)
+    ) {
+      return initialState.myTasks;
+    }
+    return [];
+  }, [activeProjectId, myTasksByProject, initialState?.myTasks, initialState?.activeProjectId]);
+  const historyBranchTarget = activeProjectId
+    ? (historyBranchTargetByProject[activeProjectId] ?? null)
+    : null;
+  const branchDiffTarget = activeProjectId
+    ? (branchDiffTargetByProject[activeProjectId] ?? null)
+    : null;
   const currentLfsState = activeProjectId ? lfsByProject[activeProjectId] : undefined;
   const lfsLocks = currentLfsState?.data ?? null;
   const lfsLocksLoading = currentLfsState?.loading ?? false;
@@ -1308,6 +1356,37 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
 
   const openSwitchBranch = useCallback(() => {
     setActiveView("branches");
+  }, []);
+
+  const openHistoryForBranch = useCallback((branchRef?: string | null, targetProjectId?: string) => {
+    const projectId = targetProjectId ?? activeProjectIdRef.current;
+    if (projectId) {
+      setHistoryBranchTargetByProject((prev) => ({
+        ...prev,
+        [projectId]: branchRef ?? null,
+      }));
+    }
+    setActiveView("history");
+  }, []);
+
+  const openBranchDiff = useCallback((branchRef: string, targetProjectId?: string) => {
+    const projectId = targetProjectId ?? activeProjectIdRef.current;
+    if (projectId) {
+      setBranchDiffTargetByProject((prev) => ({
+        ...prev,
+        [projectId]: branchRef,
+      }));
+    }
+    setActiveView("branches");
+  }, []);
+
+  const clearBranchDiffTarget = useCallback(() => {
+    const projectId = activeProjectIdRef.current;
+    if (!projectId) return;
+    setBranchDiffTargetByProject((prev) => {
+      if (!prev[projectId]) return prev;
+      return { ...prev, [projectId]: null };
+    });
   }, []);
 
   const saveUserEmail = useCallback(
@@ -2229,6 +2308,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       dashboardLoading,
       dashboardStale,
       branchTree,
+      myTasks,
+      historyBranchTarget,
+      openHistoryForBranch,
+      branchDiffTarget,
+      openBranchDiff,
+      clearBranchDiffTarget,
       lfsLocks,
       lfsLocksLoading,
       lfsLocksError,
@@ -2297,6 +2382,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       dashboardLoading,
       dashboardStale,
       branchTree,
+      myTasks,
+      historyBranchTarget,
+      openHistoryForBranch,
+      branchDiffTarget,
+      openBranchDiff,
+      clearBranchDiffTarget,
       lfsLocks,
       lfsLocksLoading,
       lfsLocksError,

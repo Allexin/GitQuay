@@ -1,12 +1,41 @@
+import { lazy, Suspense } from "react";
 import { useI18n } from "../i18n";
 import { useWorkspace, type WorkspaceView } from "../store/workspaceStore";
-import { ChangesCommitView } from "./ChangesCommitView";
-import { ConflictReviewView } from "./ConflictReviewView";
 import { DashboardView } from "./DashboardView";
-import { SettingsView } from "./SettingsView";
+
+export const LazyBranchesView = lazy(() =>
+  import("./BranchesView").then((m) => ({ default: m.BranchesView })),
+);
+const LazyChangesCommitView = lazy(() =>
+  import("./ChangesCommitView").then((m) => ({ default: m.ChangesCommitView })),
+);
+const LazyConflictReviewView = lazy(() =>
+  import("./ConflictReviewView").then((m) => ({ default: m.ConflictReviewView })),
+);
+const LazyHistoryReviewView = lazy(() =>
+  import("./HistoryReviewView").then((m) => ({ default: m.HistoryReviewView })),
+);
+const LazySettingsView = lazy(() =>
+  import("./SettingsView").then((m) => ({ default: m.SettingsView })),
+);
+
+function ViewLoadingFallback({ label }: { label: string }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-xl border border-[var(--gq-border)] bg-[var(--gq-surface)] px-5 py-8 text-center text-xs text-[var(--gq-text-muted)]"
+    >
+      {label}
+    </div>
+  );
+}
 
 interface StubPaneProps {
-  view: Exclude<WorkspaceView, "dashboard" | "changes" | "conflicts" | "settings">;
+  view: Exclude<
+    WorkspaceView,
+    "dashboard" | "changes" | "conflicts" | "branches" | "history" | "settings"
+  >;
 }
 
 function StubPane({ view }: StubPaneProps) {
@@ -14,11 +43,12 @@ function StubPane({ view }: StubPaneProps) {
   const { dashboard } = useWorkspace();
 
   const meta: Record<
-    Exclude<WorkspaceView, "dashboard" | "changes" | "conflicts" | "settings">,
+    Exclude<
+      WorkspaceView,
+      "dashboard" | "changes" | "conflicts" | "branches" | "history" | "settings"
+    >,
     { title: string; description: string }
   > = {
-    branches: { title: t.navBranches, description: t.stubBranchesDescription },
-    history: { title: t.navHistory, description: t.stubHistoryDescription },
     "world-partition": {
       title: t.navWorldPartition,
       description: t.stubWorldPartitionDescription,
@@ -57,6 +87,7 @@ export interface SharedViewRouterProps {
  * Renders the active view component identically across both Classic and Modern layouts.
  */
 export function SharedViewRouter({ view }: SharedViewRouterProps) {
+  const { t } = useI18n();
   const { activeProjectId } = useWorkspace();
   const projectKey = activeProjectId ?? "none";
 
@@ -64,11 +95,35 @@ export function SharedViewRouter({ view }: SharedViewRouterProps) {
     case "dashboard":
       return <DashboardView />;
     case "changes":
-      return <ChangesCommitView key={`changes-${projectKey}`} />;
+      return (
+        <Suspense fallback={<ViewLoadingFallback label={t.changesLoading} />}>
+          <LazyChangesCommitView key={`changes-${projectKey}`} />
+        </Suspense>
+      );
     case "conflicts":
-      return <ConflictReviewView key={`conflicts-${projectKey}`} />;
+      return (
+        <Suspense fallback={<ViewLoadingFallback label={t.conflictsLoading} />}>
+          <LazyConflictReviewView key={`conflicts-${projectKey}`} />
+        </Suspense>
+      );
+    case "branches":
+      return (
+        <Suspense fallback={<ViewLoadingFallback label={t.branchesLoading} />}>
+          <LazyBranchesView key={`branches-${projectKey}`} />
+        </Suspense>
+      );
+    case "history":
+      return (
+        <Suspense fallback={<ViewLoadingFallback label={t.historyLoading} />}>
+          <LazyHistoryReviewView key={`history-${projectKey}`} />
+        </Suspense>
+      );
     case "settings":
-      return <SettingsView />;
+      return (
+        <Suspense fallback={<ViewLoadingFallback label={t.loadingMetadata} />}>
+          <LazySettingsView />
+        </Suspense>
+      );
     default:
       return <StubPane view={view} />;
   }
