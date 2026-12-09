@@ -307,11 +307,10 @@ pub async fn install_update<R: Runtime>(
             move |chunk_len, content_len| {
                 downloaded_total = downloaded_total.saturating_add(chunk_len as u64);
                 let percent = content_len.and_then(|total| {
-                    if total == 0 {
-                        None
-                    } else {
-                        Some(((downloaded_total.saturating_mul(100)) / total).min(100) as u8)
-                    }
+                    downloaded_total
+                        .saturating_mul(100)
+                        .checked_div(total)
+                        .map(|pct| pct.min(100) as u8)
                 });
                 emit_progress(
                     sink_for_chunk.as_ref(),
