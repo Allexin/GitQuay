@@ -2,6 +2,14 @@
 
 All notable changes to GitQuay are documented in this file.
 
+## [v0.1.0-qa.4] - 2026-12-09 (QA)
+
+- Implement manifest-filtered Custom Scripts, default DGS scripts seeding, ScriptsView UI, and Classic polish (45e1bc9)
+- Polish Classic Layout toolbar, metadata rows, branch tree, and status bar (b0f3476)
+- Redesign Classic layout, project management, empty workspace, and status bar updater (d1ce509)
+- docs: add UI/UX redesign specification for Classic and Modern layouts (00b02df)
+- fix(ci): exclude linuxdeploy helper AppImages from release signing and collection (5dc5c2f)
+
 ## [v0.1.0-qa.3] - 2026-12-09 (QA)
 
 - chore: sync Cargo.lock package version to 0.1.0-qa.2 (b794240)
