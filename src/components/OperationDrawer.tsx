@@ -41,6 +41,9 @@ export interface OperationDrawerProps {
 export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
   const { t } = useI18n();
   const {
+    appInfo,
+    updateCheck,
+    openSettingsTab,
     operations,
     logs,
     drawerOpen,
@@ -50,6 +53,9 @@ export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
     copyDiagnosticBundle,
     diagnosticBundleCopied,
   } = useWorkspace();
+
+  const currentVersion = appInfo?.version ?? updateCheck?.currentVersion ?? null;
+  const latestVersion = updateCheck?.updateAvailable ? (updateCheck.version ?? null) : null;
 
   const activeOp = operations.find((op) => op.status === "RUNNING") ?? null;
   const latestOp = activeOp ?? operations[0] ?? null;
@@ -73,30 +79,30 @@ export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
       data-testid="operation-drawer"
       className="shrink-0 border-t border-[var(--gq-border)] bg-[var(--gq-surface)] text-[var(--gq-text)]"
     >
-      {/* Always-visible compact bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
+      {/* Always-visible compact status bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={toggleDrawer}
             aria-expanded={drawerOpen}
             aria-label={drawerOpen ? t.drawerCollapse : t.drawerExpand}
-            className="inline-flex items-center gap-2 rounded-md px-2 py-1 text-xs font-semibold hover:bg-[var(--gq-surface-subtle)] transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-xs font-semibold hover:bg-[var(--gq-surface-subtle)] transition-colors cursor-pointer shrink-0"
           >
             <span aria-hidden="true" className="text-[10px] text-[var(--gq-text-muted)]">
               {drawerOpen ? "▼" : "▲"}
             </span>
             <span>{titleOverride ?? t.drawerTitle}</span>
             {operations.length > 0 && (
-              <span className="rounded-full bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-[var(--gq-text-muted)]">
+              <span className="rounded-full bg-[var(--gq-surface-subtle)] px-1.5 py-0.2 text-[10px] font-mono tabular-nums text-[var(--gq-text-muted)]">
                 {operations.length}
               </span>
             )}
           </button>
 
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <span
-              className={`h-2 w-2 rounded-full shrink-0 ${
+              className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                 activeOp
                   ? "bg-[var(--gq-accent)] animate-pulse"
                   : latestOp?.status === "FAILED"
@@ -113,7 +119,7 @@ export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
                 aria-valuenow={activeOp.percent}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                className="hidden sm:block w-32 h-1.5 rounded-full bg-[var(--gq-surface-subtle)] overflow-hidden shrink-0"
+                className="hidden sm:block w-28 h-1.5 rounded-full bg-[var(--gq-surface-subtle)] overflow-hidden shrink-0"
               >
                 <div
                   className="h-full rounded-full bg-[var(--gq-accent)] transition-all"
@@ -130,7 +136,7 @@ export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
               type="button"
               disabled={activeOp.stopping}
               onClick={() => void stopOperation(activeOp.id)}
-              className="rounded-md bg-rose-600 hover:bg-rose-700 disabled:opacity-60 px-2.5 py-1 text-xs font-medium text-white transition-colors cursor-pointer"
+              className="rounded bg-rose-600 hover:bg-rose-700 disabled:opacity-60 px-2 py-0.5 text-[11px] font-medium text-white transition-colors cursor-pointer"
             >
               {activeOp.stopping ? t.drawerStopping : t.drawerStop}
             </button>
@@ -139,10 +145,40 @@ export function OperationDrawer({ titleOverride }: OperationDrawerProps = {}) {
           <button
             type="button"
             onClick={() => void copyDiagnosticBundle()}
-            className="rounded-md border border-[var(--gq-border-strong)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer"
+            className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] transition-colors cursor-pointer"
           >
             {diagnosticBundleCopied ? t.drawerCopiedDiagnostics : t.drawerCopyDiagnostics}
           </button>
+
+          {currentVersion && (
+            <button
+              type="button"
+              data-testid="status-bar-version-indicator"
+              onClick={() => openSettingsTab("updates")}
+              title={
+                latestVersion
+                  ? t.statusBarUpdateTooltip.replace("{version}", latestVersion)
+                  : t.statusBarVersionTooltip.replace("{version}", currentVersion)
+              }
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] hover:bg-[var(--gq-surface-subtle)] transition-colors cursor-pointer shrink-0"
+            >
+              {latestVersion ? (
+                <>
+                  <span className="text-rose-600 dark:text-rose-400">v{currentVersion}</span>
+                  <span aria-hidden="true" className="text-[var(--gq-text-subtle)]">
+                    →
+                  </span>
+                  <span className="font-semibold text-emerald-600 dark:text-teal-400">
+                    v{latestVersion}
+                  </span>
+                </>
+              ) : (
+                <span className="text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)]">
+                  v{currentVersion}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       </div>
 

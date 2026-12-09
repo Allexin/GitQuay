@@ -792,13 +792,11 @@ describe("ConflictReviewView", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("dashboard-view")).toBeInTheDocument();
+      expect(screen.getByTestId("classic-project-pane")).toBeInTheDocument();
     });
 
     // Trigger clean pull -> enters live READY_TO_REVIEW inside Classic overlay
-    fireEvent.click(
-      screen.getByRole("button", { name: new RegExp(MESSAGES.en.dashboardActionUpdate) }),
-    );
+    fireEvent.click(screen.getByTestId("classic-action-update"));
 
     await waitFor(() => {
       expect(screen.getByTestId("conflicts-view")).toBeInTheDocument();

@@ -503,11 +503,12 @@ describe("CloneWizardView", () => {
 
     render(<App initialLocale="en" initialState={{ activeView: "dashboard" }} />);
 
-    // Open Clone Wizard in Classic Layout overlay dialog
+    // Open Clone Wizard via compact '+' dropdown in Classic Layout
     await waitFor(() => {
-      expect(screen.getByTestId("classic-clone-project-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("classic-add-project-btn")).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByTestId("classic-clone-project-btn"));
+    fireEvent.click(screen.getByTestId("classic-add-project-btn"));
+    fireEvent.click(screen.getByTestId("classic-menu-clone-repo"));
 
     await waitFor(() => {
       expect(screen.getByTestId("classic-overlay-dialog")).toBeInTheDocument();
@@ -544,11 +545,11 @@ describe("CloneWizardView", () => {
     fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.classicCloseDialog }));
     expect(screen.queryByTestId("classic-overlay-dialog")).not.toBeInTheDocument();
 
-    // Classic toolbar shows active clone indicator; reopening resumes Step 4 (not Step 1!)
-    expect(screen.getByTestId("classic-clone-project-btn")).toHaveTextContent(
+    // Classic top strip shows active clone indicator; clicking it resumes Step 4 (not Step 1!)
+    expect(screen.getByTestId("classic-add-project-btn")).toHaveTextContent(
       `${MESSAGES.en.cloneStageCloning}...`,
     );
-    fireEvent.click(screen.getByTestId("classic-clone-project-btn"));
+    fireEvent.click(screen.getByTestId("classic-add-project-btn"));
 
     await waitFor(() => {
       expect(screen.getByTestId("clone-step-4")).toBeInTheDocument();

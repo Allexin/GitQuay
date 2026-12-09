@@ -6,6 +6,7 @@ import type { Locale } from "./i18n";
 import { useI18n } from "./i18n";
 import { ClassicLayout } from "./layouts/ClassicLayout";
 import { ModernLayout } from "./layouts/ModernLayout";
+import { resolveDevDemoInitialState } from "./lib/devDemo";
 import {
   useWorkspace,
   WorkspaceProvider,
@@ -96,11 +97,14 @@ function AppShellContent() {
 }
 
 export default function App({ initialLocale, initialState }: AppProps = {}) {
+  const devDemoState =
+    import.meta.env.DEV && !initialState ? resolveDevDemoInitialState() : undefined;
+  const baseState = initialState ?? devDemoState;
   const mergedInitialState: WorkspaceInitialState | undefined =
-    initialLocale || initialState
+    initialLocale || baseState
       ? {
-          ...initialState,
-          locale: initialLocale ?? initialState?.locale,
+          ...baseState,
+          locale: initialLocale ?? baseState?.locale,
         }
       : undefined;
 

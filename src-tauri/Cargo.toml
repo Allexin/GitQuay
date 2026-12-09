@@ -26,6 +26,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "sync-s
 notify = "8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "socks", "gzip", "deflate", "charset", "http2"] }
+rfd = "0.15"
 rquickjs = { version = "0.15", features = ["array-buffer"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

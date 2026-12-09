@@ -138,6 +138,7 @@ export function ChangesCommitView() {
     projectDataVersion,
     tasksVersion,
     initialLocalChanges,
+    initialFileDiffs,
     pushError,
     refreshDashboard,
     refreshLfsLocks,
@@ -188,7 +189,12 @@ export function ChangesCommitView() {
   const selectedPathRef = useRef<string | null>(selectedPath);
   selectedPathRef.current = selectedPath;
   const [diffScope, setDiffScope] = useState<FileDiffScope>("HEAD");
-  const [diffResponse, setDiffResponse] = useState<FileDiffResponse | null>(null);
+  const [diffResponse, setDiffResponse] = useState<FileDiffResponse | null>(() => {
+    const initial =
+      !isTauri() && initialLocalChanges?.projectId === activeProjectId ? initialLocalChanges : null;
+    const firstPath = initial?.items[0]?.path ?? null;
+    return firstPath ? (initialFileDiffs[firstPath] ?? null) : null;
+  });
   const [diffLoading, setDiffLoading] = useState(false);
   const [launchingDiff, setLaunchingDiff] = useState(false);
   const [diffFeedback, setDiffFeedback] = useState<string | null>(null);
@@ -619,6 +625,7 @@ export function ChangesCommitView() {
       return;
     }
     if (!isTauri()) {
+      setDiffResponse(initialFileDiffs[selectedPath] ?? null);
       setDiffLoading(false);
       return;
     }
@@ -701,6 +708,7 @@ export function ChangesCommitView() {
     activeMcpShowDiffId,
     activeProjectId,
     hasMatchingData,
+    initialFileDiffs,
     selectedPath,
     diffScope,
     projectDataVersion,

@@ -3070,9 +3070,18 @@ pub async fn reveal_local_change_in_explorer(
     ctx: &WorkflowContext,
     request: &RevealInExplorerRequest,
 ) -> Result<(), AppError> {
-    let norm_path = validate_repo_relative_path(&request.path, "changes.reveal.validate")?;
     let repo_path = ctx.handle.repo_path().to_path_buf();
     let shell_launcher = Arc::clone(&ctx.shell_launcher);
+    if request.path.trim() == "." {
+        return ctx
+            .handle
+            .run_background(BackgroundOperation::Status, move |_cancel| async move {
+                shell_launcher.open_folder(&repo_path)
+            })
+            .await;
+    }
+
+    let norm_path = validate_repo_relative_path(&request.path, "changes.reveal.validate")?;
 
     ctx.handle
         .run_background(BackgroundOperation::Status, move |_cancel| async move {

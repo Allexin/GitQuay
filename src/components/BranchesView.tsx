@@ -98,6 +98,8 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     branchDiffTarget,
     openBranchDiff,
     clearBranchDiffTarget,
+    pendingBranchAction,
+    clearPendingBranchAction,
     openHistoryForBranch,
     refreshDashboard,
     toggleFavoriteBranch,
@@ -166,6 +168,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
   const fileDiffReqSeqRef = useRef(0);
   const switchPreflightSeqRef = useRef(0);
   const integratePreflightSeqRef = useRef(0);
+  const workflowConsumedAtRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -176,8 +179,11 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
       fileDiffReqSeqRef.current += 1;
       switchPreflightSeqRef.current += 1;
       integratePreflightSeqRef.current += 1;
+      if (!compact) {
+        clearPendingBranchAction(activeProjectIdRef.current ?? undefined);
+      }
     };
-  }, []);
+  }, [clearPendingBranchAction, compact]);
 
   const effectiveTree: BranchTreeResponse | null = useMemo(() => {
     if (!activeProjectId) return null;
@@ -954,6 +960,36 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     }
   };
 
+  // Explicit primary-click target selection for pending Classic workflows (integrate/diff).
+  // Kept strictly separate from `selectBranchRow` so right-click context menus never consume
+  // or trigger pending workflows, and sets `workflowConsumedAtRef` so a double-click cannot
+  // fire a second branch-switch action after click 1 consumes the requested workflow.
+  const handleBranchRowPrimaryClick = (branch: BranchItem) => {
+    selectBranchRow(branch.refname);
+
+    if (!compact && pendingBranchAction) {
+      if (pendingBranchAction === "diff-with-branch") {
+        workflowConsumedAtRef.current = Date.now();
+        clearPendingBranchAction(activeProjectId ?? undefined);
+        setDiffTargetRef(branch.refname);
+      } else if (pendingBranchAction === "integrate-into-current" && !branch.isCurrent) {
+        workflowConsumedAtRef.current = Date.now();
+        clearPendingBranchAction(activeProjectId ?? undefined);
+        void handleStartIntegrateIntoCurrent(branch);
+      } else if (pendingBranchAction === "integrate-current-into" && !branch.isCurrent) {
+        workflowConsumedAtRef.current = Date.now();
+        clearPendingBranchAction(activeProjectId ?? undefined);
+        if (activeProjectId) {
+          setIntegrateCurrentTarget({
+            projectId: activeProjectId,
+            currentBranch: currentBranchName,
+            branch,
+          });
+        }
+      }
+    }
+  };
+
   const selectTaskRow = (task: TaskTrackerBranchItem) => {
     setSelectedRefname(null);
     setSelectedTaskKey(task.key);
@@ -1081,11 +1117,19 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
       >
         <button
           type="button"
-          onClick={() => selectBranchRow(branch.refname)}
+          onClick={() => handleBranchRowPrimaryClick(branch)}
           onDoubleClick={() => {
-            if (!branch.isCurrent) {
-              void handleStartSwitchBranch(branch);
+            if (
+              branch.isCurrent ||
+              (!compact && pendingBranchAction !== null) ||
+              Date.now() - workflowConsumedAtRef.current < 600 ||
+              integrateIntoBusy ||
+              Boolean(integrateIntoModal) ||
+              Boolean(integrateCurrentTarget)
+            ) {
+              return;
             }
+            void handleStartSwitchBranch(branch);
           }}
           className="min-w-0 flex-1 flex items-center gap-1.5 text-left cursor-pointer"
         >
@@ -1270,7 +1314,13 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
   };
 
   const renderCategorizedTree = () => (
-    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4 text-xs">
+    <div
+      className={
+        compact
+          ? "flex-1 min-h-0 overflow-y-auto p-2 space-y-2.5 text-xs"
+          : "flex-1 min-h-0 overflow-y-auto p-3 space-y-4 text-xs"
+      }
+    >
       {/* Favorites */}
       <section data-testid="branch-section-favorites" className="space-y-1">
         <button
@@ -1933,61 +1983,47 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     </>
   );
 
-  // --- Compact Mode (Classic Layout Right-Split Branch Tree Slot) ---
+  // --- Compact Mode (Classic Layout Left-Split Branch Tree Slot) ---
   if (compact) {
     return (
       <>
         <aside
           aria-label={t.classicBranchTreeTitle}
           data-testid="classic-branch-tree-slot"
-          className="lg:col-span-4 min-h-0 rounded-xl border border-[var(--gq-border)] bg-[var(--gq-surface)] flex flex-col overflow-hidden"
+          className="md:col-span-5 min-h-0 rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] flex flex-col overflow-hidden"
         >
-          <div className="p-3 border-b border-[var(--gq-border)] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
-                {t.classicBranchTreeTitle}
-              </h2>
-              <div className="flex items-center gap-1.5">
-                {activeProjectId && (
-                  <button
-                    type="button"
-                    data-testid="classic-create-branch-btn"
-                    onClick={() =>
-                      setCreateDialog({
-                        open: true,
-                        startPoint: null,
-                        taskKey: null,
-                        taskType: null,
-                        task: null,
-                      })
-                    }
-                    className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--gq-text)] cursor-pointer"
-                  >
-                    + {t.branchesNewBranch}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setActiveView("branches")}
-                  className="text-xs text-[var(--gq-accent-text)] hover:underline cursor-pointer"
-                >
-                  {t.navBranches}
-                </button>
-              </div>
-            </div>
-
+          <div className="p-2 border-b border-[var(--gq-border)] flex items-center gap-1.5">
             <input
               type="search"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
               placeholder={t.classicBranchFilterPlaceholder}
               aria-label={t.classicBranchFilterPlaceholder}
-              className="w-full rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-2.5 py-1.5 text-xs text-[var(--gq-text)]"
+              className="flex-1 min-w-0 rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-2 py-1 text-xs text-[var(--gq-text)]"
             />
+            {activeProjectId && (
+              <button
+                type="button"
+                data-testid="classic-create-branch-btn"
+                title={t.branchesNewBranch}
+                onClick={() =>
+                  setCreateDialog({
+                    open: true,
+                    startPoint: null,
+                    taskKey: null,
+                    taskType: null,
+                    task: null,
+                  })
+                }
+                className="shrink-0 rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--gq-text)] cursor-pointer"
+              >
+                + {t.branchesNewBranch}
+              </button>
+            )}
           </div>
 
           {statusBanner && (
-            <div className="shrink-0 border-b border-[var(--gq-border)] bg-[var(--gq-success-soft)] px-3 py-1.5 text-[11px] text-[var(--gq-success)]">
+            <div className="shrink-0 border-b border-[var(--gq-border)] bg-[var(--gq-success-soft)] px-2.5 py-1 text-[11px] text-[var(--gq-success)]">
               {statusBanner}
             </div>
           )}
@@ -2065,6 +2101,37 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           </button>
         </div>
       </div>
+
+      {/* Contextual workflow banner when launched from Classic Integration / Diff buttons */}
+      {pendingBranchAction && (
+        <div
+          role="status"
+          data-testid="branch-workflow-banner"
+          data-workflow={pendingBranchAction}
+          className="flex items-center justify-between gap-2 rounded-lg border border-[var(--gq-accent)]/50 bg-[var(--gq-accent-soft)] px-3 py-2 text-xs text-[var(--gq-accent-text)]"
+        >
+          <span className="font-medium">
+            {pendingBranchAction === "integrate-into-current"
+              ? t.branchesWorkflowIntegrateIntoPrompt.replace(
+                  "{current}",
+                  currentBranchName ?? "HEAD",
+                )
+              : pendingBranchAction === "integrate-current-into"
+                ? t.branchesWorkflowIntegrateCurrentPrompt.replace(
+                    "{current}",
+                    currentBranchName ?? "HEAD",
+                  )
+                : t.branchesWorkflowDiffPrompt.replace("{current}", currentBranchName ?? "HEAD")}
+          </span>
+          <button
+            type="button"
+            onClick={() => clearPendingBranchAction(activeProjectId ?? undefined)}
+            className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--gq-text)] cursor-pointer shrink-0"
+          >
+            {t.dashboardCancel}
+          </button>
+        </div>
+      )}
 
       {/* Status feedback banner */}
       {statusBanner && (

@@ -593,6 +593,20 @@ impl ProjectActorCore {
         self.mutation_idle_notify.notify_waiters();
     }
 
+    /// Atomically signals actor shutdown only if the Exclusive Mutation Lane is currently idle.
+    ///
+    /// Acquires `mutation_gate` with `try_lock()` and signals shutdown before releasing it so no
+    /// new mutation can slip in between the idle check and shutdown. Returns `Err(active_mutation)`
+    /// without cancelling shutdown if an exclusive mutation is already running.
+    pub fn try_signal_shutdown_if_idle(&self) -> Result<(), Option<MutationOperation>> {
+        let _gate = self
+            .mutation_gate
+            .try_lock()
+            .map_err(|_| self.active_mutation())?;
+        self.signal_shutdown();
+        Ok(())
+    }
+
     /// Waits until all in-flight mutations and background operations have completely drained.
     ///
     /// Must be called after [`Self::signal_shutdown`] so no new operations can enter either lane.

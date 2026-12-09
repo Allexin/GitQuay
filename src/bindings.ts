@@ -53,6 +53,43 @@ async listProjects() : Promise<Result<ProjectsRegistry, AppError>> {
 }
 },
 /**
+ * Opens a native cross-platform OS folder picker dialog, returning `Ok(None)` when cancelled.
+ */
+async pickDirectory(title: string | null) : Promise<Result<string | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pick_directory", { title }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Validates an existing local Git repository folder, resolves its canonical root, detects its
+ * engine adapter (`UnrealAdapter` or `GenericGitAdapter`), deduplicates cleanly, persists
+ * atomically to `projects.json`, opens the project actor, and returns the [`ProjectEntry`].
+ */
+async addExistingProject(path: string) : Promise<Result<ProjectEntry, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_existing_project", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Shuts down the active project actor (if open), removes only the project entry from
+ * `projects.json` atomically without deleting or modifying any files on disk, and returns
+ * the updated [`ProjectsRegistry`].
+ */
+async removeProject(projectId: string) : Promise<Result<ProjectsRegistry, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_project", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Collects aggregated read-only Dashboard summary data for a registered project.
  */
 async getProjectDashboard(projectId: string) : Promise<Result<ProjectDashboardResponse, AppError>> {

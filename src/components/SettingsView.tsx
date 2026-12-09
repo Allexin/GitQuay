@@ -5,6 +5,7 @@ import {
   events,
   type BranchNamingRulesResponse,
   type McpTaskActionPolicy,
+  type ProjectEntry,
   type RepoConfigSource,
   type SshConfigUpdateStatus,
   type SshKeyInfo,
@@ -21,6 +22,7 @@ import { useI18n, type Locale, type Messages } from "../i18n";
 import { copyTextToClipboard } from "../lib/diagnostics";
 import { normalizeIpcError } from "../lib/errors";
 import { useWorkspace } from "../store/workspaceStore";
+import { RemoveProjectConfirmDialog } from "./RemoveProjectConfirmDialog";
 
 export type SettingsTabId = "general" | "git-tools" | "task-tracker" | "updates";
 
@@ -109,8 +111,16 @@ export function SettingsView() {
   const {
     appInfo,
     isDesktopRuntime,
+    projects,
     activeProjectId,
     activeProject,
+    removeProject,
+    removingProjectId,
+    updateCheck,
+    setUpdateCheck,
+    beginUpdateCheck,
+    commitUpdateCheck,
+    isUpdateCheckCurrent,
     settings,
     layout,
     themeMode,
@@ -123,6 +133,8 @@ export function SettingsView() {
     pushError,
     refreshTasks,
   } = useWorkspace();
+
+  const [projectToRemove, setProjectToRemove] = useState<ProjectEntry | null>(null);
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(() =>
     resolveTabForSection(settingsSection),
@@ -140,9 +152,12 @@ export function SettingsView() {
   const [saving, setSaving] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copiedKeyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
@@ -248,12 +263,29 @@ export function SettingsView() {
 
   // Signed GitHub Releases Updater state (Stable / QA channels)
   const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null);
+  const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(() =>
+    updateCheck && updateCheck.channel === (settings.updateChannel ?? "stable")
+      ? updateCheck
+      : null,
+  );
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateInstallResult, setUpdateInstallResult] = useState<UpdateInstallResult | null>(null);
   const [updateRestarting, setUpdateRestarting] = useState(false);
   const updaterReqSeqRef = useRef(0);
+
+  // Sync silent startup updateCheck into Updates tab if no manual check has run yet.
+  useEffect(() => {
+    if (
+      updateCheck &&
+      !updateChecking &&
+      !updateCheckResult &&
+      !updateInstallResult &&
+      updateCheck.channel === (settings.updateChannel ?? "stable")
+    ) {
+      setUpdateCheckResult(updateCheck);
+    }
+  }, [updateCheck, updateChecking, updateCheckResult, updateInstallResult, settings.updateChannel]);
 
   // Task Tracker repo config & per-repo user settings (state.json + OS Keyring),
   // strictly scoped to the originating project so switching projects mid-save can never leak drafts.
@@ -654,6 +686,7 @@ export function SettingsView() {
     if (updateOperationActive) return;
     updaterReqSeqRef.current += 1;
     setUpdateCheckResult(null);
+    setUpdateCheck(null);
     setUpdateProgress(null);
     setUpdateInstallResult(null);
     await applySettingUpdate((curr) => ({
@@ -666,25 +699,31 @@ export function SettingsView() {
     if (!isTauri() || updateChecking || updateInstalling || updateRestarting) return;
     const targetChannel = settings.updateChannel ?? "stable";
     const seq = ++updaterReqSeqRef.current;
+    const storeGen = beginUpdateCheck();
     setUpdateChecking(true);
     setUpdateCheckResult(null);
     setUpdateInstallResult(null);
     setUpdateProgress(null);
     try {
       const res = await commands.checkForUpdates(targetChannel);
-      if (updaterReqSeqRef.current !== seq) return;
+      if (!isUpdateCheckCurrent(storeGen)) return;
       if (res.status === "ok") {
-        setUpdateCheckResult(res.data);
-      } else {
+        const accepted = commitUpdateCheck(storeGen, res.data);
+        if (accepted && mountedRef.current && updaterReqSeqRef.current === seq) {
+          setUpdateCheckResult(res.data);
+        }
+      } else if (mountedRef.current && updaterReqSeqRef.current === seq) {
         const normalized = normalizeIpcError(res.error, "updater.check", "check_for_updates");
         pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
       }
     } catch (err: unknown) {
-      if (updaterReqSeqRef.current !== seq) return;
-      const normalized = normalizeIpcError(err, "updater.check", "check_for_updates");
-      pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      if (!isUpdateCheckCurrent(storeGen)) return;
+      if (mountedRef.current && updaterReqSeqRef.current === seq) {
+        const normalized = normalizeIpcError(err, "updater.check", "check_for_updates");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      }
     } finally {
-      if (updaterReqSeqRef.current === seq) {
+      if (mountedRef.current && updaterReqSeqRef.current === seq) {
         setUpdateChecking(false);
       }
     }
@@ -701,6 +740,7 @@ export function SettingsView() {
       if (updaterReqSeqRef.current !== seq) return;
       if (res.status === "ok") {
         setUpdateInstallResult(res.data);
+        setUpdateCheck(null);
       } else {
         const normalized = normalizeIpcError(res.error, "updater.install", "install_update");
         pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
@@ -1256,6 +1296,54 @@ export function SettingsView() {
                 </span>
               </span>
             </label>
+          </section>
+
+          {/* Registered Projects */}
+          <section
+            data-testid="settings-projects-section"
+            className="rounded-xl border border-[var(--gq-border)] bg-[var(--gq-surface)] p-4 space-y-3"
+          >
+            <div>
+              <h3 className="text-sm font-semibold">{t.settingsProjectsSection}</h3>
+              <p className="text-xs text-[var(--gq-text-muted)] mt-0.5">
+                {t.settingsProjectsDescription}
+              </p>
+            </div>
+            {projects.length === 0 ? (
+              <p className="text-xs text-[var(--gq-text-subtle)]">{t.settingsProjectsEmpty}</p>
+            ) : (
+              <ul className="divide-y divide-[var(--gq-border)] rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)]">
+                {projects.map((proj) => (
+                  <li
+                    key={proj.id}
+                    className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-[var(--gq-text)] truncate">
+                          {proj.name}
+                        </span>
+                        <span className="rounded bg-[var(--gq-surface-subtle)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--gq-text-subtle)]">
+                          {proj.adapterId}
+                        </span>
+                      </div>
+                      <p className="font-mono text-[11px] text-[var(--gq-text-subtle)] truncate">
+                        {proj.path}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`settings-remove-project-${proj.id}`}
+                      disabled={removingProjectId === proj.id}
+                      onClick={() => setProjectToRemove(proj)}
+                      className="shrink-0 rounded-md border border-rose-500/40 bg-[var(--gq-danger-soft)] hover:bg-rose-500/20 disabled:opacity-50 px-2.5 py-1 text-[11px] font-medium text-[var(--gq-danger)] cursor-pointer"
+                    >
+                      {t.settingsProjectsRemoveBtn}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           {/* AI / MCP Server Integration Confirmation Policy */}
@@ -2347,6 +2435,16 @@ export function SettingsView() {
           )}
         </div>
       )}
+      <RemoveProjectConfirmDialog
+        project={projectToRemove}
+        busy={Boolean(projectToRemove && removingProjectId === projectToRemove.id)}
+        onCancel={() => setProjectToRemove(null)}
+        onConfirm={(proj) => {
+          void removeProject(proj.id).finally(() => {
+            setProjectToRemove(null);
+          });
+        }}
+      />
     </div>
   );
 }

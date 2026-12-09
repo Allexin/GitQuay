@@ -967,6 +967,58 @@ export interface Messages {
   exitGuardKeepRunningBtn: string;
   exitGuardQuitAnywayBtn: string;
   exitGuardQuittingBtn: string;
+  // Empty Workspace, Project Management & Redesigned Classic Layout
+  welcomeTitle: string;
+  welcomeDescription: string;
+  welcomeAddExistingBtn: string;
+  welcomeCloneRepoBtn: string;
+  welcomePickingFolder: string;
+  welcomeDesktopPickerNote: string;
+  projectAddMenuAria: string;
+  projectAddExisting: string;
+  projectCloneRepository: string;
+  projectRemoveFromGitQuay: string;
+  projectRemoveConfirmTitle: string;
+  projectRemoveConfirmDescription: string;
+  projectRemoveConfirmDiskSafeNote: string;
+  projectRemoveConfirmAction: string;
+  projectRemoveBusy: string;
+  settingsProjectsSection: string;
+  settingsProjectsDescription: string;
+  settingsProjectsEmpty: string;
+  settingsProjectsRemoveBtn: string;
+  classicProjectLabel: string;
+  classicToolbarOpenFolder: string;
+  classicToolbarScripts: string;
+  classicMetaUrl: string;
+  classicMetaUser: string;
+  classicMetaBranch: string;
+  classicMetaLastUpdate: string;
+  classicMetaWorkspaceState: string;
+  classicMetaLocalCommits: string;
+  classicStateUpToDate: string;
+  classicStateIncoming: string;
+  classicStateModified: string;
+  classicStateAhead: string;
+  classicBranchCreateShort: string;
+  classicActionUpdateProject: string;
+  classicActionSwitchCommit: string;
+  classicActionReview: string;
+  classicGroupLocalChanges: string;
+  classicActionShowLocalChanges: string;
+  classicActionSendLocalChanges: string;
+  classicActionExternalAssets: string;
+  classicGroupIntegration: string;
+  classicActionIntegrateIntoCurrent: string;
+  classicActionIntegrateCurrentInto: string;
+  classicActionDiffWithBranch: string;
+  classicActionResolveConflicts: string;
+  classicConflictsBannerHint: string;
+  statusBarUpdateTooltip: string;
+  statusBarVersionTooltip: string;
+  branchesWorkflowIntegrateIntoPrompt: string;
+  branchesWorkflowIntegrateCurrentPrompt: string;
+  branchesWorkflowDiffPrompt: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -2002,6 +2054,64 @@ export const MESSAGES: Record<Locale, Messages> = {
     exitGuardKeepRunningBtn: "Keep Running",
     exitGuardQuitAnywayBtn: "Quit Anyway",
     exitGuardQuittingBtn: "Quitting...",
+    welcomeTitle: "Welcome to GitQuay",
+    welcomeDescription:
+      "Add an existing Git repository from disk or clone a remote repository to get started.",
+    welcomeAddExistingBtn: "Add Existing Project...",
+    welcomeCloneRepoBtn: "Clone Repository...",
+    welcomePickingFolder: "Selecting folder...",
+    welcomeDesktopPickerNote:
+      "Native folder selection is available in the GitQuay desktop application.",
+    projectAddMenuAria: "Add or clone project",
+    projectAddExisting: "Add Existing Project...",
+    projectCloneRepository: "Clone Repository...",
+    projectRemoveFromGitQuay: "Remove from GitQuay",
+    projectRemoveConfirmTitle: "Remove Project from GitQuay",
+    projectRemoveConfirmDescription: "Remove '{name}' from GitQuay's project list?",
+    projectRemoveConfirmDiskSafeNote:
+      "Your files and Git repository on disk will NOT be modified or deleted. You can add this folder again at any time.",
+    projectRemoveConfirmAction: "Remove from List",
+    projectRemoveBusy: "Removing...",
+    settingsProjectsSection: "Registered Projects",
+    settingsProjectsDescription:
+      "Manage repositories registered in GitQuay. Removing a project only unregisters it and never deletes files on disk.",
+    settingsProjectsEmpty: "No projects registered yet.",
+    settingsProjectsRemoveBtn: "Remove",
+    classicProjectLabel: "Project",
+    classicToolbarOpenFolder: "Open Project Folder",
+    classicToolbarScripts: "Scripts",
+    classicMetaUrl: "URL",
+    classicMetaUser: "User",
+    classicMetaBranch: "Branch",
+    classicMetaLastUpdate: "Last Update",
+    classicMetaWorkspaceState: "Workspace State",
+    classicMetaLocalCommits: "Local commits",
+    classicStateUpToDate: "Up to date",
+    classicStateIncoming: "{count} incoming",
+    classicStateModified: "{count} modified",
+    classicStateAhead: "{count} unpushed",
+    classicBranchCreateShort: "Create",
+    classicActionUpdateProject: "Update Project from Server",
+    classicActionSwitchCommit: "Switch to Commit...",
+    classicActionReview: "Review...",
+    classicGroupLocalChanges: "Local Changes",
+    classicActionShowLocalChanges: "Show Local Changes...",
+    classicActionSendLocalChanges: "Send Local Changes to Server...",
+    classicActionExternalAssets: "External Assets Viewer...",
+    classicGroupIntegration: "Integration",
+    classicActionIntegrateIntoCurrent: "Integrate another branch to current",
+    classicActionIntegrateCurrentInto: "Integrate current branch to another",
+    classicActionDiffWithBranch: "Diff with another branch...",
+    classicActionResolveConflicts: "Resolve Conflicts...",
+    classicConflictsBannerHint: "Active zero-stash transaction requires your review or conflict resolution.",
+    statusBarUpdateTooltip: "Version v{version} is available. Click to update.",
+    statusBarVersionTooltip: "GitQuay v{version} — click to open Updates settings",
+    branchesWorkflowIntegrateIntoPrompt:
+      "Select a source branch to integrate into '{current}'.",
+    branchesWorkflowIntegrateCurrentPrompt:
+      "Select a target branch to integrate '{current}' into.",
+    branchesWorkflowDiffPrompt:
+      "Select a branch to compare against '{current}'.",
   },
   ru: {
     appName: "GitQuay",
@@ -3042,5 +3152,63 @@ export const MESSAGES: Record<Locale, Messages> = {
     exitGuardKeepRunningBtn: "Продолжить работу",
     exitGuardQuitAnywayBtn: "Выйти всё равно",
     exitGuardQuittingBtn: "Выход...",
+    welcomeTitle: "Добро пожаловать в GitQuay",
+    welcomeDescription:
+      "Добавьте существующий Git-репозиторий с диска или клонируйте удалённый репозиторий для начала работы.",
+    welcomeAddExistingBtn: "Добавить существующий проект...",
+    welcomeCloneRepoBtn: "Клонировать репозиторий...",
+    welcomePickingFolder: "Выбор папки...",
+    welcomeDesktopPickerNote:
+      "Системный выбор папки доступен в настольном приложении GitQuay.",
+    projectAddMenuAria: "Добавить или клонировать проект",
+    projectAddExisting: "Добавить существующий проект...",
+    projectCloneRepository: "Клонировать репозиторий...",
+    projectRemoveFromGitQuay: "Убрать из GitQuay",
+    projectRemoveConfirmTitle: "Убрать проект из GitQuay",
+    projectRemoveConfirmDescription: "Убрать «{name}» из списка проектов GitQuay?",
+    projectRemoveConfirmDiskSafeNote:
+      "Файлы и Git-репозиторий на диске НЕ будут изменены или удалены. Вы сможете снова добавить эту папку в любой момент.",
+    projectRemoveConfirmAction: "Убрать из списка",
+    projectRemoveBusy: "Удаление...",
+    settingsProjectsSection: "Зарегистрированные проекты",
+    settingsProjectsDescription:
+      "Управление репозиториями, добавленными в GitQuay. Удаление убирает проект только из списка и никогда не затрагивает файлы на диске.",
+    settingsProjectsEmpty: "Нет добавленных проектов.",
+    settingsProjectsRemoveBtn: "Убрать",
+    classicProjectLabel: "Проект",
+    classicToolbarOpenFolder: "Открыть папку проекта",
+    classicToolbarScripts: "Скрипты",
+    classicMetaUrl: "URL",
+    classicMetaUser: "Пользователь",
+    classicMetaBranch: "Ветка",
+    classicMetaLastUpdate: "Обновлено",
+    classicMetaWorkspaceState: "Состояние",
+    classicMetaLocalCommits: "Локальные коммиты",
+    classicStateUpToDate: "Актуально",
+    classicStateIncoming: "входящих: {count}",
+    classicStateModified: "изменено: {count}",
+    classicStateAhead: "не отправлено: {count}",
+    classicBranchCreateShort: "Создать",
+    classicActionUpdateProject: "Обновить проект с сервера",
+    classicActionSwitchCommit: "Переключиться на коммит...",
+    classicActionReview: "Ревью...",
+    classicGroupLocalChanges: "Локальные изменения",
+    classicActionShowLocalChanges: "Показать локальные изменения...",
+    classicActionSendLocalChanges: "Отправить локальные изменения на сервер...",
+    classicActionExternalAssets: "Просмотр внешних ассетов...",
+    classicGroupIntegration: "Интеграция",
+    classicActionIntegrateIntoCurrent: "Интегрировать другую ветку в текущую",
+    classicActionIntegrateCurrentInto: "Интегрировать текущую ветку в другую",
+    classicActionDiffWithBranch: "Сравнить с другой веткой...",
+    classicActionResolveConflicts: "Разрешить конфликты...",
+    classicConflictsBannerHint: "Активная транзакция без stash требует проверки или разрешения конфликтов.",
+    statusBarUpdateTooltip: "Доступна версия v{version}. Нажмите для обновления.",
+    statusBarVersionTooltip: "GitQuay v{version} — нажмите, чтобы открыть настройки обновлений",
+    branchesWorkflowIntegrateIntoPrompt:
+      "Выберите исходную ветку для интеграции в «{current}».",
+    branchesWorkflowIntegrateCurrentPrompt:
+      "Выберите целевую ветку, в которую интегрировать «{current}».",
+    branchesWorkflowDiffPrompt:
+      "Выберите ветку для сравнения с «{current}».",
   },
 };

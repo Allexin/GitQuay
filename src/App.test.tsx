@@ -176,14 +176,15 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
     );
     expect(screen.getByRole("tab", { name: "BuildTools" })).toBeInTheDocument();
     expect(await screen.findByTestId("classic-branch-tree-slot")).toBeInTheDocument();
-    expect(screen.getByTestId("dashboard-view")).toBeInTheDocument();
+    expect(screen.getByTestId("classic-project-pane")).toBeInTheDocument();
 
     const filterInput = screen.getByPlaceholderText(MESSAGES.en.classicBranchFilterPlaceholder);
     fireEvent.change(filterInput, { target: { value: "release" } });
     expect(screen.getByText("origin/release/1.2")).toBeInTheDocument();
 
-    const settingsButtons = screen.getAllByRole("button", { name: MESSAGES.en.navSettings });
-    fireEvent.click(settingsButtons[0]);
+    // Single Settings button in Classic top strip (no duplicates)
+    const settingsBtn = screen.getByTestId("classic-settings-btn");
+    fireEvent.click(settingsBtn);
 
     expect(screen.getByTestId("classic-overlay-dialog")).toBeInTheDocument();
     expect(await screen.findByTestId("settings-view")).toBeInTheDocument();
@@ -274,9 +275,11 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.lang).toBe("en");
-    expect(
-      screen.getByText(`v${BROWSER_FALLBACK_APP_INFO.version} · ${MESSAGES.en.runtimeBrowser}`),
-    ).toBeInTheDocument();
+    // Version is shown in the shared bottom status bar (not duplicated in the Modern sidebar).
+    expect(screen.getByTestId("status-bar-version-indicator")).toHaveTextContent(
+      `v${BROWSER_FALLBACK_APP_INFO.version}`,
+    );
+    expect(screen.queryByText(new RegExp(MESSAGES.en.runtimeBrowser))).not.toBeInTheDocument();
 
     // Switch to Light theme
     fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.themeLight }));

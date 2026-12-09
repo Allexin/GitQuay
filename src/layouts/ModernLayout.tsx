@@ -4,6 +4,7 @@ import { RecoveryBanner } from "../components/RecoveryBanner";
 import { SharedViewRouter } from "../components/SharedViewRouter";
 import { StructuredErrorBannerList } from "../components/StructuredErrorBanner";
 import { ThemeAndLocaleControls } from "../components/ThemeAndLocaleControls";
+import { WelcomeEmptyWorkspace } from "../components/WelcomeEmptyWorkspace";
 import {
   localizeAdapterActionLabel,
   localizeAdapterDisabledReason,
@@ -17,7 +18,6 @@ export function ModernLayout() {
   const { t } = useI18n();
   const {
     appInfo,
-    isDesktopRuntime,
     projects,
     projectsLoadError,
     retryLoadProjects,
@@ -51,7 +51,8 @@ export function ModernLayout() {
         : undefined;
 
   const effectiveAdapterId = dashboard?.adapterId ?? activeProject?.adapterId ?? null;
-  const showWorldPartition = !effectiveAdapterId || effectiveAdapterId === "unreal";
+  const isUnreal = effectiveAdapterId === "unreal";
+  const showWorldPartition = isUnreal;
 
   const navItems: Array<{
     id: WorkspaceView;
@@ -94,6 +95,78 @@ export function ModernLayout() {
   const modifiedCount = dashboard?.modifiedCount ?? 0;
   const headerAdapterActions = dashboard?.adapterActions.slice(0, 3) ?? [];
 
+  // Shared clean empty workspace when 0 projects are registered (no sidebar, no view buttons, no UE UI).
+  if (projects.length === 0) {
+    const showingUtilityView = activeView === "clone" || activeView === "settings";
+    return (
+      <div
+        data-testid="modern-layout"
+        className="h-screen flex flex-col bg-[var(--gq-bg)] text-[var(--gq-text)] overflow-hidden"
+      >
+        <header className="shrink-0 border-b border-[var(--gq-border)] bg-[var(--gq-surface)] px-3 py-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="h-6 w-6 rounded-md bg-[var(--gq-accent-soft)] border border-[var(--gq-accent)]/30 flex items-center justify-center text-[11px] font-bold text-[var(--gq-accent-text)] shrink-0">
+              GQ
+            </span>
+            <span className="text-sm font-semibold tracking-tight truncate">
+              {appInfo?.name ?? t.appName}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {showingUtilityView ? (
+              <button
+                type="button"
+                onClick={() => setActiveView("dashboard")}
+                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
+              >
+                {t.classicCloseDialog}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="modern-empty-settings-btn"
+                onClick={() => setActiveView("settings")}
+                className="inline-flex items-center gap-1 rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
+              >
+                <span aria-hidden="true">⚙</span>
+                <span>{t.navSettings}</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {projectsLoadError && (
+            <div className="shrink-0 px-3 pt-2 text-xs text-rose-600 dark:text-rose-300 flex items-center gap-2">
+              <span>{t.projectsLoadErrorTitle}</span>
+              <button
+                type="button"
+                onClick={() => void retryLoadProjects()}
+                className="underline cursor-pointer"
+              >
+                {t.projectsRetryLoad}
+              </button>
+            </div>
+          )}
+          <div className="shrink-0 px-3 pt-2 space-y-1.5 empty:hidden">
+            <StructuredErrorBannerList />
+          </div>
+
+          {showingUtilityView ? (
+            <main className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+              <SharedViewRouter view={activeView} />
+            </main>
+          ) : (
+            <WelcomeEmptyWorkspace />
+          )}
+        </div>
+
+        <OperationDrawer />
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="modern-layout"
@@ -114,10 +187,6 @@ export function ModernLayout() {
             <div className="min-w-0">
               <p className="text-sm font-semibold tracking-tight truncate">
                 {appInfo?.name ?? t.appName}
-              </p>
-              <p className="text-[10px] font-mono text-[var(--gq-text-subtle)] truncate">
-                {appInfo ? `v${appInfo.version}` : ""} ·{" "}
-                {isDesktopRuntime ? t.runtimeDesktop : t.runtimeBrowser}
               </p>
             </div>
           </div>
@@ -375,21 +444,23 @@ export function ModernLayout() {
                       : t.statusUnknown}
                 </span>
 
-                <span
-                  data-testid="modern-plugin-badge"
-                  title={
-                    dashboard.pluginStatus.connected
-                      ? t.pluginTooltipConnected
-                      : t.pluginTooltipOffline
-                  }
-                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                    dashboard.pluginStatus.connected
-                      ? "bg-[var(--gq-accent-soft)] text-[var(--gq-accent-text)]"
-                      : "bg-[var(--gq-surface-subtle)] text-[var(--gq-text-muted)]"
-                  }`}
-                >
-                  {dashboard.pluginStatus.connected ? t.pluginConnected : t.pluginOffline}
-                </span>
+                {isUnreal && (
+                  <span
+                    data-testid="modern-plugin-badge"
+                    title={
+                      dashboard.pluginStatus.connected
+                        ? t.pluginTooltipConnected
+                        : t.pluginTooltipOffline
+                    }
+                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                      dashboard.pluginStatus.connected
+                        ? "bg-[var(--gq-accent-soft)] text-[var(--gq-accent-text)]"
+                        : "bg-[var(--gq-surface-subtle)] text-[var(--gq-text-muted)]"
+                    }`}
+                  >
+                    {dashboard.pluginStatus.connected ? t.pluginConnected : t.pluginOffline}
+                  </span>
+                )}
 
                 {headerAdapterActions.map((action) => {
                   const label = localizeAdapterActionLabel(action, t);

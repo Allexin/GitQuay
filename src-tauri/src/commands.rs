@@ -9,7 +9,7 @@ use tauri_specta::Event;
 
 use crate::config::{
     load_app_settings, load_projects_registry, save_app_settings as persist_app_settings,
-    AppSettings, ProjectsRegistry, UpdateChannel,
+    AppSettings, ProjectEntry, ProjectsRegistry, UpdateChannel,
 };
 use crate::error::AppError;
 use crate::mcp::{McpUiRequestEvent, ResolveMcpUiRequest, ResolveMcpUiResult};
@@ -129,6 +129,46 @@ pub fn list_projects(
     services: State<'_, Arc<DesktopServices>>,
 ) -> Result<ProjectsRegistry, AppError> {
     load_projects_registry(services.config_paths.app_dir())
+}
+
+/// Opens a native cross-platform OS folder picker dialog, returning `Ok(None)` when cancelled.
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_directory(title: Option<String>) -> Result<Option<String>, AppError> {
+    let mut dialog = rfd::AsyncFileDialog::new();
+    if let Some(title_text) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        dialog = dialog.set_title(title_text);
+    }
+    let picked = dialog.pick_folder().await;
+    Ok(picked.map(|handle| {
+        crate::workflows::dashboard::strip_windows_extended_prefix(
+            &handle.path().display().to_string(),
+        )
+    }))
+}
+
+/// Validates an existing local Git repository folder, resolves its canonical root, detects its
+/// engine adapter (`UnrealAdapter` or `GenericGitAdapter`), deduplicates cleanly, persists
+/// atomically to `projects.json`, opens the project actor, and returns the [`ProjectEntry`].
+#[tauri::command]
+#[specta::specta]
+pub async fn add_existing_project(
+    path: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ProjectEntry, AppError> {
+    services.add_existing_project(&path).await
+}
+
+/// Shuts down the active project actor (if open), removes only the project entry from
+/// `projects.json` atomically without deleting or modifying any files on disk, and returns
+/// the updated [`ProjectsRegistry`].
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_project(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ProjectsRegistry, AppError> {
+    services.remove_project(&project_id).await
 }
 
 /// Collects aggregated read-only Dashboard summary data for a registered project.

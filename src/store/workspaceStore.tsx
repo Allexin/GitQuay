@@ -21,6 +21,7 @@ import {
   type CloneRepositoryResult,
   type CloneStage,
   type EngineAction,
+  type FileDiffResponse,
   type GitProgress,
   type Language,
   type LfsLocksResponse,
@@ -36,6 +37,7 @@ import {
   type ThemeMode,
   type TransactionStatusResponse,
   type UiLayout,
+  type UpdateCheckResult,
 } from "../bindings";
 import { detectInitialLocale, I18nProvider, MESSAGES, type Locale } from "../i18n";
 import { loadAppInfo } from "../lib/appInfo";
@@ -60,6 +62,11 @@ export type WorkspaceView =
   | "clone"
   | "scripts"
   | "settings";
+
+export type PendingBranchAction =
+  | "integrate-into-current"
+  | "integrate-current-into"
+  | "diff-with-branch";
 
 export interface TrackedOperation extends DiagnosticOperationSnapshot {
   titleKey?: string | null;
@@ -140,18 +147,24 @@ export interface McpPartialCommitState {
 }
 
 export interface WorkspaceInitialState {
+  appInfo?: AppInfo | null;
+  updateCheck?: UpdateCheckResult | null;
   locale?: Locale;
   settings?: Partial<AppSettings>;
   projects?: ProjectEntry[];
   activeProjectId?: string | null;
   dashboard?: ProjectDashboardResponse | null;
+  dashboardsByProject?: Record<string, ProjectDashboardResponse>;
   branchTree?: BranchTreeResponse | null;
+  branchTreesByProject?: Record<string, BranchTreeResponse>;
   myTasks?: TaskTrackerBranchItem[];
   trackerCapabilities?: TaskTrackerCapabilities | null;
   trackerConfigured?: boolean;
   lfsLocks?: LfsLocksResponse | null;
+  lfsLocksByProject?: Record<string, LfsLocksResponse>;
   lfsLocksError?: AppError | null;
   localChanges?: LocalChangesResponse | null;
+  initialFileDiffs?: Record<string, FileDiffResponse>;
   transactionStatus?: TransactionStatusResponse | null;
   activeView?: WorkspaceView;
   settingsSection?: string | null;
@@ -167,6 +180,12 @@ export interface WorkspaceContextValue {
   loading: boolean;
   appInfo: AppInfo | null;
   isDesktopRuntime: boolean;
+  updateCheck: UpdateCheckResult | null;
+  setUpdateCheck: (result: UpdateCheckResult | null) => void;
+  beginUpdateCheck: () => number;
+  commitUpdateCheck: (generation: number, result: UpdateCheckResult) => boolean;
+  isUpdateCheckCurrent: (generation: number) => boolean;
+  openSettingsTab: (tab: string) => void;
 
   // Settings, layout, theme, locale & load-error guard
   settings: AppSettings;
@@ -195,6 +214,11 @@ export interface WorkspaceContextValue {
   activeProjectId: string | null;
   activeProject: ProjectEntry | null;
   selectProject: (projectId: string) => void;
+  addingExistingProject: boolean;
+  addExistingProject: () => Promise<ProjectEntry | null>;
+  removingProjectId: string | null;
+  removeProject: (projectId: string) => Promise<boolean>;
+  openProjectFolder: (targetProjectId?: string) => Promise<void>;
 
   // Project-scoped Dashboard, Branch Tree & LFS Locks
   dashboard: ProjectDashboardResponse | null;
@@ -215,11 +239,15 @@ export interface WorkspaceContextValue {
   branchDiffTarget: string | null;
   openBranchDiff: (branchRef: string, targetProjectId?: string) => void;
   clearBranchDiffTarget: () => void;
+  pendingBranchAction: PendingBranchAction | null;
+  openBranchWorkflow: (action: PendingBranchAction, targetProjectId?: string) => void;
+  clearPendingBranchAction: (targetProjectId?: string) => void;
   lfsLocks: LfsLocksResponse | null;
   lfsLocksLoading: boolean;
   lfsLocksError: AppError | null;
   projectDataVersion: number;
   initialLocalChanges: LocalChangesResponse | null;
+  initialFileDiffs: Record<string, FileDiffResponse>;
   initialTransactionStatus: TransactionStatusResponse | null;
   refreshDashboard: (targetProjectId?: string) => Promise<void>;
   refreshLfsLocks: (targetProjectId?: string) => Promise<void>;
@@ -385,8 +413,37 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     applyThemeToDocument(initialState?.settings?.theme ?? DEFAULT_APP_SETTINGS.theme ?? "dark"),
   );
   const [loading, setLoading] = useState(true);
-  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(initialState?.appInfo ?? null);
   const [isDesktopRuntime, setIsDesktopRuntime] = useState(false);
+  const [updateCheck, setUpdateCheckState] = useState<UpdateCheckResult | null>(
+    initialState?.updateCheck ?? null,
+  );
+  const updateCheckGenRef = useRef(0);
+  const setUpdateCheck = useCallback((result: UpdateCheckResult | null) => {
+    updateCheckGenRef.current += 1;
+    setUpdateCheckState(result);
+  }, []);
+  const beginUpdateCheck = useCallback((): number => {
+    updateCheckGenRef.current += 1;
+    setUpdateCheckState(null);
+    return updateCheckGenRef.current;
+  }, []);
+  const commitUpdateCheck = useCallback((generation: number, result: UpdateCheckResult): boolean => {
+    if (
+      updateCheckGenRef.current !== generation ||
+      result.channel !== (settingsRef.current.updateChannel ?? "stable")
+    ) {
+      return false;
+    }
+    setUpdateCheckState(result);
+    return true;
+  }, []);
+  const isUpdateCheckCurrent = useCallback(
+    (generation: number): boolean => updateCheckGenRef.current === generation,
+    [],
+  );
+  const [addingExistingProject, setAddingExistingProject] = useState(false);
+  const [removingProjectId, setRemovingProjectId] = useState<string | null>(null);
 
   const [activeView, setActiveView] = useState<WorkspaceView>(
     initialState?.activeView ?? "dashboard",
@@ -429,11 +486,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   // Strictly project-scoped state maps so switching projects never leaks prior project state.
   const [dashboardsByProject, setDashboardsByProject] = useState<
     Record<string, ProjectDashboardResponse>
-  >(() =>
-    initialState?.dashboard
+  >(() => ({
+    ...(initialState?.dashboardsByProject ?? {}),
+    ...(initialState?.dashboard
       ? { [initialState.dashboard.projectId]: initialState.dashboard }
-      : {},
-  );
+      : {}),
+  }));
   const dashboardsByProjectRef = useRef(dashboardsByProject);
   dashboardsByProjectRef.current = dashboardsByProject;
 
@@ -443,11 +501,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
 
   const [branchTreesByProject, setBranchTreesByProject] = useState<
     Record<string, BranchTreeResponse>
-  >(() =>
-    initialState?.branchTree
+  >(() => ({
+    ...(initialState?.branchTreesByProject ?? {}),
+    ...(initialState?.branchTree
       ? { [initialState.branchTree.projectId]: initialState.branchTree }
-      : {},
-  );
+      : {}),
+  }));
 
   const [myTasksByProject, setMyTasksByProject] = useState<Record<string, TaskTrackerBranchItem[]>>(
     () => {
@@ -512,19 +571,26 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   const [branchDiffTargetByProject, setBranchDiffTargetByProject] = useState<
     Record<string, string | null>
   >({});
+  const [pendingBranchActionByProject, setPendingBranchActionByProject] = useState<
+    Record<string, PendingBranchAction | null>
+  >({});
 
   const [lfsByProject, setLfsByProject] = useState<Record<string, ProjectLfsState>>(() => {
-    const pid = initialState?.lfsLocks?.projectId ?? initialState?.dashboard?.projectId ?? null;
-    if (!pid || (!initialState?.lfsLocks && !initialState?.lfsLocksError)) {
-      return {};
+    const seeded: Record<string, ProjectLfsState> = {};
+    if (initialState?.lfsLocksByProject) {
+      for (const [key, data] of Object.entries(initialState.lfsLocksByProject)) {
+        seeded[key] = { data, loading: false, error: null };
+      }
     }
-    return {
-      [pid]: {
+    const pid = initialState?.lfsLocks?.projectId ?? initialState?.dashboard?.projectId ?? null;
+    if (pid && (initialState?.lfsLocks || initialState?.lfsLocksError)) {
+      seeded[pid] = {
         data: initialState?.lfsLocks ?? null,
         loading: false,
         error: initialState?.lfsLocksError ?? null,
-      },
-    };
+      };
+    }
+    return seeded;
   });
 
   // Per-project request sequence guards prevent stale/deferred IPC responses from overwriting newer state.
@@ -665,6 +731,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   const branchDiffTarget = activeProjectId
     ? (branchDiffTargetByProject[activeProjectId] ?? null)
     : null;
+  const pendingBranchAction = activeProjectId
+    ? (pendingBranchActionByProject[activeProjectId] ?? null)
+    : null;
   const currentLfsState = activeProjectId ? lfsByProject[activeProjectId] : undefined;
   const lfsLocks = currentLfsState?.data ?? null;
   const lfsLocksLoading = currentLfsState?.loading ?? false;
@@ -675,6 +744,16 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     (!activeProjectId || initialState.localChanges.projectId === activeProjectId)
       ? initialState.localChanges
       : null;
+  const initialFileDiffs = useMemo(
+    () =>
+      initialState?.initialFileDiffs &&
+      (!initialState?.localChanges ||
+        !activeProjectId ||
+        initialState.localChanges.projectId === activeProjectId)
+        ? initialState.initialFileDiffs
+        : {},
+    [activeProjectId, initialState?.initialFileDiffs, initialState?.localChanges],
+  );
   const initialTransactionStatus =
     initialState?.transactionStatus &&
     (!activeProjectId || initialState.transactionStatus.projectId === activeProjectId)
@@ -826,6 +905,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       }
       const baseConfirmed = confirmedSettingsRef.current;
       const nextSettings = updater(baseConfirmed);
+      if ((nextSettings.updateChannel ?? "stable") !== (baseConfirmed.updateChannel ?? "stable")) {
+        setUpdateCheck(null);
+      }
       settingsRef.current = nextSettings;
       setSettings(nextSettings);
       if (!isTauri()) {
@@ -859,7 +941,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         return false;
       }
     },
-    [pushError],
+    [pushError, setUpdateCheck],
   );
 
   const persistSettings = useCallback(
@@ -871,7 +953,11 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         if (settingsLockedRef.current && !options?.forceUnlock) {
           return Promise.resolve(false);
         }
-        const nextSettings = updater(confirmedSettingsRef.current);
+        const baseConfirmed = confirmedSettingsRef.current;
+        const nextSettings = updater(baseConfirmed);
+        if ((nextSettings.updateChannel ?? "stable") !== (baseConfirmed.updateChannel ?? "stable")) {
+          setUpdateCheck(null);
+        }
         confirmedSettingsRef.current = nextSettings;
         settingsRef.current = nextSettings;
         setSettings(nextSettings);
@@ -900,7 +986,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       });
       return firstPromise;
     },
-    [executeSingleSettingsWrite],
+    [executeSingleSettingsWrite, setUpdateCheck],
   );
 
   const loadSettingsFromBackend = useCallback(async (): Promise<boolean> => {
@@ -1059,7 +1145,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     [persistSettings],
   );
 
-  // Initial bootstrap: app info, settings, projects registry
+  const openSettingsTab = useCallback((tab: string) => {
+    setSettingsSection(tab);
+    setActiveView("settings");
+  }, []);
+
+  // Initial bootstrap: app info, settings, projects registry, and silent non-blocking update check
   useEffect(() => {
     let active = true;
 
@@ -1067,7 +1158,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       const infoResult = await loadAppInfo();
       if (!active) return;
 
-      setAppInfo(infoResult.info);
+      setAppInfo(infoResult.isDesktopRuntime ? infoResult.info : (initialState?.appInfo ?? infoResult.info));
       setIsDesktopRuntime(infoResult.isDesktopRuntime);
 
       if (infoResult.error) {
@@ -1080,6 +1171,30 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
 
       if (active) {
         setLoading(false);
+      }
+
+      // Silent non-blocking update check on desktop startup (offline/network errors are ignored).
+      // Invalidated immediately if the user switches channels or triggers any manual updater action.
+      if (active && infoResult.isDesktopRuntime && initialState?.updateCheck === undefined) {
+        const startupGen = ++updateCheckGenRef.current;
+        void (async () => {
+          try {
+            const res = await commands.checkForUpdates(null);
+            if (
+              active &&
+              updateCheckGenRef.current === startupGen &&
+              res.status === "ok" &&
+              res.data &&
+              typeof res.data === "object" &&
+              typeof res.data.updateAvailable === "boolean" &&
+              res.data.channel === (settingsRef.current.updateChannel ?? "stable")
+            ) {
+              setUpdateCheckState(res.data);
+            }
+          } catch {
+            // Silently ignore offline/network errors on startup.
+          }
+        })();
       }
     }
 
@@ -1921,6 +2036,168 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     setActiveProjectId(projectId);
   }, []);
 
+  const addExistingProject = useCallback(async (): Promise<ProjectEntry | null> => {
+    if (!isTauri()) {
+      return null;
+    }
+    setAddingExistingProject(true);
+    try {
+      const pickRes = await commands.pickDirectory(
+        MESSAGES[localeRef.current].projectAddExisting,
+      );
+      if (pickRes.status === "error") {
+        const normalized = normalizeIpcError(
+          pickRes.error,
+          "projects.pick_directory",
+          "pick_directory",
+        );
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+        return null;
+      }
+      if (!pickRes.data) {
+        return null;
+      }
+
+      const addRes = await commands.addExistingProject(pickRes.data);
+      if (addRes.status === "ok") {
+        const entry = addRes.data;
+        await loadProjectsFromBackend(entry.id);
+        setActiveView((curr) => (curr === "clone" ? "dashboard" : curr));
+        void refreshDashboard(entry.id);
+        return entry;
+      }
+
+      const normalized = normalizeIpcError(
+        addRes.error,
+        "projects.add_existing",
+        "add_existing_project",
+      );
+      pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      return null;
+    } catch (err: unknown) {
+      const normalized = normalizeIpcError(
+        err,
+        "projects.add_existing",
+        "add_existing_project",
+      );
+      pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      return null;
+    } finally {
+      setAddingExistingProject(false);
+    }
+  }, [loadProjectsFromBackend, pushError, refreshDashboard]);
+
+  const removeProject = useCallback(
+    async (projectId: string): Promise<boolean> => {
+      if (!projectId) return false;
+      setRemovingProjectId(projectId);
+      const cleanupLocalProjectCache = (nextProjects: ProjectEntry[]) => {
+        // Invalidate all in-flight async requests for the removed project so late responses
+        // can never publish state or push errors after removal.
+        dashboardReqSeqRef.current.set(
+          projectId,
+          (dashboardReqSeqRef.current.get(projectId) ?? 0) + 1,
+        );
+        lfsReqSeqRef.current.set(projectId, (lfsReqSeqRef.current.get(projectId) ?? 0) + 1);
+        tasksReqSeqRef.current.set(projectId, (tasksReqSeqRef.current.get(projectId) ?? 0) + 1);
+        invalidationGenRef.current.set(
+          projectId,
+          (invalidationGenRef.current.get(projectId) ?? 0) + 1,
+        );
+        inFlightTasksByProjectRef.current.delete(projectId);
+        lastTasksFetchedAtRef.current.delete(projectId);
+
+        const omitKey = <T,>(prev: Record<string, T>): Record<string, T> => {
+          if (!(projectId in prev)) return prev;
+          const next = { ...prev };
+          delete next[projectId];
+          return next;
+        };
+
+        setProjects(nextProjects);
+        setDashboardsByProject(omitKey);
+        setDashboardLoadingByProject(omitKey);
+        setBranchTreesByProject(omitKey);
+        setLfsByProject(omitKey);
+        setMyTasksByProject(omitKey);
+        setTrackerCapabilitiesByProject(omitKey);
+        setTrackerConfiguredByProject(omitKey);
+        setTrackerLoadingByProject(omitKey);
+        setTrackerErrorByProject(omitKey);
+        setTasksVersionByProject(omitKey);
+        setHistoryBranchTargetByProject(omitKey);
+        setBranchDiffTargetByProject(omitKey);
+        setPendingBranchActionByProject(omitKey);
+        setDataVersionByProject(omitKey);
+        clearLiveTransaction(projectId);
+        clearProjectStale(projectId);
+        // Purge all project-scoped errors and retry/recovery handlers for the removed project.
+        setErrors((prev) => prev.filter((entry) => entry.projectId !== projectId));
+        if (mcpPartialCommitRef.current?.projectId === projectId) {
+          setMcpPartialCommit(null);
+        }
+        setActiveProjectId((curr) => {
+          const next =
+            curr && curr !== projectId && nextProjects.some((p) => p.id === curr)
+              ? curr
+              : (nextProjects[0]?.id ?? null);
+          activeProjectIdRef.current = next;
+          return next;
+        });
+      };
+
+      try {
+        if (!isTauri()) {
+          const nextProjects = projects.filter((p) => p.id !== projectId);
+          cleanupLocalProjectCache(nextProjects);
+          return true;
+        }
+
+        const res = await commands.removeProject(projectId);
+        if (res.status === "ok") {
+          const nextProjects = res.data.projects ?? [];
+          cleanupLocalProjectCache(nextProjects);
+          return true;
+        }
+
+        const normalized = normalizeIpcError(res.error, "projects.remove", "remove_project");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+        return false;
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "projects.remove", "remove_project");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+        return false;
+      } finally {
+        setRemovingProjectId((curr) => (curr === projectId ? null : curr));
+      }
+    },
+    [clearLiveTransaction, clearProjectStale, projects, pushError, setMcpPartialCommit],
+  );
+
+  const openProjectFolder = useCallback(
+    async (targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId || !isTauri()) {
+        return;
+      }
+      try {
+        const res = await commands.revealInExplorer({ projectId, path: "." });
+        if (res.status === "error") {
+          const normalized = normalizeIpcError(
+            res.error,
+            "project.open_folder",
+            "reveal_in_explorer",
+          );
+          pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "project.open_folder", "reveal_in_explorer");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+      }
+    },
+    [pushError],
+  );
+
   const updateFromServer = useCallback(
     async (targetProjectId?: string) => {
       const projectId = targetProjectId ?? activeProjectIdRef.current;
@@ -2226,6 +2503,30 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     const projectId = activeProjectIdRef.current;
     if (!projectId) return;
     setBranchDiffTargetByProject((prev) => {
+      if (!prev[projectId]) return prev;
+      return { ...prev, [projectId]: null };
+    });
+  }, []);
+
+  const openBranchWorkflow = useCallback(
+    (action: PendingBranchAction, targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (projectId) {
+        if (projectId !== activeProjectIdRef.current) {
+          activeProjectIdRef.current = projectId;
+          setActiveProjectId(projectId);
+        }
+        setPendingBranchActionByProject((prev) => ({ ...prev, [projectId]: action }));
+      }
+      setActiveView("branches");
+    },
+    [],
+  );
+
+  const clearPendingBranchAction = useCallback((targetProjectId?: string) => {
+    const projectId = targetProjectId ?? activeProjectIdRef.current;
+    if (!projectId) return;
+    setPendingBranchActionByProject((prev) => {
       if (!prev[projectId]) return prev;
       return { ...prev, [projectId]: null };
     });
@@ -3251,6 +3552,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       loading,
       appInfo,
       isDesktopRuntime,
+      updateCheck,
+      setUpdateCheck,
+      beginUpdateCheck,
+      commitUpdateCheck,
+      isUpdateCheckCurrent,
+      openSettingsTab,
       settings,
       settingsLoadError,
       settingsLocked,
@@ -3275,6 +3582,11 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       activeProjectId,
       activeProject,
       selectProject,
+      addingExistingProject,
+      addExistingProject,
+      removingProjectId,
+      removeProject,
+      openProjectFolder,
       dashboard,
       dashboardLoading,
       dashboardStale,
@@ -3293,11 +3605,15 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       branchDiffTarget,
       openBranchDiff,
       clearBranchDiffTarget,
+      pendingBranchAction,
+      openBranchWorkflow,
+      clearPendingBranchAction,
       lfsLocks,
       lfsLocksLoading,
       lfsLocksError,
       projectDataVersion,
       initialLocalChanges,
+      initialFileDiffs,
       initialTransactionStatus,
       refreshDashboard,
       refreshLfsLocks,
@@ -3350,6 +3666,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       loading,
       appInfo,
       isDesktopRuntime,
+      updateCheck,
+      setUpdateCheck,
+      beginUpdateCheck,
+      commitUpdateCheck,
+      isUpdateCheckCurrent,
+      openSettingsTab,
       settings,
       settingsLoadError,
       settingsLocked,
@@ -3372,6 +3694,11 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       activeProjectId,
       activeProject,
       selectProject,
+      addingExistingProject,
+      addExistingProject,
+      removingProjectId,
+      removeProject,
+      openProjectFolder,
       dashboard,
       dashboardLoading,
       dashboardStale,
@@ -3390,11 +3717,15 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       branchDiffTarget,
       openBranchDiff,
       clearBranchDiffTarget,
+      pendingBranchAction,
+      openBranchWorkflow,
+      clearPendingBranchAction,
       lfsLocks,
       lfsLocksLoading,
       lfsLocksError,
       projectDataVersion,
       initialLocalChanges,
+      initialFileDiffs,
       initialTransactionStatus,
       refreshDashboard,
       refreshLfsLocks,

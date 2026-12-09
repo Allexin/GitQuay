@@ -7,36 +7,48 @@ function ClassicWireframePreview() {
   return (
     <div
       aria-hidden="true"
-      className="h-36 w-full rounded-lg border border-[var(--gq-border)] bg-[var(--gq-bg)] p-2 flex flex-col gap-1.5 overflow-hidden"
+      className="h-36 w-full rounded-lg border border-[var(--gq-border)] bg-[var(--gq-bg)] p-2 flex flex-col gap-1 overflow-hidden"
     >
-      {/* Top project tabs */}
-      <div className="flex items-center gap-1.5 border-b border-[var(--gq-border)] pb-1.5">
-        <span className="h-3 w-14 rounded bg-[var(--gq-accent-soft)] border border-[var(--gq-accent)]/40" />
-        <span className="h-3 w-12 rounded bg-[var(--gq-surface-subtle)]" />
-        <span className="h-3 w-12 rounded bg-[var(--gq-surface-subtle)]" />
+      {/* Single top tab strip + '+' + Settings */}
+      <div className="flex items-center justify-between gap-1 border-b border-[var(--gq-border)] pb-1">
+        <div className="flex items-center gap-1">
+          <span className="h-2.5 w-11 rounded-t bg-[var(--gq-accent-soft)] border border-[var(--gq-accent)]/40" />
+          <span className="h-2.5 w-9 rounded-t bg-[var(--gq-surface-subtle)]" />
+          <span className="h-2.5 w-3 rounded bg-[var(--gq-surface-subtle)]" />
+        </div>
+        <span className="h-2.5 w-8 rounded bg-[var(--gq-surface-subtle)]" />
       </div>
-      {/* Split view: Status+Actions | Branch tree */}
+      {/* 1-row project toolbar */}
+      <div className="h-3 rounded bg-[var(--gq-surface-elevated)] border border-[var(--gq-border)] px-1 flex items-center justify-between">
+        <span className="h-1.5 w-20 rounded bg-[var(--gq-surface-subtle)]" />
+        <div className="flex gap-0.5">
+          <span className="h-1.5 w-2 rounded bg-[var(--gq-accent)]/40" />
+          <span className="h-1.5 w-2 rounded bg-[var(--gq-surface-subtle)]" />
+          <span className="h-1.5 w-2 rounded bg-[var(--gq-surface-subtle)]" />
+        </div>
+      </div>
+      {/* 40/60 Split: Left Branch Tree | Right Metadata + Grouped Actions */}
       <div className="grid grid-cols-12 gap-1.5 flex-1 min-h-0">
-        <div className="col-span-7 rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] p-1.5 flex flex-col gap-1">
-          <div className="h-2.5 w-20 rounded bg-[var(--gq-surface-subtle)]" />
-          <div className="grid grid-cols-2 gap-1 mt-1">
-            <span className="h-4 rounded bg-[var(--gq-accent)]/25" />
-            <span className="h-4 rounded bg-[var(--gq-success-soft)]" />
-            <span className="h-4 rounded bg-[var(--gq-surface-subtle)]" />
-            <span className="h-4 rounded bg-[var(--gq-surface-subtle)]" />
-          </div>
+        <div className="col-span-5 rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] p-1 flex flex-col gap-1">
+          <div className="h-2 w-full rounded bg-[var(--gq-surface-elevated)] border border-[var(--gq-border)]" />
+          <div className="h-1.5 w-3/4 rounded bg-[var(--gq-accent-soft)]" />
+          <div className="h-1.5 w-full rounded bg-[var(--gq-surface-subtle)]" />
+          <div className="h-1.5 w-4/5 rounded bg-[var(--gq-surface-subtle)]" />
         </div>
-        <div className="col-span-5 rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] p-1.5 flex flex-col gap-1">
-          <div className="h-2 w-12 rounded bg-[var(--gq-accent-soft)]" />
-          <div className="h-2 w-full rounded bg-[var(--gq-surface-subtle)]" />
-          <div className="h-2 w-4/5 rounded bg-[var(--gq-surface-subtle)]" />
-          <div className="h-2 w-3/4 rounded bg-[var(--gq-surface-subtle)]" />
+        <div className="col-span-7 rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] p-1 flex flex-col gap-1">
+          <div className="h-2 w-full rounded bg-[var(--gq-surface-elevated)]" />
+          <div className="h-3 w-full rounded bg-[var(--gq-accent)]/30" />
+          <div className="h-2.5 w-full rounded bg-[var(--gq-warning-soft)]" />
+          <div className="h-2.5 w-full rounded bg-[var(--gq-success-soft)]" />
         </div>
       </div>
-      {/* Console bar */}
-      <div className="h-3.5 rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-1.5 flex items-center gap-1">
-        <span className="h-1.5 w-1.5 rounded-full bg-[var(--gq-success)]" />
-        <span className="h-1.5 w-16 rounded bg-[var(--gq-surface-subtle)]" />
+      {/* Bottom status bar with version on right */}
+      <div className="h-3 rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-1.5 flex items-center justify-between">
+        <div className="flex items-center gap-1">
+          <span className="h-1.5 w-1.5 rounded-full bg-[var(--gq-success)]" />
+          <span className="h-1.5 w-12 rounded bg-[var(--gq-surface-subtle)]" />
+        </div>
+        <span className="h-1.5 w-8 rounded bg-[var(--gq-accent-soft)]" />
       </div>
     </div>
   );
@@ -86,7 +98,7 @@ function ModernWireframePreview() {
 
 export function FirstLaunchLayoutPicker() {
   const { t } = useI18n();
-  const { appInfo, isDesktopRuntime, setLayout } = useWorkspace();
+  const { appInfo, setLayout } = useWorkspace();
 
   const handleSelect = (choice: UiLayout) => {
     void setLayout(choice);
@@ -114,10 +126,6 @@ export function FirstLaunchLayoutPicker() {
                   </span>
                 )}
               </div>
-              <p className="text-xs text-[var(--gq-text-muted)]">
-                {isDesktopRuntime ? t.runtimeDesktop : t.runtimeBrowser}
-                {appInfo ? ` · ${appInfo.os} / ${appInfo.arch}` : ""}
-              </p>
             </div>
           </div>
           <ThemeAndLocaleControls />

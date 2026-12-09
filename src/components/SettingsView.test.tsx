@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type {
@@ -388,8 +388,9 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
     // Tab 4: Updates (Stable -> QA)
     fireEvent.click(screen.getByTestId("settings-tab-updates"));
     await waitFor(() => {
-      expect(screen.getByTestId("settings-panel-updates")).toBeInTheDocument();
-      expect(screen.getByText("v0.1.0")).toBeInTheDocument();
+      const updatesPanel = screen.getByTestId("settings-panel-updates");
+      expect(updatesPanel).toBeInTheDocument();
+      expect(within(updatesPanel).getByText("v0.1.0")).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByTestId("settings-channel-qa").querySelector("input")!);

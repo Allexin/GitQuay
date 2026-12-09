@@ -200,6 +200,16 @@ describe("Application Shell, Autostart, Tray, Exit Guard & Signed Updater", () =
       if (cmd === "list_lfs_locks") return makeLfsLocks();
       if (cmd === "check_for_updates") {
         const ch = (args as { channel: "stable" | "qa" | null }).channel;
+        if (ch === null) {
+          // Silent non-blocking startup check
+          return {
+            channel: "stable",
+            endpoint: "https://github.com/Allexin/GitQuay/releases/latest/download/latest.json",
+            currentVersion: "0.1.0",
+            updateAvailable: false,
+            signaturePolicy: "Ed25519 (minisign)",
+          };
+        }
         checkedChannels.push(ch);
         return new Promise<UpdateCheckResult>((resolve) => {
           resolveCheck = resolve;
@@ -423,7 +433,7 @@ describe("Application Shell, Autostart, Tray, Exit Guard & Signed Updater", () =
     let installCallCount = 0;
     let resolveSecondCheck!: (result: UpdateCheckResult) => void;
 
-    vi.mocked(invoke).mockImplementation(async (cmd) => {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd === "get_app_info") {
         return { name: "GitQuay", version: "0.1.0", os: "windows", arch: "x86_64" };
       }
@@ -434,6 +444,17 @@ describe("Application Shell, Autostart, Tray, Exit Guard & Signed Updater", () =
       if (cmd === "list_branch_tree") return makeBranchTree();
       if (cmd === "list_lfs_locks") return makeLfsLocks();
       if (cmd === "check_for_updates") {
+        const ch = (args as { channel: "stable" | "qa" | null }).channel;
+        if (ch === null) {
+          // Silent non-blocking startup check
+          return {
+            channel: "qa",
+            endpoint: "https://github.com/Allexin/GitQuay/releases/download/qa/latest.json",
+            currentVersion: "0.1.0",
+            updateAvailable: false,
+            signaturePolicy: "Ed25519 (minisign)",
+          };
+        }
         checkCallCount += 1;
         if (checkCallCount === 1) {
           return {
