@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   deriveWixInstallerVersion,
@@ -437,5 +438,23 @@ describe("generate-update-manifest.mjs (Signed Release Manifest, WiX QA MSI & Ed
         pubkey: keyA.pubKeyB64,
       }),
     ).toThrow(/Missing required signed artifact.*deb/i);
+  });
+
+  it("ensures .github/workflows/release.yml restricts $BUNDLE_DIR find commands to -maxdepth 2 and excludes linuxdeploy* helpers", () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const workflowPath = path.join(repoRoot, ".github", "workflows", "release.yml");
+    const workflow = fs.readFileSync(workflowPath, "utf8");
+
+    const findCommands = workflow.match(/find "\$BUNDLE_DIR"[\s\S]*?-print0/g) ?? [];
+    expect(findCommands).toHaveLength(2);
+
+    for (const cmd of findCommands) {
+      expect(cmd).toContain("-maxdepth 2");
+      expect(cmd).not.toContain("-maxdepth 3");
+      expect(cmd).toContain('! -name "linuxdeploy*"');
+    }
+
+    expect(findCommands[0]).toContain('-name "*.AppImage"');
+    expect(findCommands[1]).toContain('-name "*.sig"');
   });
 });

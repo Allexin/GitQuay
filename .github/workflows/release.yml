@@ -237,7 +237,7 @@ jobs:
             if [[ ! -f "${artifact}.sig" ]]; then
               pnpm exec tauri signer sign --private-key "${TAURI_SIGNING_PRIVATE_KEY}" "${SIGNER_ARGS[@]}" "${artifact}"
             fi
-          done < <(find "$BUNDLE_DIR" -maxdepth 3 -type f \( -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" \) -print0)
+          done < <(find "$BUNDLE_DIR" -maxdepth 2 -type f ! -name "linuxdeploy*" \( -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" \) -print0)
 
       - name: Collect release & updater artifacts with unique platform filenames
         shell: bash
@@ -267,7 +267,7 @@ jobs:
               fi
             fi
             cp -v "$file" "${OUT_DIR}/${base}"
-          done < <(find "$BUNDLE_DIR" -maxdepth 3 -type f \( \
+          done < <(find "$BUNDLE_DIR" -maxdepth 2 -type f ! -name "linuxdeploy*" \( \
             -name "*.exe" -o -name "*.msi" -o -name "*.dmg" -o \
             -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o \
             -name "*.tar.gz" -o -name "*.zip" -o -name "*.sig" \
