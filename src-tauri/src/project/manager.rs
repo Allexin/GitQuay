@@ -141,6 +141,16 @@ impl ProjectHandle {
         self.core.active_background_count()
     }
 
+    /// Returns the last known remote connectivity state (`None` if not yet polled).
+    pub fn last_online(&self) -> Option<bool> {
+        self.core.last_online()
+    }
+
+    /// Cancels all currently running background read-only operations.
+    pub fn cancel_all_background(&self) {
+        self.core.cancel_all_background();
+    }
+
     /// Executes an exclusive mutation on the Mutation Lane (max 1 active).
     pub async fn run_mutation<F, Fut, T>(
         &self,

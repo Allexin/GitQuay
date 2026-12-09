@@ -1,0 +1,2216 @@
+import { isTauri } from "@tauri-apps/api/core";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  commands,
+  events,
+  type AppError,
+  type AppInfo,
+  type AppSettings,
+  type BranchTreeResponse,
+  type CloneProgressEvent,
+  type EngineAction,
+  type Language,
+  type LfsLocksResponse,
+  type OperationProgressEvent,
+  type OperationStatus,
+  type ProjectDashboardResponse,
+  type ProjectEntry,
+  type RecoveryAction,
+  type ThemeMode,
+  type UiLayout,
+} from "../bindings";
+import { detectInitialLocale, I18nProvider, MESSAGES, type Locale } from "../i18n";
+import { loadAppInfo } from "../lib/appInfo";
+import {
+  buildDiagnosticBundle,
+  copyTextToClipboard,
+  redactSecrets,
+  type DiagnosticLogSnapshot,
+  type DiagnosticOperationSnapshot,
+} from "../lib/diagnostics";
+import { normalizeIpcError } from "../lib/errors";
+import { applyThemeToDocument, type ResolvedTheme } from "../lib/theme";
+
+export type WorkspaceView =
+  | "dashboard"
+  | "changes"
+  | "branches"
+  | "history"
+  | "world-partition"
+  | "scripts"
+  | "settings";
+
+export interface TrackedOperation extends DiagnosticOperationSnapshot {
+  titleKey?: string | null;
+  phaseKey?: string | null;
+  messageKey?: string | null;
+  messageParams?: Partial<Record<string, string>>;
+  cancellable: boolean;
+  kind: "project" | "clone";
+  stopping?: boolean;
+}
+
+export interface StructuredErrorEntry {
+  id: string;
+  error: AppError;
+  isFallback: boolean;
+  createdAt: string;
+  projectId: string | null;
+  transactionId?: string | null;
+  retryHandler?: () => Promise<void> | void;
+}
+
+export interface ProjectLfsState {
+  data: LfsLocksResponse | null;
+  loading: boolean;
+  error: AppError | null;
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  version: 1,
+  theme: "dark",
+  language: "en",
+  uiLayout: null,
+  externalTools: {
+    diffTool: null,
+    mergeTool: null,
+    textEditor: null,
+  },
+  gitPathOverride: null,
+  remotePollIntervalSecs: 60,
+  autoRegenSln: true,
+  autoPrefixCommitMessage: true,
+  branchUserHandle: null,
+  lfsAutoUnlockOnCommit: false,
+  lfsAutoUnlockOnRevert: false,
+  tray: {
+    minimizeToTray: false,
+    startMinimized: false,
+    autostart: false,
+  },
+  updateChannel: "stable",
+};
+
+export interface WorkspaceInitialState {
+  locale?: Locale;
+  settings?: Partial<AppSettings>;
+  projects?: ProjectEntry[];
+  activeProjectId?: string | null;
+  dashboard?: ProjectDashboardResponse | null;
+  branchTree?: BranchTreeResponse | null;
+  lfsLocks?: LfsLocksResponse | null;
+  lfsLocksError?: AppError | null;
+  activeView?: WorkspaceView;
+  settingsSection?: string | null;
+  errors?: StructuredErrorEntry[];
+  operations?: TrackedOperation[];
+  logs?: DiagnosticLogSnapshot[];
+  drawerOpen?: boolean;
+}
+
+export interface WorkspaceContextValue {
+  // App & shell metadata
+  loading: boolean;
+  appInfo: AppInfo | null;
+  isDesktopRuntime: boolean;
+
+  // Settings, layout, theme, locale & load-error guard
+  settings: AppSettings;
+  settingsLoadError: AppError | null;
+  settingsLocked: boolean;
+  retryLoadSettings: () => Promise<void>;
+  resetSettingsToDefaults: () => Promise<void>;
+  projectsLoadError: AppError | null;
+  retryLoadProjects: () => Promise<void>;
+  layout: UiLayout | null;
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  locale: Locale;
+  setLayout: (layout: UiLayout | null) => Promise<void>;
+  setThemeMode: (theme: ThemeMode) => Promise<void>;
+  setLocale: (locale: Locale) => Promise<void>;
+
+  // Navigation & Projects (shared across Classic & Modern layouts)
+  activeView: WorkspaceView;
+  setActiveView: (view: WorkspaceView) => void;
+  settingsSection: string | null;
+  setSettingsSection: (section: string | null) => void;
+  projects: ProjectEntry[];
+  activeProjectId: string | null;
+  activeProject: ProjectEntry | null;
+  selectProject: (projectId: string) => void;
+
+  // Project-scoped Dashboard, Branch Tree & LFS Locks
+  dashboard: ProjectDashboardResponse | null;
+  dashboardLoading: boolean;
+  dashboardStale: boolean;
+  branchTree: BranchTreeResponse | null;
+  lfsLocks: LfsLocksResponse | null;
+  lfsLocksLoading: boolean;
+  lfsLocksError: AppError | null;
+  refreshDashboard: (targetProjectId?: string) => Promise<void>;
+  refreshLfsLocks: (targetProjectId?: string) => Promise<void>;
+
+  // Primary Dashboard & Inline Edit Actions (explicitly project-scoped)
+  updateFromServer: (targetProjectId?: string) => Promise<void>;
+  sendToServer: (targetProjectId?: string) => Promise<void>;
+  integrateBranch: () => void;
+  openSwitchBranch: () => void;
+  saveUserEmail: (email: string, targetProjectId?: string) => Promise<boolean>;
+  saveRemoteUrl: (
+    remoteUrl: string,
+    remoteName?: string | null,
+    targetProjectId?: string,
+  ) => Promise<boolean>;
+  runAdapterAction: (action: EngineAction, targetProjectId?: string) => Promise<void>;
+  toggleFavoriteBranch: (branchName: string, targetProjectId?: string) => Promise<void>;
+  quickSwitchBranch: (targetRef: string, targetProjectId?: string) => Promise<void>;
+
+  // Recovery & Error Management (explicitly project- and transaction-scoped)
+  errors: StructuredErrorEntry[];
+  pushError: (
+    error: AppError,
+    options?: {
+      isFallback?: boolean;
+      projectId?: string | null;
+      transactionId?: string | null;
+      retryHandler?: () => Promise<void> | void;
+    },
+  ) => void;
+  dismissError: (id: string) => void;
+  rollbackTransaction: (transactionId?: string | null, targetProjectId?: string) => Promise<void>;
+  resumeTransaction: (targetProjectId?: string) => Promise<void>;
+  markTransactionResolved: (transactionId: string, targetProjectId?: string) => Promise<void>;
+  abortExternalGitState: (targetProjectId?: string) => Promise<void>;
+  executeRecoveryAction: (action: RecoveryAction, entry: StructuredErrorEntry) => Promise<void>;
+  recoveryBusy: boolean;
+
+  // Operation Progress & Diagnostics Drawer
+  operations: TrackedOperation[];
+  logs: DiagnosticLogSnapshot[];
+  drawerOpen: boolean;
+  setDrawerOpen: (open: boolean) => void;
+  toggleDrawer: () => void;
+  applyOperationProgress: (event: OperationProgressEvent) => void;
+  stopOperation: (operationId: string) => Promise<void>;
+  clearFinishedOperations: () => void;
+  copyDiagnosticBundle: (extraError?: AppError) => Promise<boolean>;
+  diagnosticBundleCopied: boolean;
+}
+
+const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+
+let nextIdSeq = 1;
+function makeId(prefix: string): string {
+  nextIdSeq += 1;
+  return `${prefix}-${Date.now()}-${nextIdSeq}`;
+}
+
+function mapCloneStageToStatus(stage: CloneProgressEvent["stage"]): OperationStatus {
+  switch (stage) {
+    case "COMPLETED":
+      return "COMPLETED";
+    case "CANCELLED":
+      return "CANCELLED";
+    case "FAILED":
+      return "FAILED";
+    default:
+      return "RUNNING";
+  }
+}
+
+function mapCloneStageToPhaseKey(stage: CloneProgressEvent["stage"]): string {
+  switch (stage) {
+    case "PREPARING":
+      return "phase.preparing";
+    case "CLONING":
+      return "phase.cloning";
+    case "CONFIGURING":
+      return "phase.configuring";
+    case "DETECTING_PROJECT":
+      return "phase.detecting_project";
+    case "COMPLETED":
+      return "phase.completed";
+    case "CANCELLED":
+      return "phase.cancelled";
+    case "FAILED":
+      return "phase.failed";
+  }
+}
+
+export interface WorkspaceProviderProps {
+  initialState?: WorkspaceInitialState;
+  children: ReactNode;
+}
+
+export function WorkspaceProvider({ initialState, children }: WorkspaceProviderProps) {
+  const initialLocaleValue: Locale =
+    initialState?.locale ?? initialState?.settings?.language ?? detectInitialLocale();
+
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...DEFAULT_APP_SETTINGS,
+    ...initialState?.settings,
+    language: initialLocaleValue as Language,
+  }));
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+
+  const [settingsLoadError, setSettingsLoadError] = useState<AppError | null>(null);
+  const [settingsLocked, setSettingsLocked] = useState(false);
+  const settingsLockedRef = useRef(false);
+  settingsLockedRef.current = settingsLocked;
+
+  const [projectsLoadError, setProjectsLoadError] = useState<AppError | null>(null);
+
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
+    applyThemeToDocument(initialState?.settings?.theme ?? DEFAULT_APP_SETTINGS.theme ?? "dark"),
+  );
+  const [loading, setLoading] = useState(true);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [isDesktopRuntime, setIsDesktopRuntime] = useState(false);
+
+  const [activeView, setActiveView] = useState<WorkspaceView>(
+    initialState?.activeView ?? "dashboard",
+  );
+  const [settingsSection, setSettingsSection] = useState<string | null>(
+    initialState?.settingsSection ?? null,
+  );
+  const [projects, setProjects] = useState<ProjectEntry[]>(initialState?.projects ?? []);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(
+    initialState?.activeProjectId ?? initialState?.projects?.[0]?.id ?? null,
+  );
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+
+  // Strictly project-scoped state maps so switching projects never leaks prior project state.
+  const [dashboardsByProject, setDashboardsByProject] = useState<
+    Record<string, ProjectDashboardResponse>
+  >(() =>
+    initialState?.dashboard
+      ? { [initialState.dashboard.projectId]: initialState.dashboard }
+      : {},
+  );
+  const dashboardsByProjectRef = useRef(dashboardsByProject);
+  dashboardsByProjectRef.current = dashboardsByProject;
+
+  const [dashboardLoadingByProject, setDashboardLoadingByProject] = useState<
+    Record<string, boolean>
+  >({});
+
+  const [branchTreesByProject, setBranchTreesByProject] = useState<
+    Record<string, BranchTreeResponse>
+  >(() =>
+    initialState?.branchTree
+      ? { [initialState.branchTree.projectId]: initialState.branchTree }
+      : {},
+  );
+
+  const [lfsByProject, setLfsByProject] = useState<Record<string, ProjectLfsState>>(() => {
+    const pid = initialState?.lfsLocks?.projectId ?? initialState?.dashboard?.projectId ?? null;
+    if (!pid || (!initialState?.lfsLocks && !initialState?.lfsLocksError)) {
+      return {};
+    }
+    return {
+      [pid]: {
+        data: initialState?.lfsLocks ?? null,
+        loading: false,
+        error: initialState?.lfsLocksError ?? null,
+      },
+    };
+  });
+
+  // Per-project request sequence guards prevent stale/deferred IPC responses from overwriting newer state.
+  const dashboardReqSeqRef = useRef<Map<string, number>>(new Map());
+  const lfsReqSeqRef = useRef<Map<string, number>>(new Map());
+  // Monotonic per-project invalidation generation bumped on every markProjectStale so an
+  // already in-flight refresh started before an invalidation can never publish stale data or
+  // clear the stale flag when its deferred promises resolve.
+  const invalidationGenRef = useRef<Map<string, number>>(new Map());
+  // Tracks cached projects whose snapshot is stale (pending or failed refresh after a background update).
+  // Kept in both state (so RecoveryBanner disables stale controls) and ref (for synchronous checks).
+  const [staleByProject, setStaleByProject] = useState<Record<string, boolean>>({});
+  const staleByProjectRef = useRef<Record<string, boolean>>({});
+
+  const markProjectStale = useCallback((projectId: string) => {
+    const nextGen = (invalidationGenRef.current.get(projectId) ?? 0) + 1;
+    invalidationGenRef.current.set(projectId, nextGen);
+    if (!staleByProjectRef.current[projectId]) {
+      staleByProjectRef.current = { ...staleByProjectRef.current, [projectId]: true };
+    }
+    setStaleByProject((prev) => (prev[projectId] ? prev : { ...prev, [projectId]: true }));
+  }, []);
+
+  const clearProjectStale = useCallback((projectId: string) => {
+    if (staleByProjectRef.current[projectId]) {
+      const next = { ...staleByProjectRef.current };
+      delete next[projectId];
+      staleByProjectRef.current = next;
+    }
+    setStaleByProject((prev) => {
+      if (!prev[projectId]) return prev;
+      const next = { ...prev };
+      delete next[projectId];
+      return next;
+    });
+  }, []);
+
+  const [errors, setErrors] = useState<StructuredErrorEntry[]>(initialState?.errors ?? []);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [operations, setOperations] = useState<TrackedOperation[]>(
+    initialState?.operations ?? [],
+  );
+  const operationsRef = useRef(operations);
+  operationsRef.current = operations;
+
+  const [logs, setLogs] = useState<DiagnosticLogSnapshot[]>(initialState?.logs ?? []);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(initialState?.drawerOpen ?? false);
+  const [diagnosticBundleCopied, setDiagnosticBundleCopied] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const locale: Locale = settings.language ?? "en";
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
+  const layout: UiLayout | null = settings.uiLayout ?? null;
+  const themeMode: ThemeMode = settings.theme ?? "dark";
+
+  const dashboard = activeProjectId ? (dashboardsByProject[activeProjectId] ?? null) : null;
+  const dashboardLoading = activeProjectId
+    ? Boolean(dashboardLoadingByProject[activeProjectId])
+    : false;
+  const dashboardStale = activeProjectId ? Boolean(staleByProject[activeProjectId]) : false;
+  const branchTree = activeProjectId ? (branchTreesByProject[activeProjectId] ?? null) : null;
+  const currentLfsState = activeProjectId ? lfsByProject[activeProjectId] : undefined;
+  const lfsLocks = currentLfsState?.data ?? null;
+  const lfsLocksLoading = currentLfsState?.loading ?? false;
+  const lfsLocksError = currentLfsState?.error ?? null;
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  useEffect(() => {
+    const effective = applyThemeToDocument(themeMode);
+    setResolvedTheme(effective);
+  }, [themeMode]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const appendLog = useCallback(
+    (level: DiagnosticLogSnapshot["level"], text: string, operationId: string | null = null) => {
+      setLogs((prev) => [
+        ...prev.slice(-199),
+        {
+          id: makeId("log"),
+          timestamp: new Date().toISOString(),
+          operationId,
+          level,
+          text: redactSecrets(text),
+        },
+      ]);
+    },
+    [],
+  );
+
+  const pushError = useCallback(
+    (
+      error: AppError,
+      options?: {
+        isFallback?: boolean;
+        projectId?: string | null;
+        transactionId?: string | null;
+        retryHandler?: () => Promise<void> | void;
+      },
+    ) => {
+      const originProjectId =
+        options && "projectId" in options
+          ? (options.projectId ?? null)
+          : activeProjectIdRef.current;
+      // Never infer transactionId from the currently cached dashboard: if an earlier operation's
+      // error arrives after the dashboard advances to a newer transaction, falling back to the
+      // cache would bind the old error to the newer transaction. Unscoped errors remain unscoped.
+      const originTxId = options?.transactionId ?? null;
+
+      const entry: StructuredErrorEntry = {
+        id: makeId("err"),
+        error,
+        isFallback: options?.isFallback ?? false,
+        createdAt: new Date().toISOString(),
+        projectId: originProjectId,
+        transactionId: originTxId,
+        retryHandler: options?.retryHandler,
+      };
+      setErrors((prev) => [entry, ...prev.slice(0, 9)]);
+      appendLog("error", `[${error.stage}] ${error.title}: ${error.message}`);
+    },
+    [appendLog],
+  );
+
+  const dismissError = useCallback((id: string) => {
+    setErrors((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const applyOperationProgress = useCallback((event: OperationProgressEvent) => {
+    const sanitizedMessage = event.message ? redactSecrets(event.message) : null;
+    const sanitizedLog = event.logLine ? redactSecrets(event.logLine) : null;
+    const sanitizedParams: Partial<Record<string, string>> = {};
+    if (event.messageParams) {
+      for (const [k, v] of Object.entries(event.messageParams)) {
+        if (typeof v === "string") {
+          sanitizedParams[k] = redactSecrets(v);
+        }
+      }
+    }
+
+    setOperations((prev) => {
+      const existingIdx = prev.findIndex((op) => op.id === event.operationId);
+      const existing = existingIdx >= 0 ? prev[existingIdx] : undefined;
+      const isTerminal = event.status !== "RUNNING";
+      const next: TrackedOperation = {
+        id: event.operationId,
+        projectId: event.projectId ?? existing?.projectId ?? null,
+        title: redactSecrets(event.title),
+        titleKey: event.titleKey ?? existing?.titleKey ?? null,
+        stage: event.stage,
+        phase: event.phase ? redactSecrets(event.phase) : null,
+        phaseKey: event.phaseKey ?? null,
+        percent: event.percent ?? null,
+        message: sanitizedMessage,
+        messageKey: event.messageKey ?? null,
+        messageParams: sanitizedParams,
+        status: event.status,
+        cancellable: isTerminal ? false : event.cancellable,
+        kind: event.stage.startsWith("clone") ? "clone" : (existing?.kind ?? "project"),
+        updatedAt: event.timestamp,
+        stopping: isTerminal ? false : (existing?.stopping ?? false),
+      };
+      if (existingIdx >= 0) {
+        const updated = [...prev];
+        updated[existingIdx] = next;
+        return updated;
+      }
+      return [next, ...prev.slice(0, 19)];
+    });
+
+    if (sanitizedLog) {
+      setLogs((prev) => [
+        ...prev.slice(-199),
+        {
+          id: makeId("log"),
+          timestamp: event.timestamp,
+          operationId: event.operationId,
+          level:
+            event.status === "FAILED"
+              ? "error"
+              : event.status === "CANCELLED"
+                ? "warn"
+                : "info",
+          text: sanitizedLog,
+        },
+      ]);
+    }
+  }, []);
+
+  const persistSettings = useCallback(
+    async (updater: (current: AppSettings) => AppSettings, options?: { forceUnlock?: boolean }) => {
+      if (settingsLockedRef.current && !options?.forceUnlock) {
+        return;
+      }
+      const nextSettings = updater(settingsRef.current);
+      settingsRef.current = nextSettings;
+      setSettings(nextSettings);
+      if (!isTauri()) {
+        return;
+      }
+      try {
+        const result = await commands.saveAppSettings(nextSettings);
+        if (result.status === "error") {
+          const normalized = normalizeIpcError(
+            result.error,
+            "settings.save",
+            "save_app_settings",
+          );
+          pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "settings.save", "save_app_settings");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      }
+    },
+    [pushError],
+  );
+
+  const loadSettingsFromBackend = useCallback(async (): Promise<boolean> => {
+    if (!isTauri()) {
+      return true;
+    }
+    try {
+      const settingsRes = await commands.getAppSettings();
+      if (settingsRes.status === "ok") {
+        const merged: AppSettings = {
+          ...settingsRes.data,
+          language:
+            initialState?.locale ??
+            settingsRes.data.language ??
+            settingsRef.current.language ??
+            "en",
+          ...initialState?.settings,
+        };
+        settingsRef.current = merged;
+        setSettings(merged);
+        setSettingsLoadError(null);
+        setSettingsLocked(false);
+        settingsLockedRef.current = false;
+        return true;
+      }
+      const normalized = normalizeIpcError(
+        settingsRes.error,
+        "settings.load",
+        "get_app_settings",
+      );
+      setSettingsLoadError(normalized.error);
+      setSettingsLocked(true);
+      settingsLockedRef.current = true;
+      pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      return false;
+    } catch (err: unknown) {
+      const normalized = normalizeIpcError(err, "settings.load", "get_app_settings");
+      setSettingsLoadError(normalized.error);
+      setSettingsLocked(true);
+      settingsLockedRef.current = true;
+      pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      return false;
+    }
+  }, [initialState?.locale, initialState?.settings, pushError]);
+
+  const loadProjectsFromBackend = useCallback(async (): Promise<boolean> => {
+    if (!isTauri()) {
+      return true;
+    }
+    try {
+      const projectsRes = await commands.listProjects();
+      if (projectsRes.status === "ok") {
+        const loadedProjects = projectsRes.data.projects ?? [];
+        setProjects(loadedProjects);
+        setProjectsLoadError(null);
+        setActiveProjectId((curr) => {
+          if (curr && loadedProjects.some((p) => p.id === curr)) {
+            return curr;
+          }
+          return loadedProjects[0]?.id ?? null;
+        });
+        return true;
+      }
+      const normalized = normalizeIpcError(projectsRes.error, "projects.load", "list_projects");
+      setProjectsLoadError(normalized.error);
+      pushError(normalized.error, {
+        isFallback: normalized.isFallback,
+        projectId: null,
+        retryHandler: () => {
+          void loadProjectsFromBackend();
+        },
+      });
+      return false;
+    } catch (err: unknown) {
+      const normalized = normalizeIpcError(err, "projects.load", "list_projects");
+      setProjectsLoadError(normalized.error);
+      pushError(normalized.error, {
+        isFallback: normalized.isFallback,
+        projectId: null,
+        retryHandler: () => {
+          void loadProjectsFromBackend();
+        },
+      });
+      return false;
+    }
+  }, [pushError]);
+
+  const retryLoadSettings = useCallback(async () => {
+    await loadSettingsFromBackend();
+  }, [loadSettingsFromBackend]);
+
+  const resetSettingsToDefaults = useCallback(async () => {
+    setSettingsLoadError(null);
+    setSettingsLocked(false);
+    settingsLockedRef.current = false;
+    await persistSettings(
+      () => ({
+        ...DEFAULT_APP_SETTINGS,
+        language: localeRef.current,
+      }),
+      { forceUnlock: true },
+    );
+  }, [persistSettings]);
+
+  const retryLoadProjects = useCallback(async () => {
+    await loadProjectsFromBackend();
+  }, [loadProjectsFromBackend]);
+
+  const setLayout = useCallback(
+    async (nextLayout: UiLayout | null) => {
+      await persistSettings((curr) => ({ ...curr, uiLayout: nextLayout }));
+    },
+    [persistSettings],
+  );
+
+  const setThemeMode = useCallback(
+    async (nextTheme: ThemeMode) => {
+      await persistSettings((curr) => ({ ...curr, theme: nextTheme }));
+    },
+    [persistSettings],
+  );
+
+  const setLocale = useCallback(
+    async (nextLocale: Locale) => {
+      await persistSettings((curr) => ({ ...curr, language: nextLocale }));
+    },
+    [persistSettings],
+  );
+
+  // Initial bootstrap: app info, settings, projects registry
+  useEffect(() => {
+    let active = true;
+
+    async function bootstrap() {
+      const infoResult = await loadAppInfo();
+      if (!active) return;
+
+      setAppInfo(infoResult.info);
+      setIsDesktopRuntime(infoResult.isDesktopRuntime);
+
+      if (infoResult.error) {
+        pushError(infoResult.error, { isFallback: infoResult.isFallbackError, projectId: null });
+      }
+
+      if (infoResult.isDesktopRuntime) {
+        await Promise.all([loadSettingsFromBackend(), loadProjectsFromBackend()]);
+      }
+
+      if (active) {
+        setLoading(false);
+      }
+    }
+
+    void bootstrap();
+    return () => {
+      active = false;
+    };
+    // Run once on mount; initialState overrides are intended for initial boot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const refreshLfsLocks = useCallback(async (targetProjectId?: string) => {
+    const projectId = targetProjectId ?? activeProjectIdRef.current;
+    if (!projectId || !isTauri()) {
+      return;
+    }
+
+    const seq = (lfsReqSeqRef.current.get(projectId) ?? 0) + 1;
+    lfsReqSeqRef.current.set(projectId, seq);
+
+    setLfsByProject((prev) => ({
+      ...prev,
+      [projectId]: {
+        data: prev[projectId]?.data ?? null,
+        loading: true,
+        error: prev[projectId]?.error ?? null,
+      },
+    }));
+
+    try {
+      const res = await commands.listLfsLocks({
+        projectId,
+        verify: true,
+      });
+      if (lfsReqSeqRef.current.get(projectId) !== seq) {
+        return;
+      }
+      if (res.status === "ok") {
+        setLfsByProject((prev) => ({
+          ...prev,
+          [projectId]: {
+            data: res.data,
+            loading: false,
+            error: null,
+          },
+        }));
+      } else {
+        const normalized = normalizeIpcError(res.error, "lfs.locks.list", "list_lfs_locks");
+        setLfsByProject((prev) => ({
+          ...prev,
+          [projectId]: {
+            data: prev[projectId]?.data ?? null,
+            loading: false,
+            error: normalized.error,
+          },
+        }));
+      }
+    } catch (err: unknown) {
+      if (lfsReqSeqRef.current.get(projectId) !== seq) {
+        return;
+      }
+      const normalized = normalizeIpcError(err, "lfs.locks.list", "list_lfs_locks");
+      setLfsByProject((prev) => ({
+        ...prev,
+        [projectId]: {
+          data: prev[projectId]?.data ?? null,
+          loading: false,
+          error: normalized.error,
+        },
+      }));
+    }
+  }, []);
+
+  const refreshDashboard = useCallback(
+    async (targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId || !isTauri()) {
+        return;
+      }
+
+      const seq = (dashboardReqSeqRef.current.get(projectId) ?? 0) + 1;
+      dashboardReqSeqRef.current.set(projectId, seq);
+      const startGen = invalidationGenRef.current.get(projectId) ?? 0;
+
+      setDashboardLoadingByProject((prev) => ({ ...prev, [projectId]: true }));
+
+      try {
+        const [dashRes, branchRes] = await Promise.all([
+          commands.getProjectDashboard(projectId),
+          commands.listBranchTree(projectId),
+        ]);
+
+        // Discard stale responses if a newer refresh OR a newer invalidation arrived while in flight.
+        const invalidatedDuringFlight =
+          (invalidationGenRef.current.get(projectId) ?? 0) !== startGen;
+        if (dashboardReqSeqRef.current.get(projectId) !== seq || invalidatedDuringFlight) {
+          return;
+        }
+
+        if (dashRes.status === "ok") {
+          setDashboardsByProject((prev) => ({ ...prev, [projectId]: dashRes.data }));
+          clearProjectStale(projectId);
+          if (dashRes.data.lfsLocksEnabled) {
+            void refreshLfsLocks(projectId);
+          } else {
+            setLfsByProject((prev) => ({
+              ...prev,
+              [projectId]: { data: null, loading: false, error: null },
+            }));
+          }
+        } else {
+          markProjectStale(projectId);
+          const normalized = normalizeIpcError(
+            dashRes.error,
+            "dashboard.load",
+            "get_project_dashboard",
+          );
+          pushError(normalized.error, {
+            isFallback: normalized.isFallback,
+            projectId,
+            retryHandler: () => refreshDashboard(projectId),
+          });
+        }
+
+        if (branchRes.status === "ok") {
+          setBranchTreesByProject((prev) => ({ ...prev, [projectId]: branchRes.data }));
+        }
+      } catch (err: unknown) {
+        const invalidatedDuringFlight =
+          (invalidationGenRef.current.get(projectId) ?? 0) !== startGen;
+        if (dashboardReqSeqRef.current.get(projectId) !== seq || invalidatedDuringFlight) {
+          return;
+        }
+        markProjectStale(projectId);
+        const normalized = normalizeIpcError(err, "dashboard.load", "get_project_dashboard");
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId,
+          retryHandler: () => refreshDashboard(projectId),
+        });
+      } finally {
+        if (dashboardReqSeqRef.current.get(projectId) === seq) {
+          setDashboardLoadingByProject((prev) => ({ ...prev, [projectId]: false }));
+        }
+      }
+    },
+    [clearProjectStale, markProjectStale, pushError, refreshLfsLocks],
+  );
+
+  // Subscribe to backend OperationProgressEvent, CloneProgressEvent, and live ProjectUpdateEvent streams.
+  useEffect(() => {
+    if (!isTauri()) {
+      return;
+    }
+
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    const register = (promise: Promise<() => void>) => {
+      void promise
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlisteners.push(unlisten);
+          }
+        })
+        .catch(() => {
+          // Ignore in non-event-capable test mocks.
+        });
+    };
+
+    register(
+      events.operationProgressEvent.listen((ev) => {
+        if (!disposed) {
+          applyOperationProgress(ev.payload);
+        }
+      }),
+    );
+
+    register(
+      events.cloneProgressEvent.listen((ev) => {
+        if (disposed) return;
+        const payload = ev.payload;
+        applyOperationProgress({
+          operationId: payload.cloneId,
+          projectId: null,
+          title: "Clone Repository",
+          titleKey: "op.clone",
+          stage: `clone.${payload.stage.toLowerCase()}`,
+          phase: payload.progress?.phase ?? payload.stage,
+          phaseKey: mapCloneStageToPhaseKey(payload.stage),
+          percent: payload.progress?.percent ?? null,
+          message: payload.message ?? payload.progress?.raw ?? null,
+          messageKey: null,
+          messageParams: {},
+          logLine: payload.progress?.raw ?? payload.message ?? null,
+          cancellable:
+            payload.stage !== "COMPLETED" &&
+            payload.stage !== "CANCELLED" &&
+            payload.stage !== "FAILED",
+          status: mapCloneStageToStatus(payload.stage),
+          timestamp: new Date().toISOString(),
+        });
+      }),
+    );
+
+    register(
+      events.projectUpdateEvent.listen((ev) => {
+        if (disposed) return;
+        const currentPid = activeProjectIdRef.current;
+        const eventPid = ev.payload.projectId ?? null;
+
+        if (eventPid === null) {
+          // Global plugin status update: mark all cached and in-flight projects stale until refreshed.
+          const affected = new Set<string>([
+            ...Object.keys(dashboardsByProjectRef.current),
+            ...dashboardReqSeqRef.current.keys(),
+          ]);
+          for (const pid of affected) {
+            markProjectStale(pid);
+          }
+          if (currentPid) {
+            if (!affected.has(currentPid)) {
+              markProjectStale(currentPid);
+            }
+            void refreshDashboard(currentPid);
+          }
+          return;
+        }
+
+        markProjectStale(eventPid);
+        if (eventPid === currentPid) {
+          void refreshDashboard(currentPid);
+        }
+      }),
+    );
+
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  }, [applyOperationProgress, markProjectStale, refreshDashboard]);
+
+  // Automatically load dashboard for newly selected project when uncached OR marked stale.
+  useEffect(() => {
+    if (!activeProjectId || !isTauri()) {
+      return;
+    }
+    const isStale = Boolean(staleByProjectRef.current[activeProjectId]);
+    if (dashboardsByProjectRef.current[activeProjectId] && !isStale) {
+      return;
+    }
+    void refreshDashboard(activeProjectId);
+  }, [activeProjectId, refreshDashboard]);
+
+  const selectProject = useCallback((projectId: string) => {
+    activeProjectIdRef.current = projectId;
+    setActiveProjectId(projectId);
+  }, []);
+
+  const updateFromServer = useCallback(
+    async (targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return;
+      const opId = makeId("pull");
+      applyOperationProgress({
+        operationId: opId,
+        projectId,
+        title: "Update from Server",
+        titleKey: "op.pull",
+        stage: "pull.prepare",
+        phase: "Preparing",
+        phaseKey: "phase.preparing",
+        percent: 5,
+        message: "Inspecting branch and upstream tracking status...",
+        messageKey: "msg.pull.preparing",
+        messageParams: {},
+        logLine: "Starting Update from Server...",
+        cancellable: true,
+        status: "RUNNING",
+        timestamp: new Date().toISOString(),
+      });
+      setDrawerOpen(true);
+
+      if (!isTauri()) {
+        applyOperationProgress({
+          operationId: opId,
+          projectId,
+          title: "Update from Server",
+          titleKey: "op.pull",
+          stage: "pull.done",
+          phase: "Completed",
+          phaseKey: "phase.completed",
+          percent: 100,
+          message: "Update from server applied cleanly.",
+          messageKey: "msg.pull.applied",
+          messageParams: {},
+          logLine: "Browser preview pull complete.",
+          cancellable: false,
+          status: "COMPLETED",
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      try {
+        const res = await commands.pullFromServer({
+          projectId,
+          operationId: opId,
+          fetchFirst: true,
+          autoFinalize: true,
+        });
+        if (res.status === "ok") {
+          // If backend did not emit a terminal event (e.g. in unit-test mocks), settle cleanly.
+          const currentOp = operationsRef.current.find((o) => o.id === opId);
+          if (!currentOp || currentOp.status === "RUNNING") {
+            applyOperationProgress({
+              operationId: opId,
+              projectId,
+              title: "Update from Server",
+              titleKey: "op.pull",
+              stage: "pull.done",
+              phase: res.data.upToDate ? "Up to date" : "Completed",
+              phaseKey: res.data.upToDate ? "phase.up_to_date" : "phase.completed",
+              percent: 100,
+              message: res.data.upToDate
+                ? "Repository is already up to date with server."
+                : "Update from server applied cleanly.",
+              messageKey: res.data.upToDate ? "msg.pull.up_to_date" : "msg.pull.applied",
+              messageParams: {},
+              logLine: null,
+              cancellable: false,
+              status: "COMPLETED",
+              timestamp: new Date().toISOString(),
+            });
+          }
+          await refreshDashboard(projectId);
+        } else {
+          const normalized = normalizeIpcError(res.error, "pull.execute", "pull_from_server");
+          const isCancelled = normalized.error.category === "CANCELLED";
+          const currentOp = operationsRef.current.find((o) => o.id === opId);
+          if (!currentOp || currentOp.status === "RUNNING") {
+            applyOperationProgress({
+              operationId: opId,
+              projectId,
+              title: "Update from Server",
+              titleKey: "op.pull",
+              stage: normalized.error.stage,
+              phase: isCancelled ? "Cancelled" : "Failed",
+              phaseKey: isCancelled ? "phase.cancelled" : "phase.failed",
+              percent: null,
+              message: normalized.error.message,
+              messageKey: isCancelled ? "msg.pull.cancelled" : null,
+              messageParams: {},
+              logLine: `[${normalized.error.stage}] ${normalized.error.message}`,
+              cancellable: false,
+              status: isCancelled ? "CANCELLED" : "FAILED",
+              timestamp: new Date().toISOString(),
+            });
+          }
+          if (!isCancelled) {
+            pushError(normalized.error, {
+              isFallback: normalized.isFallback,
+              projectId,
+              retryHandler: () => updateFromServer(projectId),
+            });
+          }
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "pull.execute", "pull_from_server");
+        const isCancelled = normalized.error.category === "CANCELLED";
+        applyOperationProgress({
+          operationId: opId,
+          projectId,
+          title: "Update from Server",
+          titleKey: "op.pull",
+          stage: normalized.error.stage,
+          phase: isCancelled ? "Cancelled" : "Failed",
+          phaseKey: isCancelled ? "phase.cancelled" : "phase.failed",
+          percent: null,
+          message: normalized.error.message,
+          messageKey: isCancelled ? "msg.pull.cancelled" : null,
+          messageParams: {},
+          logLine: `[${normalized.error.stage}] ${normalized.error.message}`,
+          cancellable: false,
+          status: isCancelled ? "CANCELLED" : "FAILED",
+          timestamp: new Date().toISOString(),
+        });
+        if (!isCancelled) {
+          pushError(normalized.error, {
+            isFallback: normalized.isFallback,
+            projectId,
+            retryHandler: () => updateFromServer(projectId),
+          });
+        }
+      }
+    },
+    [applyOperationProgress, pushError, refreshDashboard],
+  );
+
+  const sendToServer = useCallback(
+    async (targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return;
+      const targetDash = dashboardsByProjectRef.current[projectId];
+      if (
+        targetDash &&
+        targetDash.modifiedCount === 0 &&
+        (targetDash.branch.ahead ?? 0) > 0 &&
+        isTauri()
+      ) {
+        const opId = makeId("push");
+        applyOperationProgress({
+          operationId: opId,
+          projectId,
+          title: "Send to Server",
+          titleKey: "op.push",
+          stage: "push.send",
+          phase: "Pushing",
+          phaseKey: "phase.pushing",
+          percent: 30,
+          message: "Pushing unpushed commits to server...",
+          messageKey: "msg.push.pushing",
+          messageParams: {},
+          logLine: "git push --porcelain --progress",
+          cancellable: false,
+          status: "RUNNING",
+          timestamp: new Date().toISOString(),
+        });
+        try {
+          const res = await commands.pushUnpushed({
+            projectId,
+            setUpstreamIfMissing: true,
+          });
+          if (res.status === "ok") {
+            applyOperationProgress({
+              operationId: opId,
+              projectId,
+              title: "Send to Server",
+              titleKey: "op.push",
+              stage: "push.done",
+              phase: "Completed",
+              phaseKey: "phase.completed",
+              percent: 100,
+              message: "Commits pushed to server.",
+              messageKey: "msg.push.pushed",
+              messageParams: {},
+              logLine: `Pushed ${res.data.pushedCommits} commit(s) to ${res.data.remote}.`,
+              cancellable: false,
+              status: "COMPLETED",
+              timestamp: new Date().toISOString(),
+            });
+            await refreshDashboard(projectId);
+          } else {
+            const normalized = normalizeIpcError(res.error, "push.send", "push_unpushed");
+            applyOperationProgress({
+              operationId: opId,
+              projectId,
+              title: "Send to Server",
+              titleKey: "op.push",
+              stage: normalized.error.stage,
+              phase: "Failed",
+              phaseKey: "phase.failed",
+              percent: null,
+              message: normalized.error.message,
+              messageKey: null,
+              messageParams: {},
+              logLine: `[${normalized.error.stage}] ${normalized.error.message}`,
+              cancellable: false,
+              status: "FAILED",
+              timestamp: new Date().toISOString(),
+            });
+            pushError(normalized.error, {
+              isFallback: normalized.isFallback,
+              projectId,
+              retryHandler: () => sendToServer(projectId),
+            });
+          }
+        } catch (err: unknown) {
+          const normalized = normalizeIpcError(err, "push.send", "push_unpushed");
+          pushError(normalized.error, {
+            isFallback: normalized.isFallback,
+            projectId,
+            retryHandler: () => sendToServer(projectId),
+          });
+        }
+        return;
+      }
+
+      setActiveView("changes");
+    },
+    [applyOperationProgress, pushError, refreshDashboard],
+  );
+
+  const integrateBranch = useCallback(() => {
+    setActiveView("branches");
+  }, []);
+
+  const openSwitchBranch = useCallback(() => {
+    setActiveView("branches");
+  }, []);
+
+  const saveUserEmail = useCallback(
+    async (email: string, targetProjectId?: string): Promise<boolean> => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return false;
+      const trimmed = email.trim();
+      if (!trimmed) return false;
+
+      if (!isTauri()) {
+        setDashboardsByProject((prev) =>
+          prev[projectId] ? { ...prev, [projectId]: { ...prev[projectId], userEmail: trimmed } } : prev,
+        );
+        return true;
+      }
+
+      try {
+        const res = await commands.updateRepoIdentity({
+          projectId,
+          userEmail: trimmed,
+        });
+        if (res.status === "ok") {
+          setDashboardsByProject((prev) =>
+            prev[projectId]
+              ? {
+                  ...prev,
+                  [projectId]: {
+                    ...prev[projectId],
+                    userEmail: res.data.userEmail ?? trimmed,
+                    userName: res.data.userName ?? prev[projectId].userName,
+                  },
+                }
+              : prev,
+          );
+          return true;
+        }
+        const normalized = normalizeIpcError(
+          res.error,
+          "dashboard.identity",
+          "update_repo_identity",
+        );
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+        return false;
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "dashboard.identity", "update_repo_identity");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+        return false;
+      }
+    },
+    [pushError],
+  );
+
+  const saveRemoteUrl = useCallback(
+    async (
+      remoteUrl: string,
+      remoteName?: string | null,
+      targetProjectId?: string,
+    ): Promise<boolean> => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return false;
+      const trimmed = remoteUrl.trim();
+      if (!trimmed) return false;
+      const resolvedRemoteName =
+        remoteName ?? dashboardsByProjectRef.current[projectId]?.remoteName ?? "origin";
+
+      if (!isTauri()) {
+        setDashboardsByProject((prev) =>
+          prev[projectId]
+            ? {
+                ...prev,
+                [projectId]: {
+                  ...prev[projectId],
+                  remoteUrl: trimmed,
+                  remoteName: resolvedRemoteName,
+                },
+              }
+            : prev,
+        );
+        return true;
+      }
+
+      try {
+        const res = await commands.updateRepoRemoteUrl({
+          projectId,
+          remoteName: resolvedRemoteName,
+          remoteUrl: trimmed,
+        });
+        if (res.status === "ok") {
+          setDashboardsByProject((prev) =>
+            prev[projectId]
+              ? {
+                  ...prev,
+                  [projectId]: {
+                    ...prev[projectId],
+                    remoteName: res.data.remoteName,
+                    remoteUrl: res.data.remoteUrl,
+                  },
+                }
+              : prev,
+          );
+          return true;
+        }
+        const normalized = normalizeIpcError(
+          res.error,
+          "dashboard.remote",
+          "update_repo_remote_url",
+        );
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+        return false;
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "dashboard.remote", "update_repo_remote_url");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+        return false;
+      }
+    },
+    [pushError],
+  );
+
+  const runAdapterAction = useCallback(
+    async (action: EngineAction, targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId || !action.enabled) return;
+      const opId = makeId("adapter");
+      const msgParams = { action: action.label, actionKey: action.i18NKey };
+      applyOperationProgress({
+        operationId: opId,
+        projectId,
+        title: action.label,
+        titleKey: action.i18NKey,
+        stage: `adapter.${action.id}`,
+        phase: "Running",
+        phaseKey: "phase.running",
+        percent: 25,
+        message: `Running ${action.label}...`,
+        messageKey: "msg.adapter.running",
+        messageParams: msgParams,
+        logLine: `Executing engine action '${action.id}'`,
+        cancellable: false,
+        status: "RUNNING",
+        timestamp: new Date().toISOString(),
+      });
+
+      if (!isTauri()) {
+        applyOperationProgress({
+          operationId: opId,
+          projectId,
+          title: action.label,
+          titleKey: action.i18NKey,
+          stage: `adapter.${action.id}`,
+          phase: "Completed",
+          phaseKey: "phase.completed",
+          percent: 100,
+          message: `${action.label} completed.`,
+          messageKey: "msg.adapter.completed",
+          messageParams: msgParams,
+          logLine: `Engine action '${action.id}' finished.`,
+          cancellable: false,
+          status: "COMPLETED",
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      try {
+        const res = await commands.executeAdapterAction(projectId, action.id);
+        if (res.status === "ok") {
+          applyOperationProgress({
+            operationId: opId,
+            projectId,
+            title: action.label,
+            titleKey: action.i18NKey,
+            stage: `adapter.${action.id}`,
+            phase: "Completed",
+            phaseKey: "phase.completed",
+            percent: 100,
+            message: `${action.label} completed.`,
+            messageKey: "msg.adapter.completed",
+            messageParams: msgParams,
+            logLine: `Engine action '${action.id}' succeeded.`,
+            cancellable: false,
+            status: "COMPLETED",
+            timestamp: new Date().toISOString(),
+          });
+        } else {
+          const normalized = normalizeIpcError(
+            res.error,
+            `adapter.${action.id}`,
+            "execute_adapter_action",
+          );
+          applyOperationProgress({
+            operationId: opId,
+            projectId,
+            title: action.label,
+            titleKey: action.i18NKey,
+            stage: normalized.error.stage,
+            phase: "Failed",
+            phaseKey: "phase.failed",
+            percent: null,
+            message: normalized.error.message,
+            messageKey: null,
+            messageParams: {},
+            logLine: `[${normalized.error.stage}] ${normalized.error.message}`,
+            cancellable: false,
+            status: "FAILED",
+            timestamp: new Date().toISOString(),
+          });
+          pushError(normalized.error, {
+            isFallback: normalized.isFallback,
+            projectId,
+            retryHandler: () => runAdapterAction(action, projectId),
+          });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(
+          err,
+          `adapter.${action.id}`,
+          "execute_adapter_action",
+        );
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId,
+          retryHandler: () => runAdapterAction(action, projectId),
+        });
+      }
+    },
+    [applyOperationProgress, pushError],
+  );
+
+  const toggleFavoriteBranch = useCallback(
+    async (branchName: string, targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return;
+      if (!isTauri()) {
+        setBranchTreesByProject((prev) => {
+          const tree = prev[projectId];
+          if (!tree) return prev;
+          const isFav = tree.favoriteNames.includes(branchName);
+          const nextFavNames = isFav
+            ? tree.favoriteNames.filter((n) => n !== branchName)
+            : [...tree.favoriteNames, branchName];
+          const local = tree.local.map((b) =>
+            b.name === branchName ? { ...b, isFavorite: !isFav } : b,
+          );
+          const remotes = tree.remotes.map((b) =>
+            b.name === branchName ? { ...b, isFavorite: !isFav } : b,
+          );
+          const favorites = [...local, ...remotes].filter((b) => b.isFavorite);
+          return {
+            ...prev,
+            [projectId]: { ...tree, local, remotes, favorites, favoriteNames: nextFavNames },
+          };
+        });
+        return;
+      }
+
+      try {
+        const res = await commands.toggleFavoriteBranch({
+          projectId,
+          branchName,
+        });
+        if (res.status === "ok") {
+          await refreshDashboard(projectId);
+        } else {
+          const normalized = normalizeIpcError(
+            res.error,
+            "branch.favorite",
+            "toggle_favorite_branch",
+          );
+          pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "branch.favorite", "toggle_favorite_branch");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+      }
+    },
+    [pushError, refreshDashboard],
+  );
+
+  const quickSwitchBranch = useCallback(
+    async (targetRef: string, targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return;
+      if (!isTauri()) {
+        const shortName = targetRef
+          .replace(/^refs\/heads\//, "")
+          .replace(/^refs\/remotes\//, "");
+        setDashboardsByProject((prev) =>
+          prev[projectId]
+            ? {
+                ...prev,
+                [projectId]: {
+                  ...prev[projectId],
+                  branch: { ...prev[projectId].branch, head: shortName, detached: false },
+                },
+              }
+            : prev,
+        );
+        return;
+      }
+
+      try {
+        const res = await commands.switchBranch({
+          projectId,
+          targetBranch: targetRef,
+          autoFinalize: true,
+        });
+        if (res.status === "ok") {
+          await refreshDashboard(projectId);
+        } else {
+          const normalized = normalizeIpcError(res.error, "branch.switch", "switch_branch");
+          pushError(normalized.error, {
+            isFallback: normalized.isFallback,
+            projectId,
+            retryHandler: () => quickSwitchBranch(targetRef, projectId),
+          });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "branch.switch", "switch_branch");
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId,
+          retryHandler: () => quickSwitchBranch(targetRef, projectId),
+        });
+      }
+    },
+    [pushError, refreshDashboard],
+  );
+
+  const rollbackTransaction = useCallback(
+    async (transactionId?: string | null, targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return;
+      setRecoveryBusy(true);
+      try {
+        if (!isTauri()) {
+          setDashboardsByProject((prev) =>
+            prev[projectId]
+              ? {
+                  ...prev,
+                  [projectId]: {
+                    ...prev[projectId],
+                    recovery: { kind: "CLEAN" },
+                    activeTransaction: null,
+                    conflictsCount: 0,
+                  },
+                }
+              : prev,
+          );
+          return;
+        }
+        const res = await commands.cancelTransaction({
+          projectId,
+          transactionId: transactionId ?? null,
+        });
+        if (res.status === "ok") {
+          await refreshDashboard(projectId);
+        } else {
+          const normalized = normalizeIpcError(res.error, "tx.rollback", "cancel_transaction");
+          pushError(normalized.error, {
+            isFallback: normalized.isFallback,
+            projectId,
+            transactionId,
+            retryHandler: () => rollbackTransaction(transactionId, projectId),
+          });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "tx.rollback", "cancel_transaction");
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId,
+          transactionId,
+        });
+      } finally {
+        setRecoveryBusy(false);
+      }
+    },
+    [pushError, refreshDashboard],
+  );
+
+  const resumeTransaction = useCallback(
+    async (targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return;
+      setRecoveryBusy(true);
+      try {
+        if (!isTauri()) {
+          setActiveView("changes");
+          return;
+        }
+        const res = await commands.resumeTransaction(projectId);
+        if (res.status === "ok") {
+          await refreshDashboard(projectId);
+        } else {
+          const normalized = normalizeIpcError(res.error, "tx.resume", "resume_transaction");
+          pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "tx.resume", "resume_transaction");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+      } finally {
+        setRecoveryBusy(false);
+      }
+    },
+    [pushError, refreshDashboard],
+  );
+
+  const markTransactionResolved = useCallback(
+    async (transactionId: string, targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return;
+      setRecoveryBusy(true);
+      try {
+        if (!isTauri()) {
+          setDashboardsByProject((prev) =>
+            prev[projectId]
+              ? {
+                  ...prev,
+                  [projectId]: {
+                    ...prev[projectId],
+                    recovery: { kind: "CLEAN" },
+                    activeTransaction: null,
+                    conflictsCount: 0,
+                  },
+                }
+              : prev,
+          );
+          return;
+        }
+        const res = await commands.markTransactionManuallyResolved({
+          projectId,
+          transactionId,
+        });
+        if (res.status === "ok") {
+          await refreshDashboard(projectId);
+        } else {
+          const normalized = normalizeIpcError(
+            res.error,
+            "tx.mark_resolved",
+            "mark_transaction_manually_resolved",
+          );
+          pushError(normalized.error, {
+            isFallback: normalized.isFallback,
+            projectId,
+            transactionId,
+          });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(
+          err,
+          "tx.mark_resolved",
+          "mark_transaction_manually_resolved",
+        );
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId,
+          transactionId,
+        });
+      } finally {
+        setRecoveryBusy(false);
+      }
+    },
+    [pushError, refreshDashboard],
+  );
+
+  const abortExternalGitState = useCallback(
+    async (targetProjectId?: string) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId) return;
+      setRecoveryBusy(true);
+      try {
+        if (!isTauri()) {
+          setDashboardsByProject((prev) =>
+            prev[projectId]
+              ? { ...prev, [projectId]: { ...prev[projectId], recovery: { kind: "CLEAN" } } }
+              : prev,
+          );
+          return;
+        }
+        const res = await commands.abortExternalGitState(projectId);
+        if (res.status === "ok") {
+          await refreshDashboard(projectId);
+        } else {
+          const normalized = normalizeIpcError(
+            res.error,
+            "tx.external_abort",
+            "abort_external_git_state",
+          );
+          pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+        }
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(
+          err,
+          "tx.external_abort",
+          "abort_external_git_state",
+        );
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
+      } finally {
+        setRecoveryBusy(false);
+      }
+    },
+    [pushError, refreshDashboard],
+  );
+
+  const copyDiagnosticBundle = useCallback(
+    async (extraError?: AppError): Promise<boolean> => {
+      const errorList = extraError
+        ? [extraError, ...errors.map((e) => e.error).filter((e) => e !== extraError)]
+        : errors.map((e) => e.error);
+
+      const bundle = buildDiagnosticBundle({
+        appInfo,
+        activeProjectId,
+        activeBranch: dashboard?.branch.head ?? null,
+        operations: operations.map((op) => ({
+          id: op.id,
+          projectId: op.projectId,
+          title: op.title,
+          stage: op.stage,
+          phase: op.phase,
+          percent: op.percent,
+          message: op.message,
+          status: op.status,
+          updatedAt: op.updatedAt,
+        })),
+        logs,
+        errors: errorList,
+      });
+
+      const ok = await copyTextToClipboard(bundle);
+      if (ok) {
+        setDiagnosticBundleCopied(true);
+        if (copiedTimerRef.current) {
+          clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = setTimeout(() => {
+          setDiagnosticBundleCopied(false);
+        }, 2500);
+      }
+      return ok;
+    },
+    [activeProjectId, appInfo, dashboard?.branch.head, errors, logs, operations],
+  );
+
+  const stopOperation = useCallback(
+    async (operationId: string) => {
+      const target = operationsRef.current.find((op) => op.id === operationId);
+      if (!target || target.status !== "RUNNING" || !target.cancellable || target.stopping) {
+        return;
+      }
+
+      setOperations((prev) =>
+        prev.map((op) => (op.id === operationId ? { ...op, stopping: true } : op)),
+      );
+
+      if (!isTauri()) {
+        const now = new Date().toISOString();
+        setOperations((prev) =>
+          prev.map((op) =>
+            op.id === operationId
+              ? {
+                  ...op,
+                  status: "CANCELLED",
+                  phaseKey: "phase.cancelled",
+                  cancellable: false,
+                  stopping: false,
+                  updatedAt: now,
+                }
+              : op,
+          ),
+        );
+        appendLog("warn", `Cancelled "${target.title}".`, operationId);
+        return;
+      }
+
+      try {
+        const res = await commands.cancelOperation(operationId);
+        if (res.status === "error") {
+          const normalized = normalizeIpcError(res.error, "operation.cancel", "cancel_operation");
+          setOperations((prev) =>
+            prev.map((op) => (op.id === operationId ? { ...op, stopping: false } : op)),
+          );
+          pushError(normalized.error, {
+            isFallback: normalized.isFallback,
+            projectId: target.projectId,
+          });
+          return;
+        }
+
+        if (!res.data.cancelled) {
+          const t = MESSAGES[localeRef.current];
+          setOperations((prev) =>
+            prev.map((op) =>
+              op.id === operationId && op.status === "RUNNING"
+                ? { ...op, stopping: false, cancellable: false }
+                : op,
+            ),
+          );
+          appendLog("warn", t.operationCancelRefused, operationId);
+          return;
+        }
+
+        // Accepted by backend: stay in `stopping: true` until the backend emits the terminal
+        // `OperationProgressEvent` / `CloneProgressEvent` or command promise settles.
+        appendLog("warn", `Stop requested for "${target.title}".`, operationId);
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "operation.cancel", "cancel_operation");
+        setOperations((prev) =>
+          prev.map((op) => (op.id === operationId ? { ...op, stopping: false } : op)),
+        );
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId: target.projectId,
+        });
+      }
+    },
+    [appendLog, pushError],
+  );
+
+  const clearFinishedOperations = useCallback(() => {
+    setOperations((prev) => prev.filter((op) => op.status === "RUNNING"));
+  }, []);
+
+  const executeRecoveryAction = useCallback(
+    async (action: RecoveryAction, entry: StructuredErrorEntry) => {
+      const originProjectId = entry.projectId ?? activeProjectIdRef.current ?? undefined;
+      const t = MESSAGES[localeRef.current];
+
+      switch (action.kind) {
+        case "RETRY":
+          dismissError(entry.id);
+          if (entry.retryHandler) {
+            await entry.retryHandler();
+          } else if (originProjectId) {
+            await refreshDashboard(originProjectId);
+          }
+          break;
+        case "UPDATE_FROM_SERVER":
+          dismissError(entry.id);
+          await updateFromServer(originProjectId);
+          break;
+        case "ROLLBACK_TRANSACTION": {
+          dismissError(entry.id);
+          // Require the exact transaction ID captured when this error originated so an old
+          // error can NEVER retarget or roll back a newer transaction in the same project.
+          if (!entry.transactionId) {
+            if (originProjectId) {
+              setActiveProjectId(originProjectId);
+              activeProjectIdRef.current = originProjectId;
+              setActiveView("dashboard");
+              void refreshDashboard(originProjectId);
+            }
+            pushError(
+              {
+                category: "TRANSACTION_FAILED",
+                stage: "recovery.rollback.unscoped",
+                title: t.recoveryRollbackStaleTitle,
+                message: t.recoveryRollbackStaleMessage,
+                technical: {
+                  command: null,
+                  exitCode: null,
+                  stdoutTail: null,
+                  stderrTail: null,
+                  filePath: null,
+                  lockingProcess: null,
+                  lockingProcesses: [],
+                },
+                recoveryActions: [],
+                recoverable: true,
+              },
+              { projectId: entry.projectId, transactionId: null },
+            );
+            break;
+          }
+          await rollbackTransaction(entry.transactionId, originProjectId);
+          break;
+        }
+        case "COPY_DIAGNOSTIC_BUNDLE":
+          await copyDiagnosticBundle(entry.error);
+          break;
+        case "FOCUS_EDITOR": {
+          if (!isTauri()) {
+            return;
+          }
+          try {
+            const res = await commands.focusEditorWindow(action.pid ?? null);
+            if (res.status === "error") {
+              const normalized = normalizeIpcError(
+                res.error,
+                "recovery.focus_editor",
+                "focus_editor_window",
+              );
+              pushError(normalized.error, {
+                isFallback: normalized.isFallback,
+                projectId: entry.projectId,
+              });
+            } else if (!res.data) {
+              pushError(
+                {
+                  category: "PLATFORM",
+                  stage: "recovery.focus_editor",
+                  title: t.focusEditorNotFoundTitle,
+                  message: t.focusEditorNotFoundMessage.replace(
+                    "{process}",
+                    action.processName || "Editor",
+                  ),
+                  technical: {
+                    command: "focus_editor_window",
+                    exitCode: null,
+                    stdoutTail: null,
+                    stderrTail: null,
+                    filePath: null,
+                    lockingProcess: action.pid
+                      ? `${action.processName} (PID ${action.pid})`
+                      : action.processName,
+                    lockingProcesses: [],
+                  },
+                  recoveryActions: [{ kind: "RETRY" }],
+                  recoverable: true,
+                },
+                { projectId: entry.projectId },
+              );
+            } else {
+              appendLog("info", `Focused editor window (${action.processName}).`);
+            }
+          } catch (err: unknown) {
+            const normalized = normalizeIpcError(
+              err,
+              "recovery.focus_editor",
+              "focus_editor_window",
+            );
+            pushError(normalized.error, {
+              isFallback: normalized.isFallback,
+              projectId: entry.projectId,
+            });
+          }
+          break;
+        }
+        case "OPEN_SETTINGS":
+          setSettingsSection(action.section ?? null);
+          setActiveView("settings");
+          break;
+        case "OPEN_SSH_KEY_MANAGER":
+          setSettingsSection("ssh");
+          setActiveView("settings");
+          break;
+        case "COPY_SSH_PUBLIC_KEY": {
+          if (!isTauri()) {
+            return;
+          }
+          try {
+            const keysRes = await commands.listSshKeys(null);
+            if (keysRes.status === "error") {
+              const normalized = normalizeIpcError(
+                keysRes.error,
+                "recovery.ssh_copy",
+                "list_ssh_keys",
+              );
+              pushError(normalized.error, {
+                isFallback: normalized.isFallback,
+                projectId: entry.projectId,
+              });
+              return;
+            }
+            const keyWithPub = keysRes.data.keys.find((k) => k.publicKeyText);
+            if (keyWithPub?.publicKeyText) {
+              await copyTextToClipboard(keyWithPub.publicKeyText);
+              appendLog("info", `Copied SSH public key '${keyWithPub.name}'.`);
+            } else {
+              pushError(
+                {
+                  category: "GIT_AUTH_SSH",
+                  stage: "recovery.ssh_copy",
+                  title: t.sshNoPublicKeyTitle,
+                  message: t.sshNoPublicKeyMessage,
+                  technical: {
+                    command: "list_ssh_keys",
+                    exitCode: null,
+                    stdoutTail: null,
+                    stderrTail: null,
+                    filePath: keysRes.data.sshDir,
+                    lockingProcess: null,
+                    lockingProcesses: [],
+                  },
+                  recoveryActions: [{ kind: "OPEN_SSH_KEY_MANAGER" }],
+                  recoverable: true,
+                },
+                { projectId: entry.projectId },
+              );
+            }
+          } catch (err: unknown) {
+            const normalized = normalizeIpcError(err, "recovery.ssh_copy", "list_ssh_keys");
+            pushError(normalized.error, {
+              isFallback: normalized.isFallback,
+              projectId: entry.projectId,
+            });
+          }
+          break;
+        }
+        case "TRUST_REPOSITORY": {
+          if (!isTauri()) {
+            dismissError(entry.id);
+            return;
+          }
+          try {
+            const res = await commands.trustRepository(action.repoPath);
+            if (res.status === "ok") {
+              appendLog(
+                "info",
+                `Added per-invocation safe.directory trust for '${action.repoPath}'.`,
+              );
+              dismissError(entry.id);
+              if (entry.retryHandler) {
+                await entry.retryHandler();
+              } else if (originProjectId) {
+                await refreshDashboard(originProjectId);
+              }
+            } else {
+              const normalized = normalizeIpcError(
+                res.error,
+                "recovery.trust_repository",
+                "trust_repository",
+              );
+              pushError(normalized.error, {
+                isFallback: normalized.isFallback,
+                projectId: entry.projectId,
+              });
+            }
+          } catch (err: unknown) {
+            const normalized = normalizeIpcError(
+              err,
+              "recovery.trust_repository",
+              "trust_repository",
+            );
+            pushError(normalized.error, {
+              isFallback: normalized.isFallback,
+              projectId: entry.projectId,
+            });
+          }
+          break;
+        }
+        case "OPEN_URL":
+          if (/^https?:\/\//i.test(action.url) && typeof window !== "undefined") {
+            window.open(action.url, "_blank", "noopener,noreferrer");
+          }
+          break;
+      }
+    },
+    [
+      appendLog,
+      copyDiagnosticBundle,
+      dismissError,
+      pushError,
+      refreshDashboard,
+      rollbackTransaction,
+      updateFromServer,
+    ],
+  );
+
+  const toggleDrawer = useCallback(() => {
+    setDrawerOpen((prev) => !prev);
+  }, []);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) ?? null,
+    [projects, activeProjectId],
+  );
+
+  const value = useMemo<WorkspaceContextValue>(
+    () => ({
+      loading,
+      appInfo,
+      isDesktopRuntime,
+      settings,
+      settingsLoadError,
+      settingsLocked,
+      retryLoadSettings,
+      resetSettingsToDefaults,
+      projectsLoadError,
+      retryLoadProjects,
+      layout,
+      themeMode,
+      resolvedTheme,
+      locale,
+      setLayout,
+      setThemeMode,
+      setLocale,
+      activeView,
+      setActiveView,
+      settingsSection,
+      setSettingsSection,
+      projects,
+      activeProjectId,
+      activeProject,
+      selectProject,
+      dashboard,
+      dashboardLoading,
+      dashboardStale,
+      branchTree,
+      lfsLocks,
+      lfsLocksLoading,
+      lfsLocksError,
+      refreshDashboard,
+      refreshLfsLocks,
+      updateFromServer,
+      sendToServer,
+      integrateBranch,
+      openSwitchBranch,
+      saveUserEmail,
+      saveRemoteUrl,
+      runAdapterAction,
+      toggleFavoriteBranch,
+      quickSwitchBranch,
+      errors,
+      pushError,
+      dismissError,
+      rollbackTransaction,
+      resumeTransaction,
+      markTransactionResolved,
+      abortExternalGitState,
+      executeRecoveryAction,
+      recoveryBusy,
+      operations,
+      logs,
+      drawerOpen,
+      setDrawerOpen,
+      toggleDrawer,
+      applyOperationProgress,
+      stopOperation,
+      clearFinishedOperations,
+      copyDiagnosticBundle,
+      diagnosticBundleCopied,
+    }),
+    [
+      loading,
+      appInfo,
+      isDesktopRuntime,
+      settings,
+      settingsLoadError,
+      settingsLocked,
+      retryLoadSettings,
+      resetSettingsToDefaults,
+      projectsLoadError,
+      retryLoadProjects,
+      layout,
+      themeMode,
+      resolvedTheme,
+      locale,
+      setLayout,
+      setThemeMode,
+      setLocale,
+      activeView,
+      settingsSection,
+      projects,
+      activeProjectId,
+      activeProject,
+      selectProject,
+      dashboard,
+      dashboardLoading,
+      dashboardStale,
+      branchTree,
+      lfsLocks,
+      lfsLocksLoading,
+      lfsLocksError,
+      refreshDashboard,
+      refreshLfsLocks,
+      updateFromServer,
+      sendToServer,
+      integrateBranch,
+      openSwitchBranch,
+      saveUserEmail,
+      saveRemoteUrl,
+      runAdapterAction,
+      toggleFavoriteBranch,
+      quickSwitchBranch,
+      errors,
+      pushError,
+      dismissError,
+      rollbackTransaction,
+      resumeTransaction,
+      markTransactionResolved,
+      abortExternalGitState,
+      executeRecoveryAction,
+      recoveryBusy,
+      operations,
+      logs,
+      drawerOpen,
+      toggleDrawer,
+      applyOperationProgress,
+      stopOperation,
+      clearFinishedOperations,
+      copyDiagnosticBundle,
+      diagnosticBundleCopied,
+    ],
+  );
+
+  return (
+    <I18nProvider locale={locale} setLocale={(next) => void setLocale(next)}>
+      <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>
+    </I18nProvider>
+  );
+}
+
+export function useWorkspace(): WorkspaceContextValue {
+  const ctx = useContext(WorkspaceContext);
+  if (!ctx) {
+    throw new Error("useWorkspace must be used within a WorkspaceProvider");
+  }
+  return ctx;
+}

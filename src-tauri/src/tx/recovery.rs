@@ -57,8 +57,14 @@ pub enum RecoveryState {
         interrupted_state: TransactionState,
         /// Repository-relative paths currently unmerged in the index.
         unmerged_files: Vec<String>,
+        /// Whether rolling back to the exact pre-operation state is safe and permitted.
+        can_rollback: bool,
         /// Whether resuming conflict resolution, review, or terminal cleanup is possible.
         can_resume: bool,
+        /// Whether marking the transaction as manually resolved is safe (only in clean
+        /// `READY_TO_REVIEW` or terminal `FINALIZING` cleanup, never mid-merge/mid-apply
+        /// where user worktree edits exist only in snapshot refs).
+        can_mark_resolved: bool,
     },
     /// An external interrupted Git operation (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`)
     /// exists without a GitQuay transaction journal.
@@ -77,7 +83,9 @@ pub async fn inspect_recovery_state(
 
     if let Some(mut journal) = read_journal(&git_dirs.git_dir)? {
         let interrupted_state = journal.state;
-        let unmerged_files = runner.unmerged_files(repo_path, cancel).await?;
+        let unmerged_files = runner.unmerged_files(repo_path, cancel.clone()).await?;
+        let has_external_git_state = detect_external_git_state(&git_dirs.git_dir)?.is_some();
+        let can_rollback = interrupted_state != TransactionState::Finalizing;
         let can_resume = matches!(
             interrupted_state,
             TransactionState::MergeConflicts
@@ -91,6 +99,24 @@ pub async fn inspect_recovery_state(
                 interrupted_state,
                 TransactionState::MergingRemote | TransactionState::ApplyingLocal
             ) && !unmerged_files.is_empty());
+        let ready_integrity_ok = if interrupted_state == TransactionState::ReadyToReview
+            && unmerged_files.is_empty()
+            && !has_external_git_state
+        {
+            verify_ready_to_review_integrity_readonly(
+                runner,
+                repo_path,
+                &git_dirs.git_dir,
+                &journal,
+                cancel,
+            )
+            .await
+            .is_ok()
+        } else {
+            false
+        };
+        let can_mark_resolved =
+            ready_integrity_ok || (interrupted_state == TransactionState::Finalizing && journal.cleanup_only);
 
         journal.state = TransactionState::RecoveryRequired;
 
@@ -98,7 +124,9 @@ pub async fn inspect_recovery_state(
             journal: Box::new(journal),
             interrupted_state,
             unmerged_files,
+            can_rollback,
             can_resume,
+            can_mark_resolved,
         });
     }
 
@@ -959,6 +987,158 @@ pub async fn rollback_active_transaction(
     Ok(journal)
 }
 
+/// Verifies that `HEAD` and the live staging index tree still match the journal's
+/// `expected_head` and `expected_review_index_tree` before committing to terminal cleanup
+/// (`finalize_transaction` or `mark_transaction_manually_resolved`), preventing an external
+/// `git reset --hard HEAD` from discarding snapshotted local edits.
+///
+/// Must be called under the per-worktree mutation lock because `git write-tree` operates
+/// directly against the live index.
+pub(crate) async fn verify_ready_to_review_integrity(
+    runner: &GitRunner,
+    repo_path: &Path,
+    journal: &TransactionJournal,
+    cancel: Option<CancellationToken>,
+) -> Result<(), AppError> {
+    verify_ready_to_review_integrity_inner(runner, repo_path, None, journal, cancel).await
+}
+
+/// Read-only variant of [`verify_ready_to_review_integrity`] for background recovery inspection.
+///
+/// Copies `<git_dir>/index` into a private temporary directory and runs `git write-tree` with
+/// `GIT_INDEX_FILE` + `GIT_OPTIONAL_LOCKS=0` so background inspection NEVER acquires
+/// `.git/index.lock` or rewrites the live index cache.
+async fn verify_ready_to_review_integrity_readonly(
+    runner: &GitRunner,
+    repo_path: &Path,
+    git_dir: &Path,
+    journal: &TransactionJournal,
+    cancel: Option<CancellationToken>,
+) -> Result<(), AppError> {
+    verify_ready_to_review_integrity_inner(runner, repo_path, Some(git_dir), journal, cancel).await
+}
+
+async fn verify_ready_to_review_integrity_inner(
+    runner: &GitRunner,
+    repo_path: &Path,
+    readonly_git_dir: Option<&Path>,
+    journal: &TransactionJournal,
+    cancel: Option<CancellationToken>,
+) -> Result<(), AppError> {
+    if let Some(ref expected_head) = journal.expected_head {
+        let current_head = read_head_oid(runner, repo_path, cancel.clone()).await?;
+        if &current_head != expected_head {
+            return Err(AppError::new(
+                ErrorCategory::TransactionFailed,
+                "tx.engine.unexpected_git_state",
+                "Repository HEAD Changed Externally",
+                format!(
+                    "Cannot finalize transaction '{}': expected HEAD '{expected_head}', found '{current_head}'.",
+                    journal.id
+                ),
+                TechnicalDetails::default(),
+                vec![RecoveryAction::RollbackTransaction],
+                true,
+            ));
+        }
+    }
+
+    if journal.has_local_changes {
+        if let Some(ref expected_tree) = journal.expected_review_index_tree {
+            let current_tree = if let Some(git_dir) = readonly_git_dir {
+                write_tree_from_private_index_copy(runner, repo_path, git_dir, cancel).await?
+            } else {
+                runner
+                    .run(
+                        GitCommand::new("write-tree")
+                            .cwd(repo_path)
+                            .stage("tx.engine.verify_review_tree")
+                            .maybe_cancel_token(cancel),
+                    )
+                    .await?
+                    .stdout_str()
+                    .trim()
+                    .to_string()
+            };
+            if &current_tree != expected_tree {
+                return Err(AppError::new(
+                    ErrorCategory::TransactionFailed,
+                    "tx.engine.local_changes_discarded_externally",
+                    "Re-Applied Local Changes Were Altered Externally",
+                    format!(
+                        "Cannot finalize transaction '{}': staging tree changed from '{}' to '{}' while in READY_TO_REVIEW (for example via 'git reset --hard HEAD'). Roll back to restore your snapshotted edits.",
+                        journal.id, expected_tree, current_tree
+                    ),
+                    TechnicalDetails::default(),
+                    vec![RecoveryAction::RollbackTransaction],
+                    true,
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Computes the current staging index tree OID using a private temporary copy of `<git_dir>/index`
+/// so read-only background inspection never touches `.git/index` or takes `.git/index.lock`.
+async fn write_tree_from_private_index_copy(
+    runner: &GitRunner,
+    repo_path: &Path,
+    git_dir: &Path,
+    cancel: Option<CancellationToken>,
+) -> Result<String, AppError> {
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("gitquay-inspect-index-")
+        .tempdir()
+        .map_err(|err| {
+            AppError::io(
+                "tx.recovery.inspect_review_tree",
+                format!("Failed to create temporary directory for read-only index inspection: {err}"),
+                None,
+            )
+        })?;
+    let private_index = tmp_dir.path().join("index");
+    let live_index = git_dir.join("index");
+    match std::fs::copy(&live_index, &private_index) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(AppError::io(
+                "tx.recovery.inspect_review_tree",
+                format!(
+                    "Failed to copy live index '{}' for read-only inspection: {err}",
+                    live_index.display()
+                ),
+                Some(live_index.display().to_string()),
+            ));
+        }
+    }
+
+    let private_index_str = private_index
+        .to_str()
+        .ok_or_else(|| {
+            AppError::invalid_input(
+                "tx.recovery.inspect_review_tree",
+                "Temporary inspection index path contains non-UTF-8 characters.",
+            )
+        })?
+        .to_string();
+
+    let out = runner
+        .run(
+            GitCommand::new("write-tree")
+                .cwd(repo_path)
+                .env("GIT_INDEX_FILE", &private_index_str)
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .stage("tx.recovery.inspect_review_tree")
+                .maybe_cancel_token(cancel),
+        )
+        .await?;
+
+    Ok(out.stdout_str().trim().to_string())
+}
+
 /// Crash-recovery option: **Mark as Manually Resolved**.
 ///
 /// Serialized under the per-worktree mutation lock. Requires `expected_tx_id`, refuses to
@@ -1040,6 +1220,31 @@ pub async fn mark_transaction_manually_resolved(
                 TechnicalDetails::new().with_file_path(ext.marker_path),
             ));
         }
+
+        // Only allow manual completion once the transaction has reached `READY_TO_REVIEW`
+        // (or already committed to `FINALIZING` with `cleanup_only = true` above).
+        // Earlier states (`PREFLIGHT`, `SNAPSHOT_CREATED`, `MERGING_REMOTE`, `MERGE_CONFLICTS`,
+        // `APPLYING_LOCAL`, `LOCAL_CONFLICTS`) may have cleaned the working tree so user edits
+        // exist only inside `refs/gitquay/tx/*` snapshots; deleting the journal here would
+        // permanently discard saved local edits.
+        if journal.state != TransactionState::ReadyToReview {
+            return Err(AppError::new(
+                ErrorCategory::TransactionFailed,
+                "tx.recovery.unsafe_state",
+                "Cannot Mark Transaction as Manually Resolved",
+                format!(
+                    "Cannot mark transaction '{}' as manually resolved from state {:?}: local edits may still exist only in saved snapshots. Use Rollback to Pre-Operation State to restore your edits safely.",
+                    journal.id, journal.state
+                ),
+                TechnicalDetails::default(),
+                vec![RecoveryAction::RollbackTransaction],
+                true,
+            ));
+        }
+
+        // Reuse the exact finalization HEAD & index-tree integrity verification so an external
+        // `git reset --hard HEAD` while in READY_TO_REVIEW cannot delete saved snapshots.
+        verify_ready_to_review_integrity(runner, repo_path, &journal, cancel.clone()).await?;
 
         // Persist durable terminal cleanup decision BEFORE unpinning any snapshot refs.
         journal.state = TransactionState::Finalizing;

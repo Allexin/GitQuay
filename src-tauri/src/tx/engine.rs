@@ -29,7 +29,9 @@ use crate::tx::journal::{
 use crate::tx::preflight::{
     detect_non_gitquay_git_state, resolve_git_dirs, GitDirs, PreflightOptions,
 };
-use crate::tx::recovery::{rollback_active_transaction, rollback_transaction};
+use crate::tx::recovery::{
+    rollback_active_transaction, rollback_transaction, verify_ready_to_review_integrity,
+};
 use crate::tx::snapshot::{
     begin_transaction_locked, cleanup_tx_refs, worktree_lock, SnapshotRequest,
     SNAPSHOT_COMMIT_MESSAGE,
@@ -651,44 +653,7 @@ pub async fn finalize_transaction(
 
         // Verify HEAD and re-applied Phase 2 index tree before committing to FINALIZING
         // so an external `git reset --hard HEAD` cannot silently finalize discarded edits.
-        if let Some(ref expected_head) = journal.expected_head {
-            let current_head = rev_parse_head(runner, repo_path, cancel.clone()).await?;
-            if &current_head != expected_head {
-                return Err(AppError::new(
-                    ErrorCategory::TransactionFailed,
-                    "tx.engine.unexpected_git_state",
-                    "Repository HEAD Changed Externally",
-                    format!(
-                        "Cannot finalize transaction '{}': expected HEAD '{expected_head}', found '{current_head}'.",
-                        journal.id
-                    ),
-                    TechnicalDetails::default(),
-                    vec![RecoveryAction::RollbackTransaction],
-                    true,
-                ));
-            }
-        }
-
-        if journal.has_local_changes {
-            if let Some(ref expected_tree) = journal.expected_review_index_tree {
-                let current_tree =
-                    write_live_index_tree(runner, repo_path, cancel.clone()).await?;
-                if &current_tree != expected_tree {
-                    return Err(AppError::new(
-                        ErrorCategory::TransactionFailed,
-                        "tx.engine.local_changes_discarded_externally",
-                        "Re-Applied Local Changes Were Altered Externally",
-                        format!(
-                            "Cannot finalize transaction '{}': staging tree changed from '{}' to '{}' while in READY_TO_REVIEW (for example via 'git reset --hard HEAD'). Roll back to restore your snapshotted edits.",
-                            journal.id, expected_tree, current_tree
-                        ),
-                        TechnicalDetails::default(),
-                        vec![RecoveryAction::RollbackTransaction],
-                        true,
-                    ));
-                }
-            }
-        }
+        verify_ready_to_review_integrity(runner, repo_path, &journal, cancel.clone()).await?;
 
         // Retry idempotent Phase 2 marker cleanup ONLY when GitQuay recorded that its own
         // Phase 2 markers were still pending removal (never touches external cherry-picks).

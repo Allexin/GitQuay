@@ -18,6 +18,152 @@ async getAppInfo() : Promise<Result<AppInfo, AppError>> {
 }
 },
 /**
+ * Loads persisted application settings (`<AppData>/GitQuay/settings.json`).
+ */
+async getAppSettings() : Promise<Result<AppSettings, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_app_settings") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Atomically persists application settings (`<AppData>/GitQuay/settings.json`).
+ */
+async saveAppSettings(settings: AppSettings) : Promise<Result<AppSettings, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_app_settings", { settings }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists all registered GitQuay projects from `<AppData>/GitQuay/projects.json`.
+ */
+async listProjects() : Promise<Result<ProjectsRegistry, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_projects") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Collects aggregated read-only Dashboard summary data for a registered project.
+ */
+async getProjectDashboard(projectId: string) : Promise<Result<ProjectDashboardResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_project_dashboard", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Updates repo-local `user.email` (and optionally `user.name`) without touching `~/.gitconfig`.
+ */
+async updateRepoIdentity(request: UpdateRepoIdentityRequest) : Promise<Result<RepoIdentityResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_repo_identity", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Updates a repository remote URL inside local `.git/config`.
+ */
+async updateRepoRemoteUrl(request: UpdateRepoRemoteUrlRequest) : Promise<Result<RepoRemoteUrlResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_repo_remote_url", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Executes an `EngineAdapter` toolbar quick action for a project.
+ */
+async executeAdapterAction(projectId: string, actionId: string) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("execute_adapter_action", { projectId, actionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Executes a Zero-Stash transactional Pull ("Update from Server") with live streamed progress
+ * and targeted per-operation cancellation support via [`cancel_operation`].
+ */
+async pullFromServer(request: PullFromServerRequest) : Promise<Result<PullFromServerResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pull_from_server", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Trusts a repository path by persisting it in GitQuay's app-local `trusted_repos.json`
+ * and passing `-c safe.directory=<path>` per Git invocation (never mutating `~/.gitconfig`).
+ */
+async trustRepository(repoPath: string) : Promise<Result<string[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("trust_repository", { repoPath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Marks an interrupted Zero-Stash transaction as manually resolved after safety verification.
+ */
+async markTransactionManuallyResolved(request: MarkTransactionResolvedRequest) : Promise<Result<TransactionJournal, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("mark_transaction_manually_resolved", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Aborts an external interrupted Git state (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, etc.).
+ */
+async abortExternalGitState(projectId: string) : Promise<Result<ExternalGitState | null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("abort_external_git_state", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Attempts to focus the main OS window of a running engine editor process.
+ */
+async focusEditorWindow(pid: number | null) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("focus_editor_window", { pid }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Cancels a single active cancellable operation by its `operation_id` (clone or pull fetch),
+ * returning `cancelled: false` if the operation is no longer cancellable or already completed.
+ */
+async cancelOperation(operationId: string) : Promise<Result<CancelOperationResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cancel_operation", { operationId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Lists categorized working-tree changes (`Content`, `Source`, `Other`, `LocalIgnore`),
  * branch metadata, local ignore paths, and suggested commit message prefix.
  */
@@ -578,9 +724,13 @@ async unlockLfsFiles(request: LfsUnlockFilesRequest) : Promise<Result<LfsUnlockF
 
 
 export const events = __makeEvents__<{
-cloneProgressEvent: CloneProgressEvent
+cloneProgressEvent: CloneProgressEvent,
+operationProgressEvent: OperationProgressEvent,
+projectUpdateEvent: ProjectUpdateEvent
 }>({
-cloneProgressEvent: "clone-progress-event"
+cloneProgressEvent: "clone-progress-event",
+operationProgressEvent: "operation-progress-event",
+projectUpdateEvent: "project-update-event"
 })
 
 /** user-defined constants **/
@@ -604,6 +754,42 @@ export type AppError = { category: ErrorCategory; stage: string; title: string; 
  * Basic application and runtime environment metadata.
  */
 export type AppInfo = { name: string; version: string; os: string; arch: string }
+/**
+ * Global GitQuay application settings (`<config_dir>/GitQuay/settings.json`).
+ */
+export type AppSettings = { version?: number; theme?: ThemeMode; language?: Language;
+/**
+ * `None` until the user picks Classic or Modern on first launch.
+ */
+uiLayout?: UiLayout | null; externalTools?: ExternalToolsConfig;
+/**
+ * Optional user-configured Git executable override.
+ */
+gitPathOverride?: string | null;
+/**
+ * Interval in seconds for background `git ls-remote` -> `git fetch` polling (`0` disables).
+ */
+remotePollIntervalSecs?: number;
+/**
+ * Automatically regenerate `.sln` after updates adding/removing C++/C# files.
+ */
+autoRegenSln?: boolean;
+/**
+ * Automatically prefix commit messages with the branch/task key.
+ */
+autoPrefixCommitMessage?: boolean;
+/**
+ * Optional user handle override for `{user}` branch naming templates.
+ */
+branchUserHandle?: string | null;
+/**
+ * Automatically unlock Git LFS locks on committed files (standard Git LFS).
+ */
+lfsAutoUnlockOnCommit?: boolean;
+/**
+ * Automatically unlock Git LFS locks on reverted files (standard Git LFS).
+ */
+lfsAutoUnlockOnRevert?: boolean; tray?: TraySettings; updateChannel?: UpdateChannel }
 /**
  * Request payload for applying/finalizing a transaction in `READY_TO_REVIEW`.
  */
@@ -741,6 +927,10 @@ favoriteNames: string[] }
  * Outcome returned by [`cancel_clone`].
  */
 export type CancelCloneResult = { cloneId: string; cancelled: boolean }
+/**
+ * Outcome returned by [`crate::commands::cancel_operation`].
+ */
+export type CancelOperationResult = { operationId: string; cancelled: boolean; reason?: string | null }
 /**
  * Request payload for cancelling/rolling back an active or interrupted transaction.
  */
@@ -960,6 +1150,10 @@ export type ConflictResolution =
  */
 "USE_SERVER"
 /**
+ * Metadata describing a connected Unreal Editor plugin session.
+ */
+export type ConnectedPluginSession = { sessionId: number; transport: PluginTransport; protocolVersion: number; projectName: string; projectPath: string; ueVersion: string; pid: number; pluginVersion?: string | null }
+/**
  * Request payload for advancing a transaction after all conflicts in the current phase are resolved.
  */
 export type ContinueTransactionRequest = { projectId: string; transactionId: string }
@@ -1117,6 +1311,42 @@ export type EditorProcess = { pid: number; name: string; exePath?: string | null
  */
 export type EffectiveLfsLockPolicy = { enabled: boolean; autoUnlockOnCommit: boolean; autoUnlockOnRevert: boolean }
 /**
+ * Quick action descriptor exposed by an [`EngineAdapter`] for toolbar and dashboard UI.
+ */
+export type EngineAction = {
+/**
+ * Stable action identifier passed back to [`EngineAdapter::execute_action`].
+ */
+id: string;
+/**
+ * Human-readable default English label.
+ */
+label: string;
+/**
+ * Frontend localization key (`en` / `ru`).
+ */
+i18NKey: string;
+/**
+ * Logical icon token for the UI.
+ */
+icon: string;
+/**
+ * Whether this action is currently executable.
+ */
+enabled: boolean;
+/**
+ * Explanation shown when `enabled == false`.
+ */
+disabledReason?: string | null;
+/**
+ * Whether executing this action should occupy the Exclusive Mutation Lane (e.g. build/regen).
+ */
+requiresMutationLane: boolean;
+/**
+ * Whether this action should be highlighted as the primary adapter action.
+ */
+isPrimary: boolean }
+/**
  * High-level error classification for UI presentation and recovery routing.
  */
 export type ErrorCategory = "GIT_REPO_OWNERSHIP" | "GIT_AUTH_SSH" | "GIT_AUTH_HTTPS" | "GIT_PUSH_REJECTED" | "GIT_COMMAND_FAILED" | "FS_FILE_LOCKED" | "EDITOR_RUNNING" | "TRANSACTION_FAILED" | "NETWORK" | "IO" | "KEYRING" | "PLATFORM" | "CANCELLED" | "INVALID_INPUT" | "INTERNAL"
@@ -1132,6 +1362,10 @@ markerPath: string }
  * Kind of external in-progress Git state detected in a repository's Git directory.
  */
 export type ExternalGitStateKind = "MERGE" | "REBASE" | "CHERRY_PICK" | "REVERT" | "BISECT" | "SEQUENCER"
+/**
+ * External diff, merge, and text editor tool overrides.
+ */
+export type ExternalToolsConfig = { diffTool: string | null; mergeTool: string | null; textEditor: string | null }
 /**
  * Request payload for retrieving an inline text diff for a single repository file.
  */
@@ -1281,6 +1515,10 @@ export type IntegratePreflightRequest = { projectId: string; sourceBranch: strin
  * Pre-flight analysis for *Integrate Branch into Current* (older-file warnings, blocking guards).
  */
 export type IntegratePreflightResult = { projectId: string; currentBranch?: string | null; sourceBranch: string; sourceCommit: string; alreadyMerged: boolean; aheadBehind: AheadBehind; hasLocalChanges: boolean; olderFileWarnings: OlderFileWarning[]; editorRunning?: EditorProcess | null; blockingIssues: AppError[]; canIntegrate: boolean }
+/**
+ * Supported UI localization languages (`docs/SPECIFICATION.md` §2.5 & §8).
+ */
+export type Language = "en" | "ru"
 /**
  * Request payload for launching an external or engine-native diff between two branches for one file.
  */
@@ -1444,6 +1682,10 @@ export type LockingAppType = "UNKNOWN" | "MAIN_WINDOW" | "OTHER_WINDOW" | "SERVI
  */
 export type LockingProcessInfo = { pid: number; name: string; appType: LockingAppType; serviceShortName: string | null }
 /**
+ * Request payload for marking an interrupted Zero-Stash transaction as manually resolved.
+ */
+export type MarkTransactionResolvedRequest = { projectId: string; transactionId: string }
+/**
  * Warning emitted when a file modified in the branch being integrated has an older commit
  * timestamp than the current branch's latest commit touching that same file.
  */
@@ -1461,9 +1703,37 @@ sourceCommittedAt: string;
  */
 ageDeltaSecs: number }
 /**
+ * Real-time streaming progress and diagnostic log event emitted to the Operation Drawer.
+ *
+ * Every user-facing or diagnostic string is redacted via [`redact_secrets`] before emission.
+ * App-owned titles, phases, and messages also carry optional `*_key` + `message_params` fields
+ * so the frontend renders fully localized EN/RU copy while preserving raw Git output in `log_line`.
+ */
+export type OperationProgressEvent = { operationId: string; projectId?: string | null; title: string; titleKey?: string | null; stage: string; phase?: string | null; phaseKey?: string | null; percent?: number | null; message?: string | null; messageKey?: string | null; messageParams: Partial<{ [key in string]: string }>; logLine?: string | null; cancellable: boolean; status: OperationStatus; timestamp: string }
+/**
+ * Lifecycle state of a tracked operation displayed in the Operation Progress & Diagnostics Drawer.
+ */
+export type OperationStatus = "RUNNING" | "COMPLETED" | "CANCELLED" | "FAILED"
+/**
  * Structured result of parsing and analyzing a Git clone URL.
  */
 export type ParsedGitUrl = { originalUrl: string; normalizedUrl: string; protocol: CloneUrlProtocol; host?: string | null; port?: number | null; user?: string | null; owner?: string | null; repoName: string; suggestedFolderName: string; provider: GitHostingProvider; sshSettingsUrl?: string | null; requiresSshSetup: boolean }
+/**
+ * Connection status reported for a specific Unreal project.
+ */
+export type PluginConnectionStatus = { connected: boolean; session?: ConnectedPluginSession | null }
+/**
+ * Transport carrying an active editor plugin session.
+ */
+export type PluginTransport =
+/**
+ * Primary localhost TCP newline-delimited JSON-RPC 2.0 transport.
+ */
+"TCP_JSON_RPC" |
+/**
+ * Isolated legacy UDP 50505 fallback transport.
+ */
+"LEGACY_UDP"
 /**
  * Request payload for live Create Branch preview & validation ([`preview_branch_name`]).
  */
@@ -1490,6 +1760,42 @@ user?: string | null;
  */
 date?: string | null }
 /**
+ * Aggregated dashboard summary for a single GitQuay project (`docs/SPECIFICATION.md` §9.1–9.2).
+ */
+export type ProjectDashboardResponse = { projectId: string; projectName: string; repoPath: string; adapterId: string; adapterDisplayName: string; branch: BranchHeader; modifiedCount: number; stagedCount: number; unstagedCount: number; untrackedCount: number; lastCommit?: CommitInfo | null; userName?: string | null; userEmail?: string | null; remoteName?: string | null; remoteUrl?: string | null; online?: boolean | null; pluginStatus: PluginConnectionStatus; adapterActions: EngineAction[]; recovery: RecoveryState; activeTransaction?: TransactionJournal | null; conflictsCount: number; lfsLocksEnabled: boolean }
+/**
+ * Single registered project entry in `projects.json`.
+ */
+export type ProjectEntry = {
+/**
+ * Stable unique identifier for this project entry.
+ */
+id: string;
+/**
+ * Human-readable display name shown in the project switcher.
+ */
+name: string;
+/**
+ * Root path to the Git repository / project directory.
+ */
+path: string;
+/**
+ * Optional project descriptor file (e.g. `.uproject` path).
+ */
+projectFile?: string | null;
+/**
+ * Engine adapter identifier (`"generic"`, `"unreal"`, `"unity"`, ...).
+ */
+adapterId?: string;
+/**
+ * Optional custom engine installation path override for this project.
+ */
+enginePathOverride?: string | null;
+/**
+ * Additional per-project key/value overrides.
+ */
+customOverrides: Partial<{ [key in string]: string }> }
+/**
  * Candidate project root discovered via `git ls-tree` + registered `EngineAdapter`s.
  */
 export type ProjectRootCandidate = { adapterId: string; adapterDisplayName: string; projectName: string;
@@ -1501,6 +1807,48 @@ projectRoot: string;
  * Optional repository-relative descriptor file (e.g., `"MyGame.uproject"`).
  */
 projectFile?: string | null; isRecommended: boolean; metadata: Partial<{ [key in string]: string }> }
+/**
+ * Real-time notification emitted to the frontend whenever a background remote poll,
+ * filesystem change, mutation completion, or `GitQuayEditorPlugin` session event occurs.
+ */
+export type ProjectUpdateEvent = {
+/**
+ * Originating project ID, or `None` when a global plugin connection status changed.
+ */
+projectId?: string | null; kind: ProjectUpdateKind; online?: boolean | null }
+/**
+ * High-level change category emitted when a project's live state updates in the background.
+ */
+export type ProjectUpdateKind = "FS_CHANGED" | "REMOTE_POLLED" | "REMOTE_UPDATED" | "MUTATION_FINISHED" | "PLUGIN_STATUS_CHANGED"
+/**
+ * Persisted list of registered GitQuay projects (`<config_dir>/GitQuay/projects.json`).
+ */
+export type ProjectsRegistry = { version?: number; projects?: ProjectEntry[] }
+/**
+ * Request payload for executing a Zero-Stash transactional Pull ("Update from Server").
+ */
+export type PullFromServerRequest = { projectId: string;
+/**
+ * Optional operation ID used to correlate streamed [`OperationProgressEvent`]s and Stop requests.
+ */
+operationId?: string | null;
+/**
+ * When `true` (default), fetches from the configured remote before starting the Zero-Stash merge.
+ */
+fetchFirst?: boolean;
+/**
+ * When `true`, automatically finalizes a conflict-free `READY_TO_REVIEW` transaction.
+ * Defaults to `false` so the user can review incoming changes or click Apply.
+ */
+autoFinalize?: boolean;
+/**
+ * Allows explicitly overriding `EngineAdapter::is_editor_running` when `true`.
+ */
+allowWhileEditorRunning?: boolean }
+/**
+ * Outcome returned by [`pull_from_server`].
+ */
+export type PullFromServerResult = { projectId: string; upToDate: boolean; targetRef?: string | null; targetCommit?: string | null; finalized: boolean; step?: TransactionStepResult | null; finalizedResult?: FinalizedTransaction | null }
 /**
  * Status flag for a single ref update in `git push --porcelain`.
  */
@@ -1637,7 +1985,7 @@ export type RecoveryState =
  * Offers **Rollback to Pre-Operation State**, **Resume Conflict Resolution**, or
  * **Mark as Manually Resolved**.
  */
-{ kind: "TRANSACTION_RECOVERY_REQUIRED"; journal: TransactionJournal; interruptedState: TransactionState; unmergedFiles: string[]; canResume: boolean } |
+{ kind: "TRANSACTION_RECOVERY_REQUIRED"; journal: TransactionJournal; interruptedState: TransactionState; unmergedFiles: string[]; canRollback: boolean; canResume: boolean; canMarkResolved: boolean } |
 /**
  * An external interrupted Git operation (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`)
  * exists without a GitQuay transaction journal.
@@ -1668,6 +2016,14 @@ export type RepoConfigSource =
  * No repo config or cached copy existed; defaults were returned.
  */
 "DEFAULT"
+/**
+ * Outcome returned by [`update_repo_identity`].
+ */
+export type RepoIdentityResponse = { projectId: string; userName?: string | null; userEmail?: string | null }
+/**
+ * Outcome returned by [`update_repo_remote_url`].
+ */
+export type RepoRemoteUrlResponse = { projectId: string; remoteName: string; remoteUrl: string }
 /**
  * Request payload for Safe Reset to Commit (`git reset --mixed <commit>`).
  */
@@ -1831,6 +2187,10 @@ export type SwitchBranchResult = { projectId: string; targetBranch: string; reso
  */
 export type TechnicalDetails = { command: string | null; exitCode: number | null; stdoutTail: string | null; stderrTail: string | null; filePath: string | null; lockingProcess: string | null; lockingProcesses?: LockingProcessInfo[] }
 /**
+ * UI color theme preference.
+ */
+export type ThemeMode = "dark" | "light" | "system"
+/**
  * Request payload for pinning/unpinning a favorite branch in `.git/gitquay/state.json`.
  */
 export type ToggleFavoriteBranchRequest = { projectId: string; branchName: string;
@@ -1958,6 +2318,29 @@ export type TransactionStepResult = { journal: TransactionJournal;
  * Currently unmerged files (non-empty when `journal.state` is `MERGE_CONFLICTS` or `LOCAL_CONFLICTS`).
  */
 conflicts: ConflictEntry[] }
+/**
+ * System tray and autostart preferences.
+ */
+export type TraySettings = { minimizeToTray: boolean; startMinimized: boolean; autostart: boolean }
+/**
+ * Switchable UI layout mode (`docs/SPECIFICATION.md` §9.1).
+ *
+ * Stored as `Option<UiLayout>` in [`AppSettings`]: `None` triggers the first-launch
+ * visual layout picker.
+ */
+export type UiLayout = "classic" | "modern"
+/**
+ * Release update channel (`docs/SPECIFICATION.md` §2.5).
+ */
+export type UpdateChannel = "stable" | "qa"
+/**
+ * Request payload for updating repo-local `user.email` (and optionally `user.name`).
+ */
+export type UpdateRepoIdentityRequest = { projectId: string; userEmail: string; userName?: string | null }
+/**
+ * Request payload for updating a repository remote's URL (`git remote set-url`).
+ */
+export type UpdateRepoRemoteUrlRequest = { projectId: string; remoteName?: string | null; remoteUrl: string }
 
 /** tauri-specta globals **/
 

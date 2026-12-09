@@ -11,6 +11,7 @@ pub mod branch_naming;
 pub mod branches;
 pub mod clone_wizard;
 pub mod commit_revert;
+pub mod dashboard;
 pub mod history_review;
 pub mod lfs_locks;
 pub mod transactions;
@@ -67,6 +68,15 @@ pub use commit_revert::{
     LocalChangeItem, LocalChangesResponse, LocalIgnoreUpdateRequest, PushUnpushedRequest,
     PushUnpushedResult, RevertLocalChangesRequest, RevertLocalChangesResult, WorkflowContext,
 };
+pub use dashboard::{
+    add_trusted_directory, execute_adapter_action, get_project_dashboard, load_trusted_directories,
+    normalize_safe_directory_path, pull_from_server, update_repo_identity, update_repo_remote_url,
+    CancelOperationResult, OperationCancelGuard, OperationCancelRegistry, OperationProgressEvent,
+    OperationProgressSink, OperationStatus, ProjectDashboardResponse, ProjectUpdateEvent,
+    ProjectUpdateKind, ProjectUpdateSink, PullFromServerRequest, PullFromServerResult,
+    RepoIdentityResponse, RepoRemoteUrlResponse, UpdateRepoIdentityRequest,
+    UpdateRepoRemoteUrlRequest, TRUSTED_REPOS_FILENAME,
+};
 pub use history_review::{
     get_code_review_diff, get_code_review_file_diff, get_commit_details,
     launch_code_review_file_diff, list_commit_history, reset_to_commit, CodeReviewDiffResponse,
@@ -82,8 +92,9 @@ pub use lfs_locks::{
     LfsUnlockFilesResult, ListLfsLocksRequest,
 };
 pub use transactions::{
-    apply_transaction, cancel_transaction_workflow, continue_transaction, get_transaction_state,
+    abort_external_git_state_workflow, apply_transaction, cancel_transaction_workflow,
+    continue_transaction, get_transaction_state, mark_transaction_manually_resolved_workflow,
     resolve_transaction_conflict, resume_transaction_workflow, ApplyTransactionRequest,
-    CancelTransactionRequest, ContinueTransactionRequest, ResolveTransactionConflictRequest,
-    TransactionStatusResponse,
+    CancelTransactionRequest, ContinueTransactionRequest, MarkTransactionResolvedRequest,
+    ResolveTransactionConflictRequest, TransactionStatusResponse,
 };

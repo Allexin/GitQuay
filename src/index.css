@@ -1,1 +1,100 @@
 @import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --gq-bg: #f3f6fb;
+  --gq-surface: #ffffff;
+  --gq-surface-elevated: #f8fafd;
+  --gq-surface-subtle: #eaf0f8;
+  --gq-border: #d5dfec;
+  --gq-border-strong: #b6c5da;
+  --gq-text: #0f172a;
+  --gq-text-muted: #475569;
+  --gq-text-subtle: #64748b;
+  --gq-accent: #0284c7;
+  --gq-accent-hover: #0369a1;
+  --gq-accent-soft: #e0f2fe;
+  --gq-accent-text: #0369a1;
+  --gq-success: #059669;
+  --gq-success-soft: #d1fae5;
+  --gq-warning: #d97706;
+  --gq-warning-soft: #fef3c7;
+  --gq-danger: #dc2626;
+  --gq-danger-soft: #fee2e2;
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --gq-bg: #0b111c;
+  --gq-surface: #111927;
+  --gq-surface-elevated: #172234;
+  --gq-surface-subtle: #1d2b42;
+  --gq-border: #25344d;
+  --gq-border-strong: #374c6e;
+  --gq-text: #eef3fb;
+  --gq-text-muted: #9eb0c9;
+  --gq-text-subtle: #788ba7;
+  --gq-accent: #38bdf8;
+  --gq-accent-hover: #0ea5e9;
+  --gq-accent-soft: rgba(56, 189, 248, 0.14);
+  --gq-accent-text: #7dd3fc;
+  --gq-success: #34d399;
+  --gq-success-soft: rgba(52, 211, 153, 0.14);
+  --gq-warning: #fbbf24;
+  --gq-warning-soft: rgba(251, 191, 36, 0.14);
+  --gq-danger: #fb7185;
+  --gq-danger-soft: rgba(251, 113, 133, 0.14);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--gq-bg);
+  color: var(--gq-text);
+  font-family:
+    "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.gq-panel {
+  background-color: var(--gq-surface);
+  border-color: var(--gq-border);
+  color: var(--gq-text);
+}
+
+.gq-panel-elevated {
+  background-color: var(--gq-surface-elevated);
+  border-color: var(--gq-border);
+  color: var(--gq-text);
+}
+
+.gq-subtle {
+  background-color: var(--gq-surface-subtle);
+}
+
+.gq-text-muted {
+  color: var(--gq-text-muted);
+}
+
+.gq-text-subtle {
+  color: var(--gq-text-subtle);
+}
+
+.gq-border {
+  border-color: var(--gq-border);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--gq-accent);
+  outline-offset: 2px;
+}

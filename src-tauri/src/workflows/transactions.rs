@@ -13,11 +13,12 @@ use crate::adapter::AdapterAfterUpdateHook;
 use crate::error::{AppError, TechnicalDetails};
 use crate::project::{BackgroundOperation, MutationContentionPolicy, MutationOperation};
 use crate::tx::{
-    cancel_transaction as tx_cancel_transaction, continue_after_local_conflicts,
-    continue_after_merge_conflicts, finalize_transaction, inspect_recovery_state, list_conflicts,
-    read_journal, resolve_conflicts_bulk, resume_transaction as tx_resume_transaction,
+    abort_external_git_state, cancel_transaction as tx_cancel_transaction,
+    continue_after_local_conflicts, continue_after_merge_conflicts, finalize_transaction,
+    inspect_recovery_state, list_conflicts, mark_transaction_manually_resolved, read_journal,
+    resolve_conflicts_bulk, resume_transaction as tx_resume_transaction,
     rollback_active_transaction, ConflictEntry, ConflictPhase, ConflictResolution,
-    FinalizedTransaction, RecoveryState, TransactionJournal, TransactionState,
+    ExternalGitState, FinalizedTransaction, RecoveryState, TransactionJournal, TransactionState,
     TransactionStepResult,
 };
 use crate::workflows::commit_revert::{validate_repo_relative_path, WorkflowContext};
@@ -71,6 +72,14 @@ pub struct CancelTransactionRequest {
     /// Optional expected transaction ID (validated when supplied; omit for crash recovery rollback).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transaction_id: Option<String>,
+}
+
+/// Request payload for marking an interrupted Zero-Stash transaction as manually resolved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkTransactionResolvedRequest {
+    pub project_id: String,
+    pub transaction_id: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +308,51 @@ pub async fn resume_transaction_workflow(
                 let repo_path = ctx.handle.repo_path();
                 let git = ctx.handle.git_runner();
                 tx_resume_transaction(git, repo_path, None).await
+            },
+        )
+        .await
+}
+
+/// Marks an interrupted Zero-Stash transaction as manually resolved on the Exclusive Mutation Lane
+/// after verifying no unmerged files or active Git markers remain.
+pub async fn mark_transaction_manually_resolved_workflow(
+    ctx: &WorkflowContext,
+    request: &MarkTransactionResolvedRequest,
+) -> Result<TransactionJournal, AppError> {
+    let tx_id = request.transaction_id.trim().to_string();
+    if tx_id.is_empty() {
+        return Err(AppError::invalid_input(
+            "tx.workflow.mark_resolved.tx_id",
+            "Transaction ID must not be empty.",
+        ));
+    }
+
+    ctx.handle
+        .run_mutation(
+            MutationOperation::Transaction,
+            MutationContentionPolicy::Reject,
+            || async move {
+                let repo_path = ctx.handle.repo_path();
+                let git = ctx.handle.git_runner();
+                mark_transaction_manually_resolved(git, repo_path, &tx_id, None).await
+            },
+        )
+        .await
+}
+
+/// Aborts an external interrupted Git state (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`,
+/// `REVERT_HEAD`, `BISECT_LOG`) when no GitQuay transaction journal is present.
+pub async fn abort_external_git_state_workflow(
+    ctx: &WorkflowContext,
+) -> Result<Option<ExternalGitState>, AppError> {
+    ctx.handle
+        .run_mutation(
+            MutationOperation::Transaction,
+            MutationContentionPolicy::Reject,
+            || async move {
+                let repo_path = ctx.handle.repo_path();
+                let git = ctx.handle.git_runner();
+                abort_external_git_state(git, repo_path, None).await
             },
         )
         .await

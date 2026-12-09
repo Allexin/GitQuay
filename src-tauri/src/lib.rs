@@ -18,9 +18,10 @@ pub mod workflows;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use tauri::Manager;
+use tauri_specta::Event;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::adapter::{AdapterRegistry, DetectedProject, ProjectContext};
@@ -30,10 +31,12 @@ use crate::config::{
 };
 use crate::error::AppError;
 use crate::git::GitRunner;
-use crate::project::ProjectManager;
+use crate::project::{ProjectEvent, ProjectHandle, ProjectManager};
 use crate::ue_plugin::{UePluginService, UePluginServiceConfig};
 use crate::workflows::{
-    CloneManager, CloneProgressSink, CloneRepositoryRequest, CloneRepositoryResult, WorkflowContext,
+    load_trusted_directories, CloneManager, CloneProgressSink, CloneRepositoryRequest,
+    CloneRepositoryResult, OperationCancelRegistry, ProjectUpdateEvent, ProjectUpdateKind,
+    ProjectUpdateSink, WorkflowContext,
 };
 
 /// Shared backend services initialized during desktop startup and torn down on app exit.
@@ -47,6 +50,9 @@ pub struct DesktopServices {
     pub adapter_registry: Arc<AdapterRegistry>,
     pub project_manager: Arc<ProjectManager>,
     pub clone_manager: Arc<CloneManager>,
+    pub operation_registry: Arc<OperationCancelRegistry>,
+    pub trusted_directories: Arc<RwLock<Vec<String>>>,
+    project_update_sink: RwLock<Option<ProjectUpdateSink>>,
     project_open_lock: AsyncMutex<()>,
 }
 
@@ -71,16 +77,126 @@ impl DesktopServices {
         )));
         let project_manager = Arc::new(ProjectManager::new());
         let clone_manager = Arc::new(CloneManager::new());
+        let operation_registry = Arc::new(OperationCancelRegistry::new());
+        let initial_trusted = load_trusted_directories(config_paths.app_dir()).unwrap_or_default();
+        let trusted_directories = Arc::new(RwLock::new(initial_trusted));
         let services = Self {
             config_paths,
             plugin_service,
             adapter_registry,
             project_manager,
             clone_manager,
+            operation_registry,
+            trusted_directories,
+            project_update_sink: RwLock::new(None),
             project_open_lock: AsyncMutex::new(()),
         };
         let _ = services.open_registered_projects().await;
         Ok(services)
+    }
+
+    /// Installs a sink forwarded live [`ProjectUpdateEvent`]s from opened project actors
+    /// (remote polling, filesystem changes, mutation completion) and `GitQuayEditorPlugin`
+    /// connection status changes, and attaches bridges to any already-open projects.
+    pub async fn install_project_update_sink(&self, sink: ProjectUpdateSink) {
+        *self
+            .project_update_sink
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&sink));
+
+        // Forward TCP & legacy UDP plugin connection lifecycle events.
+        let mut tcp_rx = self.plugin_service.subscribe_tcp_events();
+        let tcp_sink = Arc::clone(&sink);
+        tokio::spawn(async move {
+            while let Ok(_ev) = tcp_rx.recv().await {
+                tcp_sink(ProjectUpdateEvent {
+                    project_id: None,
+                    kind: ProjectUpdateKind::PluginStatusChanged,
+                    online: None,
+                });
+            }
+        });
+
+        // TODO(remove-2027-12): Remove legacy UDP plugin status event bridge.
+        if let Some(mut udp_rx) = self.plugin_service.subscribe_legacy_udp_events() {
+            let udp_sink = Arc::clone(&sink);
+            tokio::spawn(async move {
+                while let Ok(_ev) = udp_rx.recv().await {
+                    udp_sink(ProjectUpdateEvent {
+                        project_id: None,
+                        kind: ProjectUpdateKind::PluginStatusChanged,
+                        online: None,
+                    });
+                }
+            });
+        }
+
+        for id in self.project_manager.list_open_projects().await {
+            if let Some(handle) = self.project_manager.get_project(&id).await {
+                self.spawn_project_event_bridge(&handle);
+            }
+        }
+    }
+
+    fn spawn_project_event_bridge(&self, handle: &ProjectHandle) {
+        let Some(sink) = self
+            .project_update_sink
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        else {
+            return;
+        };
+
+        let mut rx = handle.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ProjectEvent::FsChanged { project_id, .. })
+                    | Ok(ProjectEvent::FsRescanRequired { project_id, .. }) => {
+                        sink(ProjectUpdateEvent {
+                            project_id: Some(project_id),
+                            kind: ProjectUpdateKind::FsChanged,
+                            online: None,
+                        });
+                    }
+                    Ok(ProjectEvent::RemotePolled {
+                        project_id, online, ..
+                    }) => {
+                        sink(ProjectUpdateEvent {
+                            project_id: Some(project_id),
+                            kind: ProjectUpdateKind::RemotePolled,
+                            online: Some(online),
+                        });
+                    }
+                    Ok(ProjectEvent::RemotePollError { project_id, .. }) => {
+                        sink(ProjectUpdateEvent {
+                            project_id: Some(project_id),
+                            kind: ProjectUpdateKind::RemotePolled,
+                            online: Some(false),
+                        });
+                    }
+                    Ok(ProjectEvent::RemoteUpdated { project_id, .. }) => {
+                        sink(ProjectUpdateEvent {
+                            project_id: Some(project_id),
+                            kind: ProjectUpdateKind::RemoteUpdated,
+                            online: Some(true),
+                        });
+                    }
+                    Ok(ProjectEvent::MutationFinished { project_id, .. }) => {
+                        sink(ProjectUpdateEvent {
+                            project_id: Some(project_id),
+                            kind: ProjectUpdateKind::MutationFinished,
+                            online: None,
+                        });
+                    }
+                    Ok(ProjectEvent::ProjectClosed { .. }) => break,
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
     }
 
     /// Opens all currently registered projects from `<config_dir>/GitQuay/projects.json` into
@@ -99,7 +215,9 @@ impl DesktopServices {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let git_runner = GitRunner::resolve_default(git_override).await?;
+        let git_runner = GitRunner::resolve_default(git_override)
+            .await?
+            .with_trusted_directories(Arc::clone(&self.trusted_directories));
 
         let _guard = self.project_open_lock.lock().await;
         let mut opened = Vec::new();
@@ -108,12 +226,12 @@ impl DesktopServices {
                 opened.push(entry.id.clone());
                 continue;
             }
-            if self
+            if let Ok(handle) = self
                 .project_manager
                 .open_project_with_settings(&entry.id, &entry.path, git_runner.clone(), &settings)
                 .await
-                .is_ok()
             {
+                self.spawn_project_event_bridge(&handle);
                 opened.push(entry.id.clone());
             }
         }
@@ -150,11 +268,16 @@ impl DesktopServices {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let git_runner = GitRunner::resolve_default(git_override).await?;
+        let git_runner = GitRunner::resolve_default(git_override)
+            .await?
+            .with_trusted_directories(Arc::clone(&self.trusted_directories));
 
-        self.project_manager
+        let handle = self
+            .project_manager
             .open_project_with_settings(&entry.id, &entry.path, git_runner, &settings)
-            .await
+            .await?;
+        self.spawn_project_event_bridge(&handle);
+        Ok(handle)
     }
 
     /// Resolves a [`WorkflowContext`] for an open or registered project managed by [`ProjectManager`].
@@ -194,7 +317,8 @@ impl DesktopServices {
         ))
     }
 
-    /// Resolves a [`GitRunner`] honoring `AppSettings::git_path_override`.
+    /// Resolves a [`GitRunner`] honoring `AppSettings::git_path_override` and per-invocation
+    /// trusted `safe.directory` entries.
     pub async fn resolve_git_runner(&self) -> Result<GitRunner, AppError> {
         let settings = load_app_settings(self.config_paths.app_dir())?;
         let git_override = settings
@@ -203,7 +327,9 @@ impl DesktopServices {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        GitRunner::resolve_default(git_override).await
+        Ok(GitRunner::resolve_default(git_override)
+            .await?
+            .with_trusted_directories(Arc::clone(&self.trusted_directories)))
     }
 
     /// Executes a cancellable clone and (when `request.register_project` is `true`) registers and
@@ -328,18 +454,23 @@ impl DesktopServices {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
-            let git_runner = GitRunner::resolve_default(git_override).await?;
-            self.project_manager
+            let git_runner = GitRunner::resolve_default(git_override)
+                .await?
+                .with_trusted_directories(Arc::clone(&self.trusted_directories));
+            let handle = self
+                .project_manager
                 .open_project_with_settings(&project_id, repo_path, git_runner, &settings)
                 .await?;
+            self.spawn_project_event_bridge(&handle);
         }
 
         Ok(project_id)
     }
 
-    /// Gracefully shuts down all active clone operations, open project actors, and the shared
+    /// Gracefully shuts down all active clone/pull operations, open project actors, and the shared
     /// plugin IPC service.
     pub async fn shutdown(&self) {
+        self.operation_registry.cancel_all();
         self.clone_manager.cancel_all();
         self.project_manager.shutdown_all().await;
         self.plugin_service.shutdown().await;
@@ -378,6 +509,11 @@ pub fn run() -> Result<(), AppError> {
                 tauri::async_runtime::block_on(DesktopServices::start_for_paths(config_paths))
                     .map_err(|err| std::io::Error::other(err.message))?,
             );
+            let update_handle = app.handle().clone();
+            let update_sink: ProjectUpdateSink = Arc::new(move |event: ProjectUpdateEvent| {
+                let _ = event.emit(&update_handle);
+            });
+            tauri::async_runtime::block_on(services.install_project_update_sink(update_sink));
             app.manage(Arc::clone(&services.plugin_service));
             app.manage(Arc::clone(&services.adapter_registry));
             app.manage(Arc::clone(&services.project_manager));

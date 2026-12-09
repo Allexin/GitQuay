@@ -790,12 +790,16 @@ async fn rollback_restores_head_worktree_colliding_untracked_and_exact_index_tre
             journal,
             interrupted_state,
             unmerged_files,
+            can_rollback,
             can_resume,
+            can_mark_resolved,
         } => {
             assert_eq!(journal.state, TransactionState::RecoveryRequired);
             assert_eq!(interrupted_state, TransactionState::MergeConflicts);
             assert_eq!(unmerged_files, vec!["shared.txt".to_string()]);
+            assert!(can_rollback);
             assert!(can_resume);
+            assert!(!can_mark_resolved);
         }
         other => panic!("expected TransactionRecoveryRequired, got {other:?}"),
     }

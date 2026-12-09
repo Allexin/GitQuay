@@ -7,13 +7,18 @@ use specta::Type;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
+use crate::config::{
+    load_app_settings, load_projects_registry, save_app_settings as persist_app_settings,
+    AppSettings, ProjectsRegistry,
+};
 use crate::error::AppError;
-use crate::tx::{FinalizedTransaction, TransactionJournal, TransactionStepResult};
+use crate::platform::window::focus_process_window;
+use crate::tx::{ExternalGitState, FinalizedTransaction, TransactionJournal, TransactionStepResult};
 use crate::workflows::{
     self, ApplyTransactionRequest, BranchDiffRequest, BranchDiffResponse, BranchFileDiffRequest,
     BranchFileDiffResponse, BranchNamePreview, BranchNamingRulesResponse, BranchTreeResponse,
-    CancelCloneResult, CancelTransactionRequest, CloneProgressEvent, CloneProgressSink,
-    CloneRepositoryRequest, CloneRepositoryResult, CodeReviewDiffResponse,
+    CancelCloneResult, CancelOperationResult, CancelTransactionRequest, CloneProgressEvent,
+    CloneProgressSink, CloneRepositoryRequest, CloneRepositoryResult, CodeReviewDiffResponse,
     CodeReviewFileDiffRequest, CodeReviewFileDiffResponse, CodeReviewRangeRequest,
     CommitAndPushRequest, CommitAndPushResult, CommitDetailsRequest, CommitDetailsResponse,
     CommitHistoryRequest, CommitHistoryResponse, CommitPrefixSuggestion, CommitRequest,
@@ -26,13 +31,16 @@ use crate::workflows::{
     LaunchCodeReviewFileDiffRequest, LaunchFileDiffRequest, LaunchFileDiffResult,
     LfsLockFilesRequest, LfsLockFilesResult, LfsLocksResponse, LfsUnlockFilesRequest,
     LfsUnlockFilesResult, ListLfsLocksRequest, ListRemoteBranchesRequest,
-    ListRemoteBranchesResponse, LocalChangesResponse, LocalIgnoreUpdateRequest, ParsedGitUrl,
-    PreviewBranchNameRequest, PushUnpushedRequest, PushUnpushedResult, ResetToCommitRequest,
-    ResetToCommitResult, ResolveTransactionConflictRequest, RevertLocalChangesRequest,
-    RevertLocalChangesResult, SetupSshConfigRequest, SetupSshConfigResult,
-    SshKeyDiscoveryResponse, SwitchBranchPreflightRequest, SwitchBranchPreflightResult,
-    SwitchBranchRequest, SwitchBranchResult, ToggleFavoriteBranchRequest,
-    ToggleFavoriteBranchResult, TransactionStatusResponse,
+    ListRemoteBranchesResponse, LocalChangesResponse, LocalIgnoreUpdateRequest,
+    MarkTransactionResolvedRequest, OperationProgressEvent, OperationProgressSink, ParsedGitUrl,
+    PreviewBranchNameRequest, ProjectDashboardResponse, PullFromServerRequest,
+    PullFromServerResult, PushUnpushedRequest, PushUnpushedResult, RepoIdentityResponse,
+    RepoRemoteUrlResponse, ResetToCommitRequest, ResetToCommitResult,
+    ResolveTransactionConflictRequest, RevertLocalChangesRequest, RevertLocalChangesResult,
+    SetupSshConfigRequest, SetupSshConfigResult, SshKeyDiscoveryResponse,
+    SwitchBranchPreflightRequest, SwitchBranchPreflightResult, SwitchBranchRequest,
+    SwitchBranchResult, ToggleFavoriteBranchRequest, ToggleFavoriteBranchResult,
+    TransactionStatusResponse, UpdateRepoIdentityRequest, UpdateRepoRemoteUrlRequest,
 };
 use crate::DesktopServices;
 
@@ -55,6 +63,197 @@ pub fn get_app_info() -> Result<AppInfo, AppError> {
         version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
+    })
+}
+
+/// Loads persisted application settings (`<AppData>/GitQuay/settings.json`).
+#[tauri::command]
+#[specta::specta]
+pub fn get_app_settings(services: State<'_, Arc<DesktopServices>>) -> Result<AppSettings, AppError> {
+    load_app_settings(services.config_paths.app_dir())
+}
+
+/// Atomically persists application settings (`<AppData>/GitQuay/settings.json`).
+#[tauri::command]
+#[specta::specta]
+pub fn save_app_settings(
+    settings: AppSettings,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<AppSettings, AppError> {
+    persist_app_settings(services.config_paths.app_dir(), &settings)?;
+    Ok(settings)
+}
+
+/// Lists all registered GitQuay projects from `<AppData>/GitQuay/projects.json`.
+#[tauri::command]
+#[specta::specta]
+pub fn list_projects(
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ProjectsRegistry, AppError> {
+    load_projects_registry(services.config_paths.app_dir())
+}
+
+/// Collects aggregated read-only Dashboard summary data for a registered project.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_project_dashboard(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ProjectDashboardResponse, AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::get_project_dashboard(&ctx, Some(services.plugin_service.as_ref())).await
+}
+
+/// Updates repo-local `user.email` (and optionally `user.name`) without touching `~/.gitconfig`.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_repo_identity(
+    request: UpdateRepoIdentityRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<RepoIdentityResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::update_repo_identity(&ctx, &request).await
+}
+
+/// Updates a repository remote URL inside local `.git/config`.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_repo_remote_url(
+    request: UpdateRepoRemoteUrlRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<RepoRemoteUrlResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::update_repo_remote_url(&ctx, &request).await
+}
+
+/// Executes an `EngineAdapter` toolbar quick action for a project.
+#[tauri::command]
+#[specta::specta]
+pub async fn execute_adapter_action(
+    project_id: String,
+    action_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<(), AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::execute_adapter_action(&ctx, &action_id).await
+}
+
+/// Executes a Zero-Stash transactional Pull ("Update from Server") with live streamed progress
+/// and targeted per-operation cancellation support via [`cancel_operation`].
+#[tauri::command]
+#[specta::specta]
+pub async fn pull_from_server(
+    request: PullFromServerRequest,
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<PullFromServerResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    let sink: OperationProgressSink = Arc::new(move |event: OperationProgressEvent| {
+        let _ = event.emit(&app);
+    });
+    workflows::pull_from_server(
+        &ctx,
+        &request,
+        Some(sink),
+        Some(Arc::clone(&services.operation_registry)),
+    )
+    .await
+}
+
+/// Trusts a repository path by persisting it in GitQuay's app-local `trusted_repos.json`
+/// and passing `-c safe.directory=<path>` per Git invocation (never mutating `~/.gitconfig`).
+#[tauri::command]
+#[specta::specta]
+pub fn trust_repository(
+    repo_path: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<Vec<String>, AppError> {
+    workflows::add_trusted_directory(
+        services.config_paths.app_dir(),
+        &services.trusted_directories,
+        &repo_path,
+    )
+}
+
+/// Marks an interrupted Zero-Stash transaction as manually resolved after safety verification.
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_transaction_manually_resolved(
+    request: MarkTransactionResolvedRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TransactionJournal, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::mark_transaction_manually_resolved_workflow(&ctx, &request).await
+}
+
+/// Aborts an external interrupted Git state (`MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, etc.).
+#[tauri::command]
+#[specta::specta]
+pub async fn abort_external_git_state(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<Option<ExternalGitState>, AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::abort_external_git_state_workflow(&ctx).await
+}
+
+/// Attempts to focus the main OS window of a running engine editor process.
+#[tauri::command]
+#[specta::specta]
+pub fn focus_editor_window(pid: Option<u32>) -> Result<bool, AppError> {
+    match pid {
+        Some(p) => focus_process_window(p),
+        None => Ok(false),
+    }
+}
+
+/// Cancels a single active cancellable operation by its `operation_id` (clone or pull fetch),
+/// returning `cancelled: false` if the operation is no longer cancellable or already completed.
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_operation(
+    operation_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CancelOperationResult, AppError> {
+    let trimmed = operation_id.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_input(
+            "operation.cancel.validate",
+            "Operation ID must not be empty.",
+        ));
+    }
+
+    let clone_res = workflows::cancel_clone(&services.clone_manager, trimmed);
+    if clone_res.cancelled {
+        return Ok(CancelOperationResult {
+            operation_id: trimmed.to_string(),
+            cancelled: true,
+            reason: None,
+        });
+    }
+
+    if services.operation_registry.cancel(trimmed) {
+        return Ok(CancelOperationResult {
+            operation_id: trimmed.to_string(),
+            cancelled: true,
+            reason: None,
+        });
+    }
+
+    Ok(CancelOperationResult {
+        operation_id: trimmed.to_string(),
+        cancelled: false,
+        reason: Some(
+            "Operation is no longer in a cancellable phase or has already finished.".to_string(),
+        ),
     })
 }
 

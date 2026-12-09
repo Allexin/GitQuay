@@ -74,6 +74,8 @@ pub struct ProjectActorCore {
     fs_sync: Mutex<FsLaneSyncState>,
     /// Signals full actor shutdown (closes admission, cancels background ops, stops watcher/poller).
     shutdown_token: CancellationToken,
+    /// Last known remote connectivity state reported by background remote polling.
+    last_online: Mutex<Option<bool>>,
     /// Broadcast channel for project status and lifecycle events.
     events_tx: broadcast::Sender<ProjectEvent>,
 }
@@ -101,6 +103,7 @@ impl ProjectActorCore {
             background_tokens: Mutex::new(HashMap::new()),
             fs_sync: Mutex::new(FsLaneSyncState::default()),
             shutdown_token: CancellationToken::new(),
+            last_online: Mutex::new(None),
             events_tx,
         })
     }
@@ -143,7 +146,24 @@ impl ProjectActorCore {
 
     /// Emits a [`ProjectEvent`] to all current subscribers.
     pub fn emit(&self, event: ProjectEvent) {
+        match &event {
+            ProjectEvent::RemotePolled { online, .. } => {
+                *self.last_online.lock().unwrap_or_else(|p| p.into_inner()) = Some(*online);
+            }
+            ProjectEvent::RemoteUpdated { .. } => {
+                *self.last_online.lock().unwrap_or_else(|p| p.into_inner()) = Some(true);
+            }
+            ProjectEvent::RemotePollError { .. } => {
+                *self.last_online.lock().unwrap_or_else(|p| p.into_inner()) = Some(false);
+            }
+            _ => {}
+        }
         let _ = self.events_tx.send(event);
+    }
+
+    /// Returns the last known remote connectivity state (`None` if not yet polled).
+    pub fn last_online(&self) -> Option<bool> {
+        *self.last_online.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Returns `true` if the Exclusive Mutation Lane is currently active.

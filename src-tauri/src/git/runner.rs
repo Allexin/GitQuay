@@ -5,7 +5,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
@@ -318,6 +318,7 @@ pub type CommandObserver = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
 #[derive(Clone)]
 pub struct GitRunner {
     git_exe: PathBuf,
+    trusted_directories: Arc<RwLock<Vec<String>>>,
     #[cfg(test)]
     command_observer: Option<CommandObserver>,
 }
@@ -335,6 +336,7 @@ impl GitRunner {
     pub fn new(git_exe: impl Into<PathBuf>) -> Self {
         Self {
             git_exe: git_exe.into(),
+            trusted_directories: Arc::new(RwLock::new(Vec::new())),
             #[cfg(test)]
             command_observer: None,
         }
@@ -344,9 +346,17 @@ impl GitRunner {
     pub fn from_resolved(resolved: &ResolvedGit) -> Self {
         Self {
             git_exe: resolved.executable.clone(),
+            trusted_directories: Arc::new(RwLock::new(Vec::new())),
             #[cfg(test)]
             command_observer: None,
         }
+    }
+
+    /// Attaches a shared trusted-directories list applied per invocation via `-c safe.directory=...`
+    /// without ever mutating global `~/.gitconfig`.
+    pub fn with_trusted_directories(mut self, dirs: Arc<RwLock<Vec<String>>>) -> Self {
+        self.trusted_directories = dirs;
+        self
     }
 
     /// Attaches a test-only command observer notified before every Git invocation (including
@@ -373,7 +383,17 @@ impl GitRunner {
     /// and process-tree cancellation support.
     pub async fn run(&self, command: GitCommand) -> Result<GitOutput, AppError> {
         let stage = command.stage.clone();
-        let full_args = command.build_args();
+        let trusted: Vec<String> = self
+            .trusted_directories
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut full_args = Vec::with_capacity(trusted.len() * 2 + command.args.len() + 12);
+        for dir in trusted {
+            full_args.push("-c".to_string());
+            full_args.push(format!("safe.directory={dir}"));
+        }
+        full_args.extend(command.build_args());
 
         #[cfg(test)]
         if let Some(observer) = &self.command_observer {

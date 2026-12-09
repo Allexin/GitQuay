@@ -6,13 +6,26 @@ use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, collect_events, Builder};
 
 use crate::commands;
-use crate::workflows::CloneProgressEvent;
+use crate::workflows::{CloneProgressEvent, OperationProgressEvent, ProjectUpdateEvent};
 
 /// Builds the configured `tauri-specta` builder with all registered IPC commands and events.
 pub fn build_specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             commands::get_app_info,
+            commands::get_app_settings,
+            commands::save_app_settings,
+            commands::list_projects,
+            commands::get_project_dashboard,
+            commands::update_repo_identity,
+            commands::update_repo_remote_url,
+            commands::execute_adapter_action,
+            commands::pull_from_server,
+            commands::trust_repository,
+            commands::mark_transaction_manually_resolved,
+            commands::abort_external_git_state,
+            commands::focus_editor_window,
+            commands::cancel_operation,
             commands::list_local_changes,
             commands::get_file_diff,
             commands::launch_file_diff,
@@ -62,7 +75,11 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::lock_lfs_files,
             commands::unlock_lfs_files,
         ])
-        .events(collect_events![CloneProgressEvent])
+        .events(collect_events![
+            CloneProgressEvent,
+            OperationProgressEvent,
+            ProjectUpdateEvent
+        ])
 }
 
 /// Exports TypeScript bindings for all registered commands to `output_path`,
@@ -107,6 +124,27 @@ mod tests {
         let generated = std::fs::read_to_string(&output).expect("bindings file should be readable");
         for expected in [
             "getAppInfo",
+            "getAppSettings",
+            "saveAppSettings",
+            "listProjects",
+            "getProjectDashboard",
+            "updateRepoIdentity",
+            "updateRepoRemoteUrl",
+            "executeAdapterAction",
+            "pullFromServer",
+            "trustRepository",
+            "markTransactionManuallyResolved",
+            "abortExternalGitState",
+            "focusEditorWindow",
+            "cancelOperation",
+            "operationProgressEvent",
+            "projectUpdateEvent",
+            "AppSettings",
+            "ProjectsRegistry",
+            "ProjectDashboardResponse",
+            "OperationProgressEvent",
+            "ProjectUpdateEvent",
+            "CancelOperationResult",
             "listLocalChanges",
             "getFileDiff",
             "launchFileDiff",
