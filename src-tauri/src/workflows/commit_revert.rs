@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tempfile::NamedTempFile;
 
-use crate::adapter::unreal::is_unreal_binary_asset;
+use crate::adapter::unreal::{is_unreal_binary_asset, UNREAL_ADAPTER_ID};
 use crate::adapter::{
     AdapterRegistry, DiffMergeTool, DiffMergeToolKind, EngineAdapter, ProjectContext,
 };
@@ -1430,6 +1430,69 @@ pub(crate) fn prune_stale_diff_temps(git_dir: &Path) {
             }
         }
     }
+}
+
+/// Computes the forward-slash-normalized repository-relative prefix of the selected Unreal
+/// project root (`""` when the `.uproject` sits at the repository root, `"GameA"` when it sits
+/// at `<repo>/GameA/GameA.uproject`, or `None` if the project root lies outside the repository).
+pub(crate) fn unreal_project_rel_prefix(repo_path: &Path, project_ctx: &ProjectContext) -> Option<String> {
+    let project_dir = project_ctx
+        .project_file
+        .as_deref()
+        .and_then(|p| p.parent())
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(&project_ctx.project_path);
+
+    let rel = project_dir.strip_prefix(repo_path).ok().map(Path::to_path_buf).or_else(|| {
+        let canon_repo = fs::canonicalize(repo_path).ok()?;
+        let canon_proj = fs::canonicalize(project_dir).ok()?;
+        canon_proj
+            .strip_prefix(&canon_repo)
+            .ok()
+            .map(Path::to_path_buf)
+    })?;
+
+    let normalized = rel
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_matches('/')
+        .to_string();
+    if normalized == "." {
+        Some(String::new())
+    } else {
+        Some(normalized)
+    }
+}
+
+/// Maps a repository-relative Unreal asset path to its `/Game/...` package path strictly scoped
+/// to `project_rel_prefix` (`""` for repo-root projects, `"GameA"` for `<repo>/GameA/`).
+///
+/// Prevents cross-project collisions when a single Git repository hosts multiple `.uproject`
+/// roots with identical relative `Content/...` paths.
+pub(crate) fn derive_ue_package_path_for_project(
+    norm_path: &str,
+    project_rel_prefix: Option<&str>,
+) -> Option<String> {
+    let prefix = project_rel_prefix?;
+    let clean = norm_path.replace('\\', "/");
+    let clean = clean.strip_prefix("./").unwrap_or(&clean);
+    let expected_prefix = if prefix.is_empty() {
+        "content/".to_string()
+    } else {
+        format!("{}/content/", prefix.trim_matches('/').to_ascii_lowercase())
+    };
+    if !clean.to_ascii_lowercase().starts_with(&expected_prefix) {
+        return None;
+    }
+    let after_content = clean.get(expected_prefix.len()..)?;
+    let without_ext = after_content
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(after_content);
+    if without_ext.is_empty() {
+        return None;
+    }
+    Some(format!("/Game/{without_ext}"))
 }
 
 pub(crate) fn derive_ue_package_path(norm_path: &str) -> Option<String> {
@@ -3033,9 +3096,106 @@ pub fn is_world_partition_external_path(rel_path: &str) -> bool {
     })
 }
 
+/// Response payload enumerating all World Partition external assets (`__ExternalActors__` /
+/// `__ExternalObjects__`) in an Unreal Engine repository (including clean checkouts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldPartitionAssetsResponse {
+    pub project_id: String,
+    pub is_unreal: bool,
+    pub plugin_connected: bool,
+    pub paths: Vec<String>,
+    pub total_count: u32,
+}
+
+/// Enumerates all repository-relative World Partition external assets (`__ExternalActors__` /
+/// `__ExternalObjects__`) on the Background Read-Only Lane via `git ls-files -z --cached --others --exclude-standard`.
+///
+/// Works on both clean and dirty Unreal Engine checkouts. Returns `is_unreal: false` with an
+/// empty `paths` list for non-Unreal projects.
+pub async fn list_world_partition_assets(
+    ctx: &WorkflowContext,
+) -> Result<WorldPartitionAssetsResponse, AppError> {
+    let project_id = ctx.handle.project_id().to_string();
+    if ctx.project.adapter_id != UNREAL_ADAPTER_ID {
+        return Ok(WorldPartitionAssetsResponse {
+            project_id,
+            is_unreal: false,
+            plugin_connected: false,
+            paths: Vec::new(),
+            total_count: 0,
+        });
+    }
+
+    let git = ctx.handle.git_runner().clone();
+    let repo_path = ctx.handle.repo_path().to_path_buf();
+    let project_ctx = ctx.project.clone();
+    let project_rel_prefix = unreal_project_rel_prefix(&repo_path, &project_ctx);
+    let adapter_registry = Arc::clone(&ctx.adapter_registry);
+
+    ctx.handle
+        .run_background(BackgroundOperation::Status, move |cancel| async move {
+            let plugin_connected = adapter_registry
+                .unreal_adapter()
+                .map(|u| u.plugin_connection_status(&project_ctx).connected)
+                .unwrap_or(false);
+
+            let Some(ref rel_prefix) = project_rel_prefix else {
+                return Ok(WorldPartitionAssetsResponse {
+                    project_id,
+                    is_unreal: true,
+                    plugin_connected,
+                    paths: Vec::new(),
+                    total_count: 0,
+                });
+            };
+
+            let mut cmd = GitCommand::new("ls-files")
+                .cwd(&repo_path)
+                .args(["-z", "--cached", "--others", "--exclude-standard"])
+                .stage("world_partition.list_assets")
+                .cancel_token(cancel);
+            if !rel_prefix.is_empty() {
+                cmd = cmd.arg("--").arg(rel_prefix.as_str());
+            }
+
+            let output = git.run(cmd).await?;
+
+            let mut seen = HashSet::new();
+            let mut paths = Vec::new();
+            for raw_bytes in output.stdout.split(|b| *b == 0) {
+                if raw_bytes.is_empty() {
+                    continue;
+                }
+                let raw = String::from_utf8_lossy(raw_bytes);
+                let norm = raw.replace('\\', "/");
+                if is_world_partition_external_path(&norm)
+                    && derive_ue_package_path_for_project(&norm, Some(rel_prefix.as_str()))
+                        .is_some()
+                    && seen.insert(norm.clone())
+                {
+                    paths.push(norm);
+                }
+            }
+            paths.sort();
+            let total_count = u32::try_from(paths.len()).unwrap_or(u32::MAX);
+
+            Ok(WorldPartitionAssetsResponse {
+                project_id,
+                is_unreal: true,
+                plugin_connected,
+                paths,
+                total_count,
+            })
+        })
+        .await
+}
+
 /// Asynchronously queries `GitQuayEditorPlugin` for World Partition actor labels for the
 /// requested repository-relative paths on the Background Read-Only Lane.
 ///
+/// Scopes package resolution to the selected Unreal project root so sibling `.uproject`
+/// directories in the same repository never collide or receive cross-project metadata.
 /// Returns `plugin_connected: false` with an empty `items` list when the project does not use
 /// `UnrealAdapter` or the editor plugin is offline.
 pub async fn get_world_partition_labels(
@@ -3043,6 +3203,7 @@ pub async fn get_world_partition_labels(
     request: &WorldPartitionLabelsRequest,
 ) -> Result<WorldPartitionLabelsResponse, AppError> {
     let project_id = ctx.handle.project_id().to_string();
+    let project_rel_prefix = unreal_project_rel_prefix(ctx.handle.repo_path(), &ctx.project);
     let mut path_pairs: Vec<(String, String)> = Vec::new();
     let mut seen_paths = HashSet::new();
 
@@ -3051,7 +3212,9 @@ pub async fn get_world_partition_labels(
         if !seen_paths.insert(norm.clone()) {
             continue;
         }
-        if let Some(pkg) = derive_ue_package_path(&norm) {
+        if let Some(pkg) =
+            derive_ue_package_path_for_project(&norm, project_rel_prefix.as_deref())
+        {
             path_pairs.push((norm, pkg));
         }
     }
@@ -3314,5 +3477,332 @@ mod unit_tests {
         assert!(!is_world_partition_external_path(
             "Content/Maps/Main.umap"
         ));
+    }
+
+    #[tokio::test]
+    async fn lists_world_partition_assets_on_clean_unreal_checkout_and_skips_generic_projects() {
+        let dir = tempfile::TempDir::new().expect("tempdir should be created");
+        let git = GitRunner::resolve_default(None)
+            .await
+            .expect("git should resolve");
+        git.run(GitCommand::new("init").cwd(dir.path()).stage("test.init"))
+            .await
+            .expect("git init should succeed");
+        git.run(
+            GitCommand::new("config")
+                .cwd(dir.path())
+                .args(["user.name", "Test User"])
+                .stage("test.cfg"),
+        )
+        .await
+        .expect("git config user.name");
+        git.run(
+            GitCommand::new("config")
+                .cwd(dir.path())
+                .args(["user.email", "test@studio.dev"])
+                .stage("test.cfg"),
+        )
+        .await
+        .expect("git config user.email");
+
+        let actor_file = dir
+            .path()
+            .join("Content/__ExternalActors__/Maps/MainArena/A/BC/Actor01.uasset");
+        let obj_file = dir
+            .path()
+            .join("Content/__ExternalObjects__/Maps/MainArena/0/FF/Obj02.uasset");
+        let regular_file = dir.path().join("Content/Maps/MainArena.umap");
+        fs::create_dir_all(actor_file.parent().unwrap()).unwrap();
+        fs::create_dir_all(obj_file.parent().unwrap()).unwrap();
+        fs::create_dir_all(regular_file.parent().unwrap()).unwrap();
+        fs::write(&actor_file, b"actor").unwrap();
+        fs::write(&obj_file, b"obj").unwrap();
+        fs::write(&regular_file, b"map").unwrap();
+
+        git.run(
+            GitCommand::new("add")
+                .cwd(dir.path())
+                .arg(".")
+                .stage("test.add"),
+        )
+        .await
+        .expect("git add");
+        git.run(
+            GitCommand::new("commit")
+                .cwd(dir.path())
+                .args(["-m", "initial clean checkout"])
+                .stage("test.commit"),
+        )
+        .await
+        .expect("git commit");
+
+        let pm = crate::project::ProjectManager::new();
+        let handle = pm
+            .open_project(crate::project::ProjectActorConfig {
+                project_id: "proj-wp".to_string(),
+                repo_path: dir.path().to_path_buf(),
+                git_dirs: None,
+                git_runner: git,
+                watcher: crate::project::FsWatcherConfig {
+                    enabled: false,
+                    ..crate::project::FsWatcherConfig::default()
+                },
+                poller: crate::project::RemotePollConfig {
+                    interval: std::time::Duration::ZERO,
+                    ..crate::project::RemotePollConfig::default()
+                },
+            })
+            .await
+            .expect("open_project");
+        let mut unreal_proj = ProjectContext::new(dir.path());
+        unreal_proj.project_id = "proj-wp".to_string();
+        unreal_proj.project_name = "UnrealGame".to_string();
+        unreal_proj.adapter_id = UNREAL_ADAPTER_ID.to_string();
+        let unreal_ctx = WorkflowContext::new(
+            handle.clone(),
+            unreal_proj,
+            Arc::new(AdapterRegistry::with_defaults()),
+        );
+
+        let res = list_world_partition_assets(&unreal_ctx)
+            .await
+            .expect("list_world_partition_assets should succeed");
+        assert!(res.is_unreal);
+        assert_eq!(res.total_count, 2);
+        assert_eq!(
+            res.paths,
+            vec![
+                "Content/__ExternalActors__/Maps/MainArena/A/BC/Actor01.uasset".to_string(),
+                "Content/__ExternalObjects__/Maps/MainArena/0/FF/Obj02.uasset".to_string(),
+            ]
+        );
+
+        let mut generic_proj = ProjectContext::new(dir.path());
+        generic_proj.project_id = "proj-wp".to_string();
+        generic_proj.project_name = "GenericRepo".to_string();
+        generic_proj.adapter_id = "generic".to_string();
+        let generic_ctx = WorkflowContext::new(
+            handle,
+            generic_proj,
+            Arc::new(AdapterRegistry::with_defaults()),
+        );
+        let generic_res = list_world_partition_assets(&generic_ctx)
+            .await
+            .expect("generic should return empty");
+        assert!(!generic_res.is_unreal);
+        assert!(generic_res.paths.is_empty());
+    }
+
+    #[tokio::test]
+    async fn scopes_world_partition_assets_and_package_resolution_across_two_uproject_roots() {
+        let dir = tempfile::TempDir::new().expect("tempdir should be created");
+        let git = GitRunner::resolve_default(None)
+            .await
+            .expect("git should resolve");
+        git.run(GitCommand::new("init").cwd(dir.path()).stage("test.init"))
+            .await
+            .expect("git init");
+        git.run(
+            GitCommand::new("config")
+                .cwd(dir.path())
+                .args(["user.name", "Test User"])
+                .stage("test.cfg"),
+        )
+        .await
+        .expect("git config user.name");
+        git.run(
+            GitCommand::new("config")
+                .cwd(dir.path())
+                .args(["user.email", "test@studio.dev"])
+                .stage("test.cfg"),
+        )
+        .await
+        .expect("git config user.email");
+
+        // Two Unreal projects in the same Git repo with colliding relative external actor paths!
+        let uproj_a = dir.path().join("GameA/GameA.uproject");
+        let uproj_b = dir.path().join("GameB/GameB.uproject");
+        let actor_a = dir
+            .path()
+            .join("GameA/Content/__ExternalActors__/Maps/Main/0/AA/Actor01.uasset");
+        let actor_b = dir
+            .path()
+            .join("GameB/Content/__ExternalActors__/Maps/Main/0/AA/Actor01.uasset");
+        let obj_b = dir
+            .path()
+            .join("GameB/Content/__ExternalObjects__/Maps/Main/0/BB/Obj01.uasset");
+
+        for f in [&uproj_a, &uproj_b, &actor_a, &actor_b, &obj_b] {
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, b"{}").unwrap();
+        }
+
+        git.run(GitCommand::new("add").cwd(dir.path()).arg(".").stage("test.add"))
+            .await
+            .expect("git add");
+        git.run(
+            GitCommand::new("commit")
+                .cwd(dir.path())
+                .args(["-m", "two unreal projects"])
+                .stage("test.commit"),
+        )
+        .await
+        .expect("git commit");
+
+        let pm = crate::project::ProjectManager::new();
+        let handle = pm
+            .open_project(crate::project::ProjectActorConfig {
+                project_id: "proj-a".to_string(),
+                repo_path: dir.path().to_path_buf(),
+                git_dirs: None,
+                git_runner: git,
+                watcher: crate::project::FsWatcherConfig {
+                    enabled: false,
+                    ..crate::project::FsWatcherConfig::default()
+                },
+                poller: crate::project::RemotePollConfig {
+                    interval: std::time::Duration::ZERO,
+                    ..crate::project::RemotePollConfig::default()
+                },
+            })
+            .await
+            .expect("open_project");
+
+        // Start a real localhost TCP plugin service and connect a mock Unreal Editor for GameA.
+        let ipc_dir = tempfile::TempDir::new().expect("ipc tempdir");
+        let mut svc_cfg = crate::ue_plugin::UePluginServiceConfig::ephemeral(false);
+        svc_cfg.tcp.ipc_file_path = Some(ipc_dir.path().join("ipc.json"));
+        let plugin_service = Arc::new(
+            crate::ue_plugin::UePluginService::start(svc_cfg)
+                .await
+                .expect("plugin service start"),
+        );
+        let tcp_port = plugin_service.tcp_port();
+
+        let plugin_task = tokio::spawn({
+            let uproj_a_dir = dir.path().join("GameA");
+            async move {
+                use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+                let stream = tokio::net::TcpStream::connect(("127.0.0.1", tcp_port))
+                    .await
+                    .expect("connect to plugin tcp");
+                let (reader, mut writer) = stream.into_split();
+                let mut lines = BufReader::new(reader).lines();
+
+                let hello = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "hello",
+                    "params": {
+                        "protocolVersion": 1,
+                        "projectName": "GameA",
+                        "projectPath": uproj_a_dir.display().to_string(),
+                        "ueVersion": "5.4",
+                        "pid": 12345
+                    }
+                });
+                writer
+                    .write_all(format!("{hello}\n").as_bytes())
+                    .await
+                    .expect("write hello");
+                writer.flush().await.expect("flush hello");
+
+                if let Ok(Some(line)) = lines.next_line().await {
+                    let req: serde_json::Value = serde_json::from_str(&line).expect("jsonrpc req");
+                    let id = req.get("id").cloned().unwrap_or(serde_json::json!(1));
+                    let resp = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "items": [
+                                {
+                                    "packagePath": "/Game/__ExternalActors__/Maps/Main/0/AA/Actor01",
+                                    "actorLabel": "GameA_HeroSpawn",
+                                    "assetClass": "PlayerStart",
+                                    "outerMap": "/Game/Maps/Main"
+                                }
+                            ]
+                        }
+                    });
+                    writer
+                        .write_all(format!("{resp}\n").as_bytes())
+                        .await
+                        .expect("write resp");
+                    writer.flush().await.expect("flush resp");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        });
+
+        let registry = Arc::new(AdapterRegistry::with_plugin_service(Arc::clone(
+            &plugin_service,
+        )));
+
+        let mut proj_a = ProjectContext::new(dir.path()).with_project_file(&uproj_a);
+        proj_a.project_id = "proj-a".to_string();
+        proj_a.project_name = "GameA".to_string();
+        proj_a.adapter_id = UNREAL_ADAPTER_ID.to_string();
+        let ctx_a = WorkflowContext::new(handle.clone(), proj_a.clone(), Arc::clone(&registry));
+
+        let mut proj_b = ProjectContext::new(dir.path()).with_project_file(&uproj_b);
+        proj_b.project_id = "proj-b".to_string();
+        proj_b.project_name = "GameB".to_string();
+        proj_b.adapter_id = UNREAL_ADAPTER_ID.to_string();
+        let ctx_b = WorkflowContext::new(handle, proj_b, Arc::clone(&registry));
+
+        // Wait briefly for mock plugin `hello` to register.
+        for _ in 0..40 {
+            if registry
+                .unreal_adapter()
+                .unwrap()
+                .plugin_connection_status(&proj_a)
+                .connected
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // 1. Asset enumeration is strictly scoped to each `.uproject` root!
+        let assets_a = list_world_partition_assets(&ctx_a)
+            .await
+            .expect("list assets A");
+        assert_eq!(
+            assets_a.paths,
+            vec!["GameA/Content/__ExternalActors__/Maps/Main/0/AA/Actor01.uasset".to_string()]
+        );
+
+        let assets_b = list_world_partition_assets(&ctx_b)
+            .await
+            .expect("list assets B");
+        assert_eq!(
+            assets_b.paths,
+            vec![
+                "GameB/Content/__ExternalActors__/Maps/Main/0/AA/Actor01.uasset".to_string(),
+                "GameB/Content/__ExternalObjects__/Maps/Main/0/BB/Obj01.uasset".to_string(),
+            ]
+        );
+
+        // 2. Metadata resolution for GameA MUST NOT attach GameA's label to GameB's colliding path!
+        let labels_a = get_world_partition_labels(
+            &ctx_a,
+            &WorldPartitionLabelsRequest {
+                project_id: "proj-a".to_string(),
+                paths: vec![
+                    "GameA/Content/__ExternalActors__/Maps/Main/0/AA/Actor01.uasset".to_string(),
+                    "GameB/Content/__ExternalActors__/Maps/Main/0/AA/Actor01.uasset".to_string(),
+                ],
+            },
+        )
+        .await
+        .expect("get_world_partition_labels A");
+        assert!(labels_a.plugin_connected);
+        assert_eq!(labels_a.items.len(), 1);
+        assert_eq!(
+            labels_a.items[0].path,
+            "GameA/Content/__ExternalActors__/Maps/Main/0/AA/Actor01.uasset"
+        );
+        assert_eq!(labels_a.items[0].actor_label.as_deref(), Some("GameA_HeroSpawn"));
+
+        let _ = plugin_task.await;
     }
 }

@@ -31,6 +31,7 @@ use crate::config::{
 };
 use crate::error::AppError;
 use crate::git::GitRunner;
+use crate::platform::keyring::{OsKeyringStore, SecretStore};
 use crate::project::{ProjectEvent, ProjectHandle, ProjectManager};
 use crate::ue_plugin::{UePluginService, UePluginServiceConfig};
 use crate::workflows::{
@@ -52,6 +53,7 @@ pub struct DesktopServices {
     pub clone_manager: Arc<CloneManager>,
     pub operation_registry: Arc<OperationCancelRegistry>,
     pub trusted_directories: Arc<RwLock<Vec<String>>>,
+    pub secret_store: Arc<dyn SecretStore>,
     project_update_sink: RwLock<Option<ProjectUpdateSink>>,
     project_open_lock: AsyncMutex<()>,
 }
@@ -88,6 +90,7 @@ impl DesktopServices {
             clone_manager,
             operation_registry,
             trusted_directories,
+            secret_store: Arc::new(OsKeyringStore),
             project_update_sink: RwLock::new(None),
             project_open_lock: AsyncMutex::new(()),
         };

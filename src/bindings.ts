@@ -211,6 +211,18 @@ async revealInExplorer(request: RevealInExplorerRequest) : Promise<Result<null, 
 }
 },
 /**
+ * Enumerates all World Partition external assets (`__ExternalActors__` / `__ExternalObjects__`)
+ * in an Unreal Engine repository (including clean checkouts) on the Background Read-Only Lane.
+ */
+async listWorldPartitionAssets(projectId: string) : Promise<Result<WorldPartitionAssetsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_world_partition_assets", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Queries batched World Partition actor labels (`__ExternalActors__` / `__ExternalObjects__`)
  * via a connected `GitQuayEditorPlugin` session on the Background Read-Only Lane.
  */
@@ -773,6 +785,30 @@ async lockLfsFiles(request: LfsLockFilesRequest) : Promise<Result<LfsLockFilesRe
 async unlockLfsFiles(request: LfsUnlockFilesRequest) : Promise<Result<LfsUnlockFilesResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("unlock_lfs_files", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Loads the repository's Task Tracker provider configuration (`gitquay.json` / `dgs.json`),
+ * non-secret user settings (`.git/gitquay/state.json`), and OS Keyring secret presence flags.
+ */
+async getTaskTrackerSettings(projectId: string) : Promise<Result<TaskTrackerSettingsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_task_tracker_settings", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Persists non-secret per-repository Task Tracker user settings & proxy config in
+ * `.git/gitquay/state.json` and stores secret fields & proxy passwords strictly in the OS Keyring.
+ */
+async saveTaskTrackerSettings(request: SaveTaskTrackerSettingsRequest) : Promise<Result<TaskTrackerSettingsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_task_tracker_settings", { request }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1923,6 +1959,21 @@ export type ProjectUpdateKind = "FS_CHANGED" | "REMOTE_POLLED" | "REMOTE_UPDATED
  */
 export type ProjectsRegistry = { version?: number; projects?: ProjectEntry[] }
 /**
+ * Non-secret proxy configuration for a repository's task tracker.
+ *
+ * Proxy passwords are NEVER stored in `state.json`; they live in the OS Keyring under
+ * `SecretManager::proxy_password_account(project_id)`.
+ */
+export type ProxyConfig = {
+/**
+ * Proxy URL (HTTP/HTTPS/SOCKS5) without embedded plaintext password.
+ */
+url: string;
+/**
+ * Optional proxy username.
+ */
+username?: string | null }
+/**
  * Request payload for executing a Zero-Stash transactional Pull ("Update from Server").
  */
 export type PullFromServerRequest = { projectId: string;
@@ -2202,6 +2253,32 @@ autoUnlockLfs?: boolean | null }
  */
 export type RevertLocalChangesResult = { projectId: string; revertedTrackedPaths: string[]; deletedUntrackedPaths: string[]; unlockedLfsPaths?: string[]; lfsUnlockWarnings?: AppError[] }
 /**
+ * Request payload for persisting per-repository task tracker user settings and secrets.
+ */
+export type SaveTaskTrackerSettingsRequest = { projectId: string;
+/**
+ * Non-secret user setting values persisted to `.git/gitquay/state.json`.
+ */
+values?: Partial<{ [key in string]: string }>;
+/**
+ * Secret field updates persisted strictly to the OS Keyring:
+ * - key absent: leave existing secret untouched
+ * - `Some(non_empty)`: store/overwrite in OS Keyring
+ * - `Some("")` or `None`: delete from OS Keyring
+ */
+secretUpdates?: Partial<{ [key in string]: string | null }>;
+/**
+ * Optional proxy configuration (`None` clears proxy in `.git/gitquay/state.json`).
+ */
+proxy?: ProxyConfig | null;
+/**
+ * Optional proxy password update:
+ * - `None`: leave existing proxy password untouched
+ * - `Some(non_empty)`: store/overwrite in OS Keyring
+ * - `Some("")`: delete from OS Keyring
+ */
+proxyPassword?: string | null }
+/**
  * Request payload for non-destructively setting up a `Host` block in `~/.ssh/config`.
  */
 export type SetupSshConfigRequest = {
@@ -2308,6 +2385,26 @@ allowWhileEditorRunning?: boolean }
  * Outcome returned by [`switch_branch`].
  */
 export type SwitchBranchResult = { projectId: string; targetBranch: string; resolvedBranch: string; createdTrackingBranch: boolean; finalized: boolean; step: TransactionStepResult; finalizedResult?: FinalizedTransaction | null }
+/**
+ * Read-only provider metadata loaded from `<Repo>/gitquay.json` (or `dgs.json`).
+ */
+export type TaskTrackerProviderInfo = { providerType?: string | null; helpUrl?: string | null; configSummary?: Partial<{ [key in string]: string }> }
+/**
+ * Single user-configurable task tracker setting field declared by the repository config.
+ */
+export type TaskTrackerSettingField = { key: string; label: string; secret: boolean; required: boolean; defaultValue?: string | null;
+/**
+ * Current non-secret value (always `None` when `secret == true`).
+ */
+value?: string | null;
+/**
+ * `true` when `secret == true` and a value is currently stored in the OS Keyring.
+ */
+hasSecret: boolean }
+/**
+ * Aggregated repository task tracker configuration and persisted user settings.
+ */
+export type TaskTrackerSettingsResponse = { projectId: string; configSource: RepoConfigSource; isConfigured: boolean; provider: TaskTrackerProviderInfo; fields: TaskTrackerSettingField[]; proxy?: ProxyConfig | null; hasProxyPassword: boolean }
 /**
  * Sanitized technical diagnostics attached to an [`AppError`].
  *
@@ -2506,6 +2603,11 @@ export type UpdateRepoIdentityRequest = { projectId: string; userEmail: string; 
  * Request payload for updating a repository remote's URL (`git remote set-url`).
  */
 export type UpdateRepoRemoteUrlRequest = { projectId: string; remoteName?: string | null; remoteUrl: string }
+/**
+ * Response payload enumerating all World Partition external assets (`__ExternalActors__` /
+ * `__ExternalObjects__`) in an Unreal Engine repository (including clean checkouts).
+ */
+export type WorldPartitionAssetsResponse = { projectId: string; isUnreal: boolean; pluginConnected: boolean; paths: string[]; totalCount: number }
 /**
  * Resolved World Partition metadata for a single repository-relative asset path.
  */

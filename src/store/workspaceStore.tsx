@@ -17,7 +17,11 @@ import {
   type AppSettings,
   type BranchTreeResponse,
   type CloneProgressEvent,
+  type CloneRepositoryRequest,
+  type CloneRepositoryResult,
+  type CloneStage,
   type EngineAction,
+  type GitProgress,
   type Language,
   type LfsLocksResponse,
   type LocalChangesResponse,
@@ -50,6 +54,7 @@ export type WorkspaceView =
   | "branches"
   | "history"
   | "world-partition"
+  | "clone"
   | "scripts"
   | "settings";
 
@@ -76,6 +81,22 @@ export interface StructuredErrorEntry {
 export interface ProjectLfsState {
   data: LfsLocksResponse | null;
   loading: boolean;
+  error: AppError | null;
+}
+
+export type CloneDownloadStatus = "running" | "completed" | "cancelled" | "failed";
+
+export interface ActiveCloneSession {
+  cloneId: string;
+  request: CloneRepositoryRequest;
+  status: CloneDownloadStatus;
+  stage: CloneStage;
+  backendRegistered: boolean;
+  cancelRequested: boolean;
+  progress: GitProgress | null;
+  message: string | null;
+  liveLogs: string[];
+  result: CloneRepositoryResult | null;
   error: AppError | null;
 }
 
@@ -138,10 +159,12 @@ export interface WorkspaceContextValue {
   resetSettingsToDefaults: () => Promise<void>;
   projectsLoadError: AppError | null;
   retryLoadProjects: () => Promise<void>;
+  reloadProjects: (selectProjectId?: string) => Promise<boolean>;
   layout: UiLayout | null;
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
   locale: Locale;
+  updateSettings: (updater: (current: AppSettings) => AppSettings) => Promise<boolean>;
   setLayout: (layout: UiLayout | null) => Promise<void>;
   setThemeMode: (theme: ThemeMode) => Promise<void>;
   setLocale: (locale: Locale) => Promise<void>;
@@ -224,6 +247,12 @@ export interface WorkspaceContextValue {
   clearFinishedOperations: () => void;
   copyDiagnosticBundle: (extraError?: AppError) => Promise<boolean>;
   diagnosticBundleCopied: boolean;
+
+  // Persistent Clone Session (survives navigation and Classic/Modern layout switches)
+  activeCloneSession: ActiveCloneSession | null;
+  startClone: (request: Omit<CloneRepositoryRequest, "cloneId">) => Promise<void>;
+  cancelActiveClone: () => Promise<void>;
+  resetActiveClone: () => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -282,6 +311,32 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   }));
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
+  // Last settings snapshot confirmed persisted (or loaded from disk); failures reconcile against this.
+  const confirmedSettingsRef = useRef<AppSettings>(settings);
+  // Strict FIFO serialization queue so overlapping settings saves never clobber or rollback to unconfirmed drafts.
+  const settingsWriteInFlightRef = useRef(false);
+  const pendingSettingsQueueRef = useRef<
+    Array<{
+      updater: (current: AppSettings) => AppSettings;
+      options?: { forceUnlock?: boolean };
+      resolve: (ok: boolean) => void;
+    }>
+  >([]);
+
+  // Persistent Clone Project Wizard download session (survives navigation & overlay closes).
+  const [activeCloneSession, setActiveCloneSession] = useState<ActiveCloneSession | null>(null);
+  const activeCloneSessionRef = useRef<ActiveCloneSession | null>(null);
+  const updateActiveCloneSession = useCallback(
+    (updater: (prev: ActiveCloneSession | null) => ActiveCloneSession | null) => {
+      const next = updater(activeCloneSessionRef.current);
+      activeCloneSessionRef.current = next;
+      setActiveCloneSession(next);
+      return next;
+    },
+    [],
+  );
+  const cloneCancelInFlightIdRef = useRef<string | null>(null);
+  const cloneCancelRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [settingsLoadError, setSettingsLoadError] = useState<AppError | null>(null);
   const [settingsLocked, setSettingsLocked] = useState(false);
@@ -512,6 +567,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       if (copiedTimerRef.current) {
         clearTimeout(copiedTimerRef.current);
       }
+      if (cloneCancelRetryTimerRef.current) {
+        clearTimeout(cloneCancelRetryTimerRef.current);
+      }
     };
   }, []);
 
@@ -630,33 +688,89 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     }
   }, []);
 
-  const persistSettings = useCallback(
-    async (updater: (current: AppSettings) => AppSettings, options?: { forceUnlock?: boolean }) => {
+  const executeSingleSettingsWrite = useCallback(
+    async (
+      updater: (current: AppSettings) => AppSettings,
+      options?: { forceUnlock?: boolean },
+    ): Promise<boolean> => {
       if (settingsLockedRef.current && !options?.forceUnlock) {
-        return;
+        return false;
       }
-      const nextSettings = updater(settingsRef.current);
+      const baseConfirmed = confirmedSettingsRef.current;
+      const nextSettings = updater(baseConfirmed);
       settingsRef.current = nextSettings;
       setSettings(nextSettings);
       if (!isTauri()) {
-        return;
+        confirmedSettingsRef.current = nextSettings;
+        return true;
       }
       try {
         const result = await commands.saveAppSettings(nextSettings);
         if (result.status === "error") {
+          settingsRef.current = confirmedSettingsRef.current;
+          setSettings(confirmedSettingsRef.current);
           const normalized = normalizeIpcError(
             result.error,
             "settings.save",
             "save_app_settings",
           );
           pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+          return false;
         }
+        confirmedSettingsRef.current = nextSettings;
+        settingsRef.current = nextSettings;
+        setSettings(nextSettings);
+        return true;
       } catch (err: unknown) {
+        settingsRef.current = confirmedSettingsRef.current;
+        setSettings(confirmedSettingsRef.current);
         const normalized = normalizeIpcError(err, "settings.save", "save_app_settings");
         pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+        return false;
       }
     },
     [pushError],
+  );
+
+  const persistSettings = useCallback(
+    (
+      updater: (current: AppSettings) => AppSettings,
+      options?: { forceUnlock?: boolean },
+    ): Promise<boolean> => {
+      if (!isTauri()) {
+        if (settingsLockedRef.current && !options?.forceUnlock) {
+          return Promise.resolve(false);
+        }
+        const nextSettings = updater(confirmedSettingsRef.current);
+        confirmedSettingsRef.current = nextSettings;
+        settingsRef.current = nextSettings;
+        setSettings(nextSettings);
+        return Promise.resolve(true);
+      }
+
+      if (settingsWriteInFlightRef.current) {
+        return new Promise<boolean>((resolve) => {
+          pendingSettingsQueueRef.current.push({ updater, options, resolve });
+        });
+      }
+
+      settingsWriteInFlightRef.current = true;
+      // Execute the first write synchronously up to its first await so idle UI updates apply immediately.
+      const firstPromise = executeSingleSettingsWrite(updater, options);
+      void firstPromise.finally(() => {
+        const drainNext = async () => {
+          while (pendingSettingsQueueRef.current.length > 0) {
+            const nextItem = pendingSettingsQueueRef.current.shift()!;
+            const ok = await executeSingleSettingsWrite(nextItem.updater, nextItem.options);
+            nextItem.resolve(ok);
+          }
+          settingsWriteInFlightRef.current = false;
+        };
+        void drainNext();
+      });
+      return firstPromise;
+    },
+    [executeSingleSettingsWrite],
   );
 
   const loadSettingsFromBackend = useCallback(async (): Promise<boolean> => {
@@ -675,6 +789,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
             "en",
           ...initialState?.settings,
         };
+        confirmedSettingsRef.current = merged;
         settingsRef.current = merged;
         setSettings(merged);
         setSettingsLoadError(null);
@@ -702,47 +817,61 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     }
   }, [initialState?.locale, initialState?.settings, pushError]);
 
-  const loadProjectsFromBackend = useCallback(async (): Promise<boolean> => {
-    if (!isTauri()) {
-      return true;
-    }
-    try {
-      const projectsRes = await commands.listProjects();
-      if (projectsRes.status === "ok") {
-        const loadedProjects = projectsRes.data.projects ?? [];
-        setProjects(loadedProjects);
-        setProjectsLoadError(null);
-        setActiveProjectId((curr) => {
-          if (curr && loadedProjects.some((p) => p.id === curr)) {
-            return curr;
-          }
-          return loadedProjects[0]?.id ?? null;
-        });
+  const loadProjectsFromBackend = useCallback(
+    async (selectProjectId?: string): Promise<boolean> => {
+      if (!isTauri()) {
+        if (selectProjectId) {
+          activeProjectIdRef.current = selectProjectId;
+          setActiveProjectId(selectProjectId);
+        }
         return true;
       }
-      const normalized = normalizeIpcError(projectsRes.error, "projects.load", "list_projects");
-      setProjectsLoadError(normalized.error);
-      pushError(normalized.error, {
-        isFallback: normalized.isFallback,
-        projectId: null,
-        retryHandler: () => {
-          void loadProjectsFromBackend();
-        },
-      });
-      return false;
-    } catch (err: unknown) {
-      const normalized = normalizeIpcError(err, "projects.load", "list_projects");
-      setProjectsLoadError(normalized.error);
-      pushError(normalized.error, {
-        isFallback: normalized.isFallback,
-        projectId: null,
-        retryHandler: () => {
-          void loadProjectsFromBackend();
-        },
-      });
-      return false;
-    }
-  }, [pushError]);
+      try {
+        const projectsRes = await commands.listProjects();
+        if (projectsRes.status === "ok") {
+          const loadedProjects = projectsRes.data.projects ?? [];
+          setProjects(loadedProjects);
+          setProjectsLoadError(null);
+          if (selectProjectId && loadedProjects.some((p) => p.id === selectProjectId)) {
+            activeProjectIdRef.current = selectProjectId;
+            setActiveProjectId(selectProjectId);
+          } else {
+            setActiveProjectId((curr) => {
+              const next =
+                curr && loadedProjects.some((p) => p.id === curr)
+                  ? curr
+                  : (loadedProjects[0]?.id ?? null);
+              activeProjectIdRef.current = next;
+              return next;
+            });
+          }
+          return true;
+        }
+        const normalized = normalizeIpcError(projectsRes.error, "projects.load", "list_projects");
+        setProjectsLoadError(normalized.error);
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId: null,
+          retryHandler: () => {
+            void loadProjectsFromBackend(selectProjectId);
+          },
+        });
+        return false;
+      } catch (err: unknown) {
+        const normalized = normalizeIpcError(err, "projects.load", "list_projects");
+        setProjectsLoadError(normalized.error);
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId: null,
+          retryHandler: () => {
+            void loadProjectsFromBackend(selectProjectId);
+          },
+        });
+        return false;
+      }
+    },
+    [pushError],
+  );
 
   const retryLoadSettings = useCallback(async () => {
     await loadSettingsFromBackend();
@@ -764,6 +893,20 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   const retryLoadProjects = useCallback(async () => {
     await loadProjectsFromBackend();
   }, [loadProjectsFromBackend]);
+
+  const reloadProjects = useCallback(
+    async (selectProjectId?: string) => {
+      return loadProjectsFromBackend(selectProjectId);
+    },
+    [loadProjectsFromBackend],
+  );
+
+  const updateSettings = useCallback(
+    async (updater: (current: AppSettings) => AppSettings): Promise<boolean> => {
+      return persistSettings(updater);
+    },
+    [persistSettings],
+  );
 
   const setLayout = useCallback(
     async (nextLayout: UiLayout | null) => {
@@ -965,6 +1108,384 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     [bumpProjectDataVersion, clearProjectStale, markProjectStale, pushError, refreshLfsLocks],
   );
 
+  const clearCloneCancelRetry = useCallback(() => {
+    if (cloneCancelRetryTimerRef.current) {
+      clearTimeout(cloneCancelRetryTimerRef.current);
+      cloneCancelRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const dispatchCloneCancel = useCallback(
+    async (cloneId: string, attempt: number = 0) => {
+      const current = activeCloneSessionRef.current;
+      if (!current || current.cloneId !== cloneId || current.status !== "running") {
+        clearCloneCancelRetry();
+        return;
+      }
+      if (cloneCancelInFlightIdRef.current === cloneId) {
+        return;
+      }
+      const startedBeforeRegistration = !current.backendRegistered;
+      cloneCancelInFlightIdRef.current = cloneId;
+      let retryImmediately = false;
+      let scheduleRetryDelayMs: number | null = null;
+      try {
+        const res = await commands.cancelClone(cloneId);
+        const latest = activeCloneSessionRef.current;
+        if (!latest || latest.cloneId !== cloneId || latest.status !== "running") {
+          clearCloneCancelRetry();
+          return;
+        }
+        if (res.status === "error") {
+          clearCloneCancelRetry();
+          updateActiveCloneSession((prev) =>
+            prev && prev.cloneId === cloneId ? { ...prev, cancelRequested: false } : prev,
+          );
+          setOperations((prev) =>
+            prev.map((op) => (op.id === cloneId ? { ...op, stopping: false } : op)),
+          );
+          const normalized = normalizeIpcError(res.error, "clone.cancel", "cancel_clone");
+          pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+          return;
+        }
+        if (res.data.cancelled) {
+          clearCloneCancelRetry();
+          appendLog("warn", `Stop requested for clone '${cloneId}'.`, cloneId);
+          return;
+        }
+        // Backend returned `cancelled: false`.
+        // If this cancel call started BEFORE backend registered the clone ID (or backend still has
+        // not registered it), NEVER drop the cancel request:
+        // - If the first CloneProgressEvent arrived while this pre-registration call was in flight,
+        //   immediately re-dispatch a fresh post-registration cancel attempt once we clear in-flight.
+        // - Otherwise keep retrying with bounded backoff until registration or a terminal result.
+        if (latest.cancelRequested && (!latest.backendRegistered || startedBeforeRegistration)) {
+          clearCloneCancelRetry();
+          if (latest.backendRegistered) {
+            retryImmediately = true;
+          } else {
+            scheduleRetryDelayMs = attempt < 4 ? 50 : attempt < 10 ? 100 : 250;
+          }
+          return;
+        }
+        // Backend was already registered BEFORE this call started and still refused cancellation
+        // (e.g., passed into non-cancellable finalize).
+        clearCloneCancelRetry();
+        updateActiveCloneSession((prev) =>
+          prev && prev.cloneId === cloneId && prev.status === "running"
+            ? { ...prev, cancelRequested: false }
+            : prev,
+        );
+        setOperations((prev) =>
+          prev.map((op) =>
+            op.id === cloneId && op.status === "RUNNING"
+              ? { ...op, stopping: false, cancellable: false }
+              : op,
+          ),
+        );
+      } catch (err: unknown) {
+        clearCloneCancelRetry();
+        updateActiveCloneSession((prev) =>
+          prev && prev.cloneId === cloneId ? { ...prev, cancelRequested: false } : prev,
+        );
+        setOperations((prev) =>
+          prev.map((op) => (op.id === cloneId ? { ...op, stopping: false } : op)),
+        );
+        const normalized = normalizeIpcError(err, "clone.cancel", "cancel_clone");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      } finally {
+        if (cloneCancelInFlightIdRef.current === cloneId) {
+          cloneCancelInFlightIdRef.current = null;
+        }
+        if (retryImmediately) {
+          void dispatchCloneCancel(cloneId, 0);
+        } else if (scheduleRetryDelayMs !== null) {
+          cloneCancelRetryTimerRef.current = setTimeout(() => {
+            cloneCancelRetryTimerRef.current = null;
+            void dispatchCloneCancel(cloneId, attempt + 1);
+          }, scheduleRetryDelayMs);
+        }
+      }
+    },
+    [appendLog, clearCloneCancelRetry, pushError, updateActiveCloneSession],
+  );
+
+  const cancelActiveClone = useCallback(async () => {
+    const session = activeCloneSessionRef.current;
+    if (!session || session.status !== "running" || session.cancelRequested) {
+      return;
+    }
+    const cloneId = session.cloneId;
+    updateActiveCloneSession((prev) =>
+      prev && prev.cloneId === cloneId ? { ...prev, cancelRequested: true } : prev,
+    );
+    setOperations((prev) =>
+      prev.map((op) => (op.id === cloneId ? { ...op, stopping: true } : op)),
+    );
+
+    if (!isTauri()) {
+      updateActiveCloneSession((prev) =>
+        prev && prev.cloneId === cloneId
+          ? { ...prev, status: "cancelled", stage: "CANCELLED", cancelRequested: false }
+          : prev,
+      );
+      applyOperationProgress({
+        operationId: cloneId,
+        projectId: null,
+        title: "Clone Repository",
+        titleKey: "op.clone",
+        stage: "clone.cancelled",
+        phase: "Cancelled",
+        phaseKey: "phase.cancelled",
+        percent: null,
+        message: "Clone cancelled.",
+        messageKey: null,
+        messageParams: {},
+        logLine: "Clone cancelled.",
+        cancellable: false,
+        status: "CANCELLED",
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    await dispatchCloneCancel(cloneId, 0);
+  }, [applyOperationProgress, dispatchCloneCancel, updateActiveCloneSession]);
+
+  const startClone = useCallback(
+    async (requestWithoutId: Omit<CloneRepositoryRequest, "cloneId">) => {
+      clearCloneCancelRetry();
+      cloneCancelInFlightIdRef.current = null;
+      const cloneId = makeId("clone");
+      const fullRequest: CloneRepositoryRequest = {
+        ...requestWithoutId,
+        cloneId,
+      };
+      const initialSession: ActiveCloneSession = {
+        cloneId,
+        request: fullRequest,
+        status: "running",
+        stage: "PREPARING",
+        backendRegistered: false,
+        cancelRequested: false,
+        progress: null,
+        message: null,
+        liveLogs: [],
+        result: null,
+        error: null,
+      };
+      updateActiveCloneSession(() => initialSession);
+
+      applyOperationProgress({
+        operationId: cloneId,
+        projectId: null,
+        title: "Clone Repository",
+        titleKey: "op.clone",
+        stage: "clone.preparing",
+        phase: "Preparing",
+        phaseKey: "phase.preparing",
+        percent: null,
+        message: `Cloning ${redactSecrets(fullRequest.url)}...`,
+        messageKey: null,
+        messageParams: {},
+        logLine: `Starting clone into ${fullRequest.destinationDir}`,
+        cancellable: true,
+        status: "RUNNING",
+        timestamp: new Date().toISOString(),
+      });
+
+      if (!isTauri()) {
+        const previewResult: CloneRepositoryResult = {
+          cloneId,
+          repoPath: fullRequest.destinationDir,
+          branch: fullRequest.branch ?? "main",
+          headOid: "1111111111111111111111111111111111111111",
+          detectedProject: fullRequest.adapterId
+            ? {
+                adapterId: fullRequest.adapterId,
+                projectName: fullRequest.destinationDir.split(/[\\/]/).pop() || "Repository",
+                projectRoot: fullRequest.destinationDir,
+                projectFile: fullRequest.projectFile ?? null,
+                engineAssociation: null,
+                metadata: {},
+              }
+            : null,
+          registeredProjectId: fullRequest.registerProject ? "proj-cloned-preview" : null,
+          progressEventsCount: 1,
+        };
+        updateActiveCloneSession((prev) =>
+          prev && prev.cloneId === cloneId
+            ? {
+                ...prev,
+                status: "completed",
+                stage: "COMPLETED",
+                backendRegistered: true,
+                cancelRequested: false,
+                result: previewResult,
+              }
+            : prev,
+        );
+        applyOperationProgress({
+          operationId: cloneId,
+          projectId: null,
+          title: "Clone Repository",
+          titleKey: "op.clone",
+          stage: "clone.completed",
+          phase: "Completed",
+          phaseKey: "phase.completed",
+          percent: 100,
+          message: "Repository cloned.",
+          messageKey: null,
+          messageParams: {},
+          logLine: "Browser preview clone completed.",
+          cancellable: false,
+          status: "COMPLETED",
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      try {
+        const res = await commands.cloneRepository(fullRequest);
+        clearCloneCancelRetry();
+        if (activeCloneSessionRef.current?.cloneId !== cloneId) {
+          return;
+        }
+        if (res.status === "ok") {
+          updateActiveCloneSession((prev) =>
+            prev && prev.cloneId === cloneId
+              ? {
+                  ...prev,
+                  status: "completed",
+                  stage: "COMPLETED",
+                  backendRegistered: true,
+                  cancelRequested: false,
+                  result: res.data,
+                  error: null,
+                }
+              : prev,
+          );
+          const currentOp = operationsRef.current.find((o) => o.id === cloneId);
+          if (!currentOp || currentOp.status === "RUNNING") {
+            applyOperationProgress({
+              operationId: cloneId,
+              projectId: null,
+              title: "Clone Repository",
+              titleKey: "op.clone",
+              stage: "clone.completed",
+              phase: "Completed",
+              phaseKey: "phase.completed",
+              percent: 100,
+              message: "Repository cloned successfully.",
+              messageKey: null,
+              messageParams: {},
+              logLine: null,
+              cancellable: false,
+              status: "COMPLETED",
+              timestamp: new Date().toISOString(),
+            });
+          }
+          if (res.data.registeredProjectId) {
+            await loadProjectsFromBackend(res.data.registeredProjectId);
+          }
+        } else {
+          const normalized = normalizeIpcError(res.error, "clone.execute", "clone_repository");
+          const isCancelled = normalized.error.category === "CANCELLED";
+          updateActiveCloneSession((prev) =>
+            prev && prev.cloneId === cloneId
+              ? {
+                  ...prev,
+                  status: isCancelled ? "cancelled" : "failed",
+                  stage: isCancelled ? "CANCELLED" : "FAILED",
+                  cancelRequested: false,
+                  error: isCancelled ? null : normalized.error,
+                }
+              : prev,
+          );
+          const currentOp = operationsRef.current.find((o) => o.id === cloneId);
+          if (!currentOp || currentOp.status === "RUNNING") {
+            applyOperationProgress({
+              operationId: cloneId,
+              projectId: null,
+              title: "Clone Repository",
+              titleKey: "op.clone",
+              stage: normalized.error.stage,
+              phase: isCancelled ? "Cancelled" : "Failed",
+              phaseKey: isCancelled ? "phase.cancelled" : "phase.failed",
+              percent: null,
+              message: normalized.error.message,
+              messageKey: null,
+              messageParams: {},
+              logLine: `[${normalized.error.stage}] ${normalized.error.message}`,
+              cancellable: false,
+              status: isCancelled ? "CANCELLED" : "FAILED",
+              timestamp: new Date().toISOString(),
+            });
+          }
+          if (!isCancelled) {
+            pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+          }
+        }
+      } catch (err: unknown) {
+        clearCloneCancelRetry();
+        if (activeCloneSessionRef.current?.cloneId !== cloneId) {
+          return;
+        }
+        const normalized = normalizeIpcError(err, "clone.execute", "clone_repository");
+        const isCancelled = normalized.error.category === "CANCELLED";
+        updateActiveCloneSession((prev) =>
+          prev && prev.cloneId === cloneId
+            ? {
+                ...prev,
+                status: isCancelled ? "cancelled" : "failed",
+                stage: isCancelled ? "CANCELLED" : "FAILED",
+                cancelRequested: false,
+                error: isCancelled ? null : normalized.error,
+              }
+            : prev,
+        );
+        const currentOp = operationsRef.current.find((o) => o.id === cloneId);
+        if (!currentOp || currentOp.status === "RUNNING") {
+          applyOperationProgress({
+            operationId: cloneId,
+            projectId: null,
+            title: "Clone Repository",
+            titleKey: "op.clone",
+            stage: normalized.error.stage,
+            phase: isCancelled ? "Cancelled" : "Failed",
+            phaseKey: isCancelled ? "phase.cancelled" : "phase.failed",
+            percent: null,
+            message: normalized.error.message,
+            messageKey: null,
+            messageParams: {},
+            logLine: `[${normalized.error.stage}] ${normalized.error.message}`,
+            cancellable: false,
+            status: isCancelled ? "CANCELLED" : "FAILED",
+            timestamp: new Date().toISOString(),
+          });
+        }
+        if (!isCancelled) {
+          pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+        }
+      }
+    },
+    [
+      applyOperationProgress,
+      clearCloneCancelRetry,
+      loadProjectsFromBackend,
+      pushError,
+      updateActiveCloneSession,
+    ],
+  );
+
+  const resetActiveClone = useCallback(() => {
+    if (activeCloneSessionRef.current?.status === "running") {
+      return;
+    }
+    clearCloneCancelRetry();
+    updateActiveCloneSession(() => null);
+  }, [clearCloneCancelRetry, updateActiveCloneSession]);
+
   // Subscribe to backend OperationProgressEvent, CloneProgressEvent, and live ProjectUpdateEvent streams.
   useEffect(() => {
     if (!isTauri()) {
@@ -1000,6 +1521,11 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       events.cloneProgressEvent.listen((ev) => {
         if (disposed) return;
         const payload = ev.payload;
+        const isTerminal =
+          payload.stage === "COMPLETED" ||
+          payload.stage === "CANCELLED" ||
+          payload.stage === "FAILED";
+
         applyOperationProgress({
           operationId: payload.cloneId,
           projectId: null,
@@ -1013,13 +1539,46 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
           messageKey: null,
           messageParams: {},
           logLine: payload.progress?.raw ?? payload.message ?? null,
-          cancellable:
-            payload.stage !== "COMPLETED" &&
-            payload.stage !== "CANCELLED" &&
-            payload.stage !== "FAILED",
+          cancellable: !isTerminal,
           status: mapCloneStageToStatus(payload.stage),
           timestamp: new Date().toISOString(),
         });
+
+        const currentSession = activeCloneSessionRef.current;
+        if (currentSession && currentSession.cloneId === payload.cloneId) {
+          const nextMsg = payload.message ?? payload.progress?.raw ?? null;
+          const cleanMsg = nextMsg ? redactSecrets(nextMsg) : null;
+          const nextStatus: CloneDownloadStatus =
+            payload.stage === "COMPLETED"
+              ? "completed"
+              : payload.stage === "CANCELLED"
+                ? "cancelled"
+                : payload.stage === "FAILED"
+                  ? "failed"
+                  : currentSession.status;
+
+          updateActiveCloneSession((prev) => {
+            if (!prev || prev.cloneId !== payload.cloneId) return prev;
+            return {
+              ...prev,
+              backendRegistered: true,
+              stage: payload.stage,
+              status: nextStatus,
+              cancelRequested: isTerminal ? false : prev.cancelRequested,
+              progress: payload.progress ?? prev.progress,
+              message: cleanMsg ?? prev.message,
+              liveLogs: cleanMsg ? [...prev.liveLogs.slice(-99), cleanMsg] : prev.liveLogs,
+            };
+          });
+
+          // If user clicked Cancel before backend finished registering cloneId, immediately re-dispatch cancel now!
+          if (!isTerminal && currentSession.cancelRequested && !currentSession.backendRegistered) {
+            void dispatchCloneCancel(payload.cloneId, 0);
+          }
+          if (isTerminal) {
+            clearCloneCancelRetry();
+          }
+        }
       }),
     );
 
@@ -1060,7 +1619,14 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         unlisten();
       }
     };
-  }, [applyOperationProgress, markProjectStale, refreshDashboard]);
+  }, [
+    applyOperationProgress,
+    clearCloneCancelRetry,
+    dispatchCloneCancel,
+    markProjectStale,
+    refreshDashboard,
+    updateActiveCloneSession,
+  ]);
 
   // Automatically load dashboard for newly selected project when uncached OR marked stale.
   useEffect(() => {
@@ -1955,6 +2521,14 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
 
   const stopOperation = useCallback(
     async (operationId: string) => {
+      if (
+        activeCloneSessionRef.current?.cloneId === operationId &&
+        activeCloneSessionRef.current.status === "running"
+      ) {
+        await cancelActiveClone();
+        return;
+      }
+
       const target = operationsRef.current.find((op) => op.id === operationId);
       if (!target || target.status !== "RUNNING" || !target.cancellable || target.stopping) {
         return;
@@ -2025,7 +2599,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         });
       }
     },
-    [appendLog, pushError],
+    [appendLog, cancelActiveClone, pushError],
   );
 
   const clearFinishedOperations = useCallback(() => {
@@ -2289,10 +2863,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       resetSettingsToDefaults,
       projectsLoadError,
       retryLoadProjects,
+      reloadProjects,
       layout,
       themeMode,
       resolvedTheme,
       locale,
+      updateSettings,
       setLayout,
       setThemeMode,
       setLocale,
@@ -2353,6 +2929,10 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       clearFinishedOperations,
       copyDiagnosticBundle,
       diagnosticBundleCopied,
+      activeCloneSession,
+      startClone,
+      cancelActiveClone,
+      resetActiveClone,
     }),
     [
       loading,
@@ -2365,10 +2945,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       resetSettingsToDefaults,
       projectsLoadError,
       retryLoadProjects,
+      reloadProjects,
       layout,
       themeMode,
       resolvedTheme,
       locale,
+      updateSettings,
       setLayout,
       setThemeMode,
       setLocale,
@@ -2426,6 +3008,10 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       clearFinishedOperations,
       copyDiagnosticBundle,
       diagnosticBundleCopied,
+      activeCloneSession,
+      startClone,
+      cancelActiveClone,
+      resetActiveClone,
     ],
   );
 

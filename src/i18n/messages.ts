@@ -56,6 +56,7 @@ export interface Messages {
   navBranches: string;
   navHistory: string;
   navWorldPartition: string;
+  navCloneProject: string;
   navScripts: string;
   navSettings: string;
   sidebarProjects: string;
@@ -648,6 +649,212 @@ export interface Messages {
   historyResetConfirmAction: string;
   historyResetBusy: string;
   historyResetSuccess: string;
+
+  // World Partition Assets View
+  wpTitle: string;
+  wpSubtitle: string;
+  wpNoProject: string;
+  wpNonUnrealTitle: string;
+  wpNonUnrealDescription: string;
+  wpLoading: string;
+  wpLoadingLabels: string;
+  wpEmptyTitle: string;
+  wpEmptyDescription: string;
+  wpPluginDisconnectedTitle: string;
+  wpPluginDisconnectedDescription: string;
+  wpPluginConnectedBadge: string;
+  wpPluginDisconnectedBadge: string;
+  wpSearchPlaceholder: string;
+  wpFilterAll: string;
+  wpFilterActors: string;
+  wpFilterObjects: string;
+  wpCountSummary: string;
+  wpNoMatches: string;
+  wpColFile: string;
+  wpColActorLabel: string;
+  wpColClass: string;
+  wpColLevel: string;
+  wpColActions: string;
+  wpKindActor: string;
+  wpKindObject: string;
+  wpUnavailable: string;
+  wpLookupLabel: string;
+  wpLookupPlaceholder: string;
+  wpLookupButton: string;
+  wpLookupInvalidPath: string;
+  wpOpenDiff: string;
+
+  // Clone Project Wizard
+  cloneTitle: string;
+  cloneSubtitle: string;
+  cloneStep1Title: string;
+  cloneStep2Title: string;
+  cloneStep3Title: string;
+  cloneStep4Title: string;
+  cloneStepIndicator: string;
+  cloneUrlLabel: string;
+  cloneUrlPlaceholder: string;
+  cloneDetectUrl: string;
+  cloneDetectingUrl: string;
+  cloneProtocolLabel: string;
+  cloneProviderLabel: string;
+  cloneHostLabel: string;
+  cloneRepoNameLabel: string;
+  cloneSshRequiredBadge: string;
+  cloneSshOptionalBadge: string;
+  cloneFolderLabel: string;
+  cloneFolderPlaceholder: string;
+  cloneFolderSuggestedHint: string;
+  cloneUseSuggestedName: string;
+  cloneUserNameLabel: string;
+  cloneUserNamePlaceholder: string;
+  cloneUserEmailLabel: string;
+  cloneUserEmailPlaceholder: string;
+  cloneLocalIdentityNote: string;
+  cloneValidationMissingUrl: string;
+  cloneValidationMissingFolder: string;
+  cloneSshOptionalNotice: string;
+  cloneSshHostConfigured: string;
+  cloneSshHostNotConfigured: string;
+  cloneSshSelectKeyTitle: string;
+  cloneSshUseDefaultKey: string;
+  cloneSshUseDefaultKeyHint: string;
+  cloneSshConfigureHost: string;
+  cloneSshConfiguringHost: string;
+  cloneSshConfigStatusCreated: string;
+  cloneSshConfigStatusUpdated: string;
+  cloneSshConfigStatusAlready: string;
+  cloneSshGenerateTitle: string;
+  cloneSshConfigureOnGenerate: string;
+  cloneSshOverwriteExisting: string;
+  cloneSshOpenProviderSettings: string;
+  cloneBranchesTitle: string;
+  cloneBranchesLoading: string;
+  cloneBranchesEmpty: string;
+  cloneBranchesFilterPlaceholder: string;
+  cloneBranchesDefaultBadge: string;
+  cloneBranchesRefresh: string;
+  cloneRootsTitle: string;
+  cloneRootsLoading: string;
+  cloneRootsEmpty: string;
+  cloneRootsRecommendedBadge: string;
+  cloneRootsInspectedSummary: string;
+  cloneRootsFileLabel: string;
+  cloneRootsPathLabel: string;
+  cloneOptionsTitle: string;
+  cloneDepthLabel: string;
+  cloneDepthPlaceholder: string;
+  cloneRegisterProjectLabel: string;
+  cloneBack: string;
+  cloneNext: string;
+  cloneSkipSsh: string;
+  cloneStartButton: string;
+  cloneDownloadTitle: string;
+  cloneStagePreparing: string;
+  cloneStageCloning: string;
+  cloneStageConfiguring: string;
+  cloneStageDetecting: string;
+  cloneStageCompleted: string;
+  cloneStageCancelled: string;
+  cloneStageFailed: string;
+  cloneCancelButton: string;
+  cloneCancellingButton: string;
+  cloneLiveLogsTitle: string;
+  cloneLiveLogsEmpty: string;
+  cloneSuccessTitle: string;
+  cloneSuccessDescription: string;
+  cloneSuccessPathLabel: string;
+  cloneSuccessBranchLabel: string;
+  cloneSuccessHeadLabel: string;
+  cloneSuccessProjectLabel: string;
+  cloneOpenProjectButton: string;
+  cloneAnotherButton: string;
+  cloneCancelledTitle: string;
+  cloneCancelledDescription: string;
+  cloneFailedTitle: string;
+  cloneRetryButton: string;
+
+  // Tabbed Settings Extensions
+  settingsTabGeneral: string;
+  settingsTabGitTools: string;
+  settingsTabTaskTracker: string;
+  settingsTabUpdates: string;
+  settingsSavedToast: string;
+  settingsSaveButton: string;
+  settingsSavingButton: string;
+  settingsClearButton: string;
+  settingsAutomationSection: string;
+  settingsPollIntervalLabel: string;
+  settingsPollIntervalHint: string;
+  settingsPollDisabledBadge: string;
+  settingsAutoRegenSlnLabel: string;
+  settingsAutoRegenSlnHint: string;
+  settingsAutoPrefixLabel: string;
+  settingsAutoPrefixHint: string;
+  settingsLfsSection: string;
+  settingsLfsUnlockCommitLabel: string;
+  settingsLfsUnlockCommitHint: string;
+  settingsLfsUnlockRevertLabel: string;
+  settingsLfsUnlockRevertHint: string;
+  settingsTraySection: string;
+  settingsMinimizeToTrayLabel: string;
+  settingsMinimizeToTrayHint: string;
+  settingsStartMinimizedLabel: string;
+  settingsStartMinimizedHint: string;
+  settingsAutostartLabel: string;
+  settingsAutostartHint: string;
+  settingsGitSection: string;
+  settingsGitPathLabel: string;
+  settingsGitPathPlaceholder: string;
+  settingsGitPathHint: string;
+  settingsExternalToolsSection: string;
+  settingsDiffToolLabel: string;
+  settingsDiffToolPlaceholder: string;
+  settingsMergeToolLabel: string;
+  settingsMergeToolPlaceholder: string;
+  settingsTextEditorLabel: string;
+  settingsTextEditorPlaceholder: string;
+  settingsExternalToolsHint: string;
+  settingsSshConfigureHostLabel: string;
+  settingsSshConfigureHostPlaceholder: string;
+  settingsSshConfigureHostAction: string;
+  settingsTrackerSection: string;
+  settingsTrackerDescription: string;
+  settingsBranchHandleLabel: string;
+  settingsBranchHandlePlaceholder: string;
+  settingsBranchHandleHint: string;
+  settingsTrackerRepoSection: string;
+  settingsTrackerNoProject: string;
+  settingsTrackerConfigSourceLabel: string;
+  settingsTrackerResolvedHandleLabel: string;
+  settingsTrackerTemplatesCountLabel: string;
+  settingsTrackerKeyringNote: string;
+  settingsTrackerConfigSourceGitQuay: string;
+  settingsTrackerConfigSourceLegacyDgs: string;
+  settingsTrackerConfigSourceCached: string;
+  settingsTrackerConfigSourceDefault: string;
+  settingsTrackerProviderTypeLabel: string;
+  settingsTrackerProviderNotConfigured: string;
+  settingsTrackerHelpLink: string;
+  settingsTrackerUserFieldsTitle: string;
+  settingsTrackerSecretBadge: string;
+  settingsTrackerSecretStoredBadge: string;
+  settingsTrackerSecretPlaceholder: string;
+  settingsTrackerSecretKeepPlaceholder: string;
+  settingsTrackerClearSecretButton: string;
+  settingsTrackerProxySection: string;
+  settingsTrackerProxyUrlLabel: string;
+  settingsTrackerProxyUrlPlaceholder: string;
+  settingsTrackerProxyUserLabel: string;
+  settingsTrackerProxyPasswordLabel: string;
+  settingsTrackerSaveRepoButton: string;
+  settingsUpdatesSection: string;
+  settingsUpdatesDescription: string;
+  settingsChannelStableTitle: string;
+  settingsChannelStableDescription: string;
+  settingsChannelQaTitle: string;
+  settingsChannelQaDescription: string;
+  settingsUpdatesSignatureNote: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -708,6 +915,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     navBranches: "Branches",
     navHistory: "History & Review",
     navWorldPartition: "World Partition",
+    navCloneProject: "Clone Project",
     navScripts: "Scripts",
     navSettings: "Settings",
     sidebarProjects: "Projects",
@@ -965,7 +1173,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     stubScriptsDescription:
       "Global and project-local custom script runner with live Operation Drawer output will render in this shared pane.",
     settingsTitle: "Settings",
-    settingsDescription: "Configure workspace layout, appearance, localization, and SSH keys.",
+    settingsDescription:
+      "Configure workspace layout, automation, Git & diff tools, task tracker preferences, and update channels.",
     settingsWorkspaceSection: "Workspace Layout",
     settingsAppearanceSection: "Theme & Language",
     settingsSshSection: "SSH Key Manager",
@@ -1329,6 +1538,235 @@ export const MESSAGES: Record<Locale, Messages> = {
     historyResetBusy: "Resetting...",
     historyResetSuccess:
       "Reset branch HEAD and staging index to {hash} (--mixed). Working-tree files were preserved.",
+
+    wpTitle: "World Partition Assets",
+    wpSubtitle:
+      "Searchable async metadata for Unreal Engine __ExternalActors__ and __ExternalObjects__",
+    wpNoProject: "Select an Unreal Engine project to inspect World Partition external assets.",
+    wpNonUnrealTitle: "Unreal Engine Adapter Required",
+    wpNonUnrealDescription:
+      "World Partition external asset metadata (__ExternalActors__ / __ExternalObjects__) is available only for Unreal Engine projects using UnrealAdapter.",
+    wpLoading: "Scanning working-tree World Partition assets...",
+    wpLoadingLabels: "Querying Unreal Editor plugin for actor metadata...",
+    wpEmptyTitle: "No World Partition external assets detected",
+    wpEmptyDescription:
+      "No modified or untracked files under __ExternalActors__ or __ExternalObjects__ were found in the working tree. You can also resolve any package path manually below.",
+    wpPluginDisconnectedTitle: "GitQuayEditorPlugin is offline",
+    wpPluginDisconnectedDescription:
+      "Start Unreal Editor with GitQuayEditorPlugin enabled to resolve Actor Labels, Classes, and Levels automatically. Discovered external asset files are still listed below.",
+    wpPluginConnectedBadge: "Plugin Connected",
+    wpPluginDisconnectedBadge: "Plugin Offline",
+    wpSearchPlaceholder: "Search by file, actor label, class, or level...",
+    wpFilterAll: "All",
+    wpFilterActors: "External Actors",
+    wpFilterObjects: "External Objects",
+    wpCountSummary: "Showing {shown} of {total} assets",
+    wpNoMatches: "No World Partition assets match your search filter.",
+    wpColFile: "File",
+    wpColActorLabel: "Actor Label",
+    wpColClass: "Class",
+    wpColLevel: "Level",
+    wpColActions: "Actions",
+    wpKindActor: "Actor",
+    wpKindObject: "Object",
+    wpUnavailable: "—",
+    wpLookupLabel: "Lookup external asset path",
+    wpLookupPlaceholder: "Content/__ExternalActors__/Maps/Main/A/BC/Actor01.uasset",
+    wpLookupButton: "Resolve Path",
+    wpLookupInvalidPath:
+      "Path must be inside __ExternalActors__ or __ExternalObjects__ (repository-relative).",
+    wpOpenDiff: "Open Diff",
+
+    cloneTitle: "Clone Project Wizard",
+    cloneSubtitle:
+      "Guided 4-step repository setup with SSH key management, smart project root detection, and cancellable download",
+    cloneStep1Title: "URL, Folder & Email",
+    cloneStep2Title: "SSH Key Setup",
+    cloneStep3Title: "Branch & Project Root",
+    cloneStep4Title: "Download",
+    cloneStepIndicator: "Step {current} of 4",
+    cloneUrlLabel: "Repository URL",
+    cloneUrlPlaceholder: "git@github.com:studio/MyUnrealGame.git or https://...",
+    cloneDetectUrl: "Detect URL",
+    cloneDetectingUrl: "Detecting...",
+    cloneProtocolLabel: "Protocol",
+    cloneProviderLabel: "Provider",
+    cloneHostLabel: "Host",
+    cloneRepoNameLabel: "Repository",
+    cloneSshRequiredBadge: "SSH Key Recommended",
+    cloneSshOptionalBadge: "SSH Optional",
+    cloneFolderLabel: "Target Folder",
+    cloneFolderPlaceholder: "E:/Projects/MyUnrealGame",
+    cloneFolderSuggestedHint: "Suggested folder name: {name}",
+    cloneUseSuggestedName: "Append /{name}",
+    cloneUserNameLabel: "User Name (optional)",
+    cloneUserNamePlaceholder: "Developer Name",
+    cloneUserEmailLabel: "User Email",
+    cloneUserEmailPlaceholder: "developer@studio.com",
+    cloneLocalIdentityNote:
+      "Written strictly to repository-local .git/config (--local). Your global ~/.gitconfig is never modified.",
+    cloneValidationMissingUrl: "Enter a Git repository URL before continuing.",
+    cloneValidationMissingFolder: "Enter a destination folder path before continuing.",
+    cloneSshOptionalNotice:
+      "This URL uses {protocol} and does not require SSH keys. You can inspect or configure SSH keys below, or continue directly to branch selection.",
+    cloneSshHostConfigured: "Host '{host}' is configured in ~/.ssh/config",
+    cloneSshHostNotConfigured: "Host '{host}' is not configured in ~/.ssh/config yet",
+    cloneSshSelectKeyTitle: "Select SSH Key",
+    cloneSshUseDefaultKey: "Use system SSH config / ssh-agent default",
+    cloneSshUseDefaultKeyHint: "Let OpenSSH pick the key from ~/.ssh/config or your SSH agent.",
+    cloneSshConfigureHost: "Configure ~/.ssh/config for {host}",
+    cloneSshConfiguringHost: "Updating ~/.ssh/config...",
+    cloneSshConfigStatusCreated: "Added Host entry to {path}",
+    cloneSshConfigStatusUpdated: "Updated Host entry in {path}",
+    cloneSshConfigStatusAlready: "Host entry is already configured in {path}",
+    cloneSshGenerateTitle: "Generate New ed25519 Keypair",
+    cloneSshConfigureOnGenerate: "Automatically add Host '{host}' to ~/.ssh/config",
+    cloneSshOverwriteExisting: "Overwrite existing key with the same filename",
+    cloneSshOpenProviderSettings: "Open {provider} SSH Settings",
+    cloneBranchesTitle: "Remote Branches (ls-remote)",
+    cloneBranchesLoading: "Listing remote branches...",
+    cloneBranchesEmpty: "No remote branches were advertised by this repository.",
+    cloneBranchesFilterPlaceholder: "Filter remote branches...",
+    cloneBranchesDefaultBadge: "Default",
+    cloneBranchesRefresh: "Refresh Branches",
+    cloneRootsTitle: "Detected Project Roots",
+    cloneRootsLoading: "Inspecting repository tree for project roots...",
+    cloneRootsEmpty: "No project roots detected yet. Standard repository root will be used.",
+    cloneRootsRecommendedBadge: "Recommended",
+    cloneRootsInspectedSummary: "Inspected {count} file(s)",
+    cloneRootsFileLabel: "Project File",
+    cloneRootsPathLabel: "Root",
+    cloneOptionsTitle: "Clone Options",
+    cloneDepthLabel: "Shallow depth (optional)",
+    cloneDepthPlaceholder: "Full history (leave empty)",
+    cloneRegisterProjectLabel: "Register cloned repository in GitQuay projects list",
+    cloneBack: "Back",
+    cloneNext: "Next",
+    cloneSkipSsh: "Skip SSH Setup",
+    cloneStartButton: "Start Clone",
+    cloneDownloadTitle: "Cloning Repository",
+    cloneStagePreparing: "Preparing",
+    cloneStageCloning: "Cloning",
+    cloneStageConfiguring: "Configuring",
+    cloneStageDetecting: "Detecting Project",
+    cloneStageCompleted: "Completed",
+    cloneStageCancelled: "Cancelled",
+    cloneStageFailed: "Failed",
+    cloneCancelButton: "Cancel Clone",
+    cloneCancellingButton: "Cancelling...",
+    cloneLiveLogsTitle: "Live Progress Output",
+    cloneLiveLogsEmpty: "Waiting for Git progress events...",
+    cloneSuccessTitle: "Repository Cloned Successfully",
+    cloneSuccessDescription:
+      "The repository has been downloaded, configured locally, and is ready to use.",
+    cloneSuccessPathLabel: "Local Path",
+    cloneSuccessBranchLabel: "Branch",
+    cloneSuccessHeadLabel: "HEAD",
+    cloneSuccessProjectLabel: "Detected Project",
+    cloneOpenProjectButton: "Open Cloned Project",
+    cloneAnotherButton: "Clone Another Repository",
+    cloneCancelledTitle: "Clone Cancelled",
+    cloneCancelledDescription:
+      "The clone process was terminated cleanly and temporary staging files were cleaned up.",
+    cloneFailedTitle: "Clone Failed",
+    cloneRetryButton: "Retry Clone",
+
+    settingsTabGeneral: "General",
+    settingsTabGitTools: "Git & Diff Tools",
+    settingsTabTaskTracker: "Task Tracker",
+    settingsTabUpdates: "Updates",
+    settingsSavedToast: "Settings saved",
+    settingsSaveButton: "Save Changes",
+    settingsSavingButton: "Saving...",
+    settingsClearButton: "Clear",
+    settingsAutomationSection: "Polling & Automation",
+    settingsPollIntervalLabel: "Remote Poll Interval (seconds)",
+    settingsPollIntervalHint:
+      "Interval for background git ls-remote / fetch polling. Set to 0 to disable background polling.",
+    settingsPollDisabledBadge: "Disabled",
+    settingsAutoRegenSlnLabel: "Auto-regenerate .sln after updates",
+    settingsAutoRegenSlnHint:
+      "Automatically regenerate Visual Studio solution files when updates add or remove C++/C# source files.",
+    settingsAutoPrefixLabel: "Auto-prefix commit messages",
+    settingsAutoPrefixHint:
+      "Automatically prepend the active branch or task key (e.g. PROJ-42) to commit messages.",
+    settingsLfsSection: "Git LFS Locks Automation",
+    settingsLfsUnlockCommitLabel: "Auto-unlock LFS locks on commit",
+    settingsLfsUnlockCommitHint:
+      "Release standard Git LFS locks on files included in a successful commit.",
+    settingsLfsUnlockRevertLabel: "Auto-unlock LFS locks on revert",
+    settingsLfsUnlockRevertHint:
+      "Release standard Git LFS locks when tracked files are reverted.",
+    settingsTraySection: "System Tray & Startup",
+    settingsMinimizeToTrayLabel: "Minimize to system tray",
+    settingsMinimizeToTrayHint: "Keep GitQuay running in the system tray when closing the window.",
+    settingsStartMinimizedLabel: "Start minimized",
+    settingsStartMinimizedHint: "Start GitQuay minimized to the tray on launch.",
+    settingsAutostartLabel: "Launch on system startup",
+    settingsAutostartHint: "Automatically start GitQuay when signing into your desktop session.",
+    settingsGitSection: "Git Executable",
+    settingsGitPathLabel: "Custom Git executable path override",
+    settingsGitPathPlaceholder: "Auto-detect managed or system git",
+    settingsGitPathHint:
+      "Leave empty to use GitQuay's standard resolution order (managed portable Git or system PATH). Global ~/.gitconfig is never mutated.",
+    settingsExternalToolsSection: "External Diff, Merge & Text Tools",
+    settingsDiffToolLabel: "External Diff Tool",
+    settingsDiffToolPlaceholder: "e.g. C:/Program Files/WinMerge/WinMergeU.exe",
+    settingsMergeToolLabel: "External 3-Way Merge Tool",
+    settingsMergeToolPlaceholder: "e.g. C:/Program Files/KDiff3/kdiff3.exe",
+    settingsTextEditorLabel: "External Text Editor",
+    settingsTextEditorPlaceholder: "e.g. code --wait",
+    settingsExternalToolsHint:
+      "Passed per-invocation via git -c overrides. Unreal binary assets (.uasset/.umap) use GitQuayEditorPlugin or gitquay merge-proxy automatically.",
+    settingsSshConfigureHostLabel: "Host to configure in ~/.ssh/config",
+    settingsSshConfigureHostPlaceholder: "github.com",
+    settingsSshConfigureHostAction: "Add to ~/.ssh/config",
+    settingsTrackerSection: "Task Tracker & Branch Preferences",
+    settingsTrackerDescription:
+      "Configure user-level defaults used with repository task tracker integrations and branch naming templates.",
+    settingsBranchHandleLabel: "Branch {user} handle override",
+    settingsBranchHandlePlaceholder: "Auto (Git user.name or OS username)",
+    settingsBranchHandleHint:
+      "Overrides the {user} placeholder in branchNaming templates when creating task branches.",
+    settingsTrackerRepoSection: "Active Repository Configuration",
+    settingsTrackerNoProject:
+      "Select a project to inspect its repository-level gitquay.json / dgs.json configuration.",
+    settingsTrackerConfigSourceLabel: "Config Source",
+    settingsTrackerResolvedHandleLabel: "Resolved {user} Handle",
+    settingsTrackerTemplatesCountLabel: "Branch Naming Templates",
+    settingsTrackerKeyringNote:
+      "Repository task tracker providers (Jira, custom JS providers) are declared in <Repo>/gitquay.json (or legacy dgs.json). API tokens and proxy passwords are stored exclusively in the OS Keyring — never plaintext on disk.",
+    settingsTrackerConfigSourceGitQuay: "gitquay.json",
+    settingsTrackerConfigSourceLegacyDgs: "dgs.json (legacy fallback)",
+    settingsTrackerConfigSourceCached: ".git/gitquay/config.cached.json",
+    settingsTrackerConfigSourceDefault: "Default (no repo config file)",
+    settingsTrackerProviderTypeLabel: "Provider",
+    settingsTrackerProviderNotConfigured:
+      "No task tracker provider is configured in this repository's gitquay.json / dgs.json.",
+    settingsTrackerHelpLink: "Provider Setup Guide",
+    settingsTrackerUserFieldsTitle: "User Settings",
+    settingsTrackerSecretBadge: "OS Keyring",
+    settingsTrackerSecretStoredBadge: "Stored in OS Keyring",
+    settingsTrackerSecretPlaceholder: "Enter secret value (stored in OS Keyring)",
+    settingsTrackerSecretKeepPlaceholder: "Stored securely — enter new value to replace",
+    settingsTrackerClearSecretButton: "Remove Secret",
+    settingsTrackerProxySection: "Repository Proxy (optional)",
+    settingsTrackerProxyUrlLabel: "Proxy URL",
+    settingsTrackerProxyUrlPlaceholder: "http://proxy.company.internal:8080",
+    settingsTrackerProxyUserLabel: "Proxy Username",
+    settingsTrackerProxyPasswordLabel: "Proxy Password (OS Keyring)",
+    settingsTrackerSaveRepoButton: "Save Repository Tracker Settings",
+    settingsUpdatesSection: "Release Channel",
+    settingsUpdatesDescription:
+      "Select which GitHub Releases update stream GitQuay checks for signed updates.",
+    settingsChannelStableTitle: "Stable Channel",
+    settingsChannelStableDescription:
+      "Recommended for production teams. Verified releases tested across all workflows.",
+    settingsChannelQaTitle: "QA / Early Access Channel",
+    settingsChannelQaDescription:
+      "Pre-release builds for testing upcoming features and fixes before stable rollout.",
+    settingsUpdatesSignatureNote:
+      "All GitQuay updates are verified with Ed25519 signatures before installation.",
   },
   ru: {
     appName: "GitQuay",
@@ -1388,6 +1826,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     navBranches: "Ветки",
     navHistory: "История и ревью",
     navWorldPartition: "World Partition",
+    navCloneProject: "Клонировать проект",
     navScripts: "Скрипты",
     navSettings: "Настройки",
     sidebarProjects: "Проекты",
@@ -1645,7 +2084,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     stubScriptsDescription:
       "Запуск глобальных и проектных скриптов с потоковым выводом в панель операций будет отображаться в этом общем разделе.",
     settingsTitle: "Настройки",
-    settingsDescription: "Настройка компоновки рабочего пространства, темы, языка и SSH-ключей.",
+    settingsDescription:
+      "Настройка компоновки, автоматизации, инструментов Git и diff, трекера задач и канала обновлений.",
     settingsWorkspaceSection: "Компоновка рабочего пространства",
     settingsAppearanceSection: "Тема и язык",
     settingsSshSection: "Менеджер SSH-ключей",
@@ -2015,5 +2455,234 @@ export const MESSAGES: Record<Locale, Messages> = {
     historyResetBusy: "Сброс...",
     historyResetSuccess:
       "Указатель HEAD и индекс сброшены на {hash} (--mixed). Файлы рабочей копии сохранены.",
+
+    wpTitle: "Ассеты World Partition",
+    wpSubtitle:
+      "Асинхронная таблица метаданных для Unreal Engine __ExternalActors__ и __ExternalObjects__",
+    wpNoProject: "Выберите проект Unreal Engine для просмотра внешних ассетов World Partition.",
+    wpNonUnrealTitle: "Требуется адаптер Unreal Engine",
+    wpNonUnrealDescription:
+      "Таблица метаданных World Partition (__ExternalActors__ / __ExternalObjects__) доступна только для проектов Unreal Engine с адаптером UnrealAdapter.",
+    wpLoading: "Поиск файлов World Partition в рабочей копии...",
+    wpLoadingLabels: "Запрос метаданных акторов у плагина Unreal Editor...",
+    wpEmptyTitle: "Внешние ассеты World Partition не найдены",
+    wpEmptyDescription:
+      "В рабочей копии нет изменённых или новых файлов в __ExternalActors__ или __ExternalObjects__. Вы также можете запросить метаданные произвольного пути вручную ниже.",
+    wpPluginDisconnectedTitle: "Плагин GitQuayEditorPlugin не подключён",
+    wpPluginDisconnectedDescription:
+      "Запустите Unreal Editor с включённым GitQuayEditorPlugin, чтобы автоматически получить метки акторов, классы и уровни. Найденные файлы ассетов показаны ниже.",
+    wpPluginConnectedBadge: "Плагин подключён",
+    wpPluginDisconnectedBadge: "Плагин не в сети",
+    wpSearchPlaceholder: "Поиск по файлу, метке актора, классу или уровню...",
+    wpFilterAll: "Все",
+    wpFilterActors: "Внешние акторы",
+    wpFilterObjects: "Внешние объекты",
+    wpCountSummary: "Показано {shown} из {total} ассетов",
+    wpNoMatches: "Нет ассетов World Partition, подходящих под фильтр.",
+    wpColFile: "Файл",
+    wpColActorLabel: "Метка актора",
+    wpColClass: "Класс",
+    wpColLevel: "Уровень",
+    wpColActions: "Действия",
+    wpKindActor: "Актор",
+    wpKindObject: "Объект",
+    wpUnavailable: "—",
+    wpLookupLabel: "Запросить путь внешнего ассета",
+    wpLookupPlaceholder: "Content/__ExternalActors__/Maps/Main/A/BC/Actor01.uasset",
+    wpLookupButton: "Определить",
+    wpLookupInvalidPath:
+      "Путь должен находиться внутри __ExternalActors__ или __ExternalObjects__ (относительно репозитория).",
+    wpOpenDiff: "Открыть Diff",
+
+    cloneTitle: "Мастер клонирования проекта",
+    cloneSubtitle:
+      "Пошаговая настройка репозитория: URL, SSH-ключи, выбор ветки и корня проекта, загрузка с прогрессом и отменой",
+    cloneStep1Title: "URL, папка и Email",
+    cloneStep2Title: "Настройка SSH-ключа",
+    cloneStep3Title: "Ветка и корень проекта",
+    cloneStep4Title: "Загрузка",
+    cloneStepIndicator: "Шаг {current} из 4",
+    cloneUrlLabel: "URL репозитория",
+    cloneUrlPlaceholder: "git@github.com:studio/MyUnrealGame.git или https://...",
+    cloneDetectUrl: "Определить URL",
+    cloneDetectingUrl: "Определение...",
+    cloneProtocolLabel: "Протокол",
+    cloneProviderLabel: "Провайдер",
+    cloneHostLabel: "Хост",
+    cloneRepoNameLabel: "Репозиторий",
+    cloneSshRequiredBadge: "Рекомендуется SSH-ключ",
+    cloneSshOptionalBadge: "SSH необязателен",
+    cloneFolderLabel: "Целевая папка",
+    cloneFolderPlaceholder: "E:/Projects/MyUnrealGame",
+    cloneFolderSuggestedHint: "Рекомендуемое имя папки: {name}",
+    cloneUseSuggestedName: "Добавить /{name}",
+    cloneUserNameLabel: "Имя пользователя (необязательно)",
+    cloneUserNamePlaceholder: "Имя разработчика",
+    cloneUserEmailLabel: "Email пользователя",
+    cloneUserEmailPlaceholder: "developer@studio.com",
+    cloneLocalIdentityNote:
+      "Записывается строго локально в .git/config (--local). Глобальный ~/.gitconfig не изменяется.",
+    cloneValidationMissingUrl: "Укажите URL Git-репозитория перед продолжением.",
+    cloneValidationMissingFolder: "Укажите целевую папку для клонирования перед продолжением.",
+    cloneSshOptionalNotice:
+      "Этот URL использует протокол {protocol} и не требует SSH-ключа. Вы можете настроить SSH ниже или сразу перейти к выбору ветки.",
+    cloneSshHostConfigured: "Хост «{host}» уже настроен в ~/.ssh/config",
+    cloneSshHostNotConfigured: "Хост «{host}» ещё не настроен в ~/.ssh/config",
+    cloneSshSelectKeyTitle: "Выбор SSH-ключа",
+    cloneSshUseDefaultKey: "Использовать системный ~/.ssh/config / ssh-agent",
+    cloneSshUseDefaultKeyHint: "OpenSSH автоматически выберет ключ из конфигурации или агента.",
+    cloneSshConfigureHost: "Настроить ~/.ssh/config для {host}",
+    cloneSshConfiguringHost: "Обновление ~/.ssh/config...",
+    cloneSshConfigStatusCreated: "Добавлена запись Host в {path}",
+    cloneSshConfigStatusUpdated: "Обновлена запись Host в {path}",
+    cloneSshConfigStatusAlready: "Запись Host уже настроена в {path}",
+    cloneSshGenerateTitle: "Создать новую пару ключей ed25519",
+    cloneSshConfigureOnGenerate: "Автоматически добавить Host «{host}» в ~/.ssh/config",
+    cloneSshOverwriteExisting: "Перезаписать существующий ключ с таким же именем",
+    cloneSshOpenProviderSettings: "Открыть настройки SSH в {provider}",
+    cloneBranchesTitle: "Удалённые ветки (ls-remote)",
+    cloneBranchesLoading: "Загрузка списка веток с сервера...",
+    cloneBranchesEmpty: "Сервер не вернул ни одной удалённой ветки.",
+    cloneBranchesFilterPlaceholder: "Фильтр удалённых веток...",
+    cloneBranchesDefaultBadge: "По умолчанию",
+    cloneBranchesRefresh: "Обновить ветки",
+    cloneRootsTitle: "Обнаруженные корни проекта",
+    cloneRootsLoading: "Анализ дерева репозитория для поиска проекта...",
+    cloneRootsEmpty: "Специфичные файлы проекта не обнаружены. Будет использован корень репозитория.",
+    cloneRootsRecommendedBadge: "Рекомендуется",
+    cloneRootsInspectedSummary: "Проверено файлов: {count}",
+    cloneRootsFileLabel: "Файл проекта",
+    cloneRootsPathLabel: "Корень",
+    cloneOptionsTitle: "Параметры клонирования",
+    cloneDepthLabel: "Глубина истории (--depth, необязательно)",
+    cloneDepthPlaceholder: "Полная история (оставьте пустым)",
+    cloneRegisterProjectLabel: "Добавить клонированный проект в список проектов GitQuay",
+    cloneBack: "Назад",
+    cloneNext: "Далее",
+    cloneSkipSsh: "Пропустить SSH",
+    cloneStartButton: "Начать клонирование",
+    cloneDownloadTitle: "Клонирование репозитория",
+    cloneStagePreparing: "Подготовка",
+    cloneStageCloning: "Клонирование",
+    cloneStageConfiguring: "Настройка",
+    cloneStageDetecting: "Поиск проекта",
+    cloneStageCompleted: "Завершено",
+    cloneStageCancelled: "Отменено",
+    cloneStageFailed: "Ошибка",
+    cloneCancelButton: "Отменить клонирование",
+    cloneCancellingButton: "Отмена...",
+    cloneLiveLogsTitle: "Журнал загрузки",
+    cloneLiveLogsEmpty: "Ожидание событий прогресса от Git...",
+    cloneSuccessTitle: "Репозиторий успешно клонирован",
+    cloneSuccessDescription:
+      "Репозиторий загружен, локальная конфигурация применена, проект готов к работе.",
+    cloneSuccessPathLabel: "Локальный путь",
+    cloneSuccessBranchLabel: "Ветка",
+    cloneSuccessHeadLabel: "Коммит HEAD",
+    cloneSuccessProjectLabel: "Найденный проект",
+    cloneOpenProjectButton: "Открыть проект",
+    cloneAnotherButton: "Клонировать ещё один",
+    cloneCancelledTitle: "Клонирование отменено",
+    cloneCancelledDescription:
+      "Процесс клонирования корректно завершён, временные файлы очищены.",
+    cloneFailedTitle: "Ошибка клонирования",
+    cloneRetryButton: "Повторить клонирование",
+
+    settingsTabGeneral: "Основные",
+    settingsTabGitTools: "Git и инструменты Diff",
+    settingsTabTaskTracker: "Трекер задач",
+    settingsTabUpdates: "Обновления",
+    settingsSavedToast: "Настройки сохранены",
+    settingsSaveButton: "Сохранить изменения",
+    settingsSavingButton: "Сохранение...",
+    settingsClearButton: "Очистить",
+    settingsAutomationSection: "Опрос сервера и автоматизация",
+    settingsPollIntervalLabel: "Интервал опроса сервера (сек.)",
+    settingsPollIntervalHint:
+      "Интервал фоновой проверки git ls-remote / fetch. Укажите 0 для отключения фонового опроса.",
+    settingsPollDisabledBadge: "Отключено",
+    settingsAutoRegenSlnLabel: "Автоматически пересоздавать .sln после обновлений",
+    settingsAutoRegenSlnHint:
+      "Автоматически генерировать файлы решения Visual Studio, если обновление добавило или удалило исходники C++/C#.",
+    settingsAutoPrefixLabel: "Автопрефикс сообщений коммитов",
+    settingsAutoPrefixHint:
+      "Автоматически добавлять ключ задачи из текущей ветки (например, PROJ-42) в начало сообщения коммита.",
+    settingsLfsSection: "Автоматизация блокировок Git LFS",
+    settingsLfsUnlockCommitLabel: "Снимать LFS-блокировки при коммите",
+    settingsLfsUnlockCommitHint:
+      "Автоматически освобождать стандартные блокировки Git LFS для файлов успешного коммита.",
+    settingsLfsUnlockRevertLabel: "Снимать LFS-блокировки при откате",
+    settingsLfsUnlockRevertHint:
+      "Автоматически освобождать стандартные блокировки Git LFS при откате файлов.",
+    settingsTraySection: "Системный трей и автозапуск",
+    settingsMinimizeToTrayLabel: "Сворачивать в системный трей",
+    settingsMinimizeToTrayHint: "Оставлять GitQuay в системном трее при закрытии окна.",
+    settingsStartMinimizedLabel: "Запускать свёрнутым",
+    settingsStartMinimizedHint: "Запускать GitQuay сразу свёрнутым в трей.",
+    settingsAutostartLabel: "Запускать при входе в систему",
+    settingsAutostartHint: "Автоматически запускать GitQuay при старте сеанса ОС.",
+    settingsGitSection: "Исполняемый файл Git",
+    settingsGitPathLabel: "Переопределение пути к Git",
+    settingsGitPathPlaceholder: "Автоопределение встроенного или системного git",
+    settingsGitPathHint:
+      "Оставьте пустым для стандартного порядка поиска (управляемый Git или системный PATH). Глобальный ~/.gitconfig никогда не изменяется.",
+    settingsExternalToolsSection: "Внешние инструменты Diff, Merge и редактор",
+    settingsDiffToolLabel: "Внешний инструмент Diff",
+    settingsDiffToolPlaceholder: "например, C:/Program Files/WinMerge/WinMergeU.exe",
+    settingsMergeToolLabel: "Внешний инструмент 3-стороннего слияния",
+    settingsMergeToolPlaceholder: "например, C:/Program Files/KDiff3/kdiff3.exe",
+    settingsTextEditorLabel: "Внешний текстовый редактор",
+    settingsTextEditorPlaceholder: "например, code --wait",
+    settingsExternalToolsHint:
+      "Передаётся только на время вызова через git -c. Бинарные ассеты Unreal (.uasset/.umap) автоматически используют GitQuayEditorPlugin или gitquay merge-proxy.",
+    settingsSshConfigureHostLabel: "Хост для добавления в ~/.ssh/config",
+    settingsSshConfigureHostPlaceholder: "github.com",
+    settingsSshConfigureHostAction: "Добавить в ~/.ssh/config",
+    settingsTrackerSection: "Трекер задач и шаблоны веток",
+    settingsTrackerDescription:
+      "Пользовательские настройки для интеграции с трекерами задач и шаблонов именования веток.",
+    settingsBranchHandleLabel: "Переопределение {user} в шаблонах веток",
+    settingsBranchHandlePlaceholder: "Авто (Git user.name или имя пользователя ОС)",
+    settingsBranchHandleHint:
+      "Переопределяет подстановку {user} в правилах branchNaming при создании веток задач.",
+    settingsTrackerRepoSection: "Конфигурация активного репозитория",
+    settingsTrackerNoProject:
+      "Выберите проект для просмотра настроек репозитория из gitquay.json / dgs.json.",
+    settingsTrackerConfigSourceLabel: "Источник конфигурации",
+    settingsTrackerResolvedHandleLabel: "Определённый {user}",
+    settingsTrackerTemplatesCountLabel: "Шаблоны именования веток",
+    settingsTrackerKeyringNote:
+      "Провайдеры трекеров задач (Jira и пользовательские JS-провайдеры) задаются в <Repo>/gitquay.json (или dgs.json). API-токены и пароли прокси хранятся исключительно в системном хранилище ключей ОС и никогда не записываются на диск в открытом виде.",
+    settingsTrackerConfigSourceGitQuay: "gitquay.json",
+    settingsTrackerConfigSourceLegacyDgs: "dgs.json (устаревший fallback)",
+    settingsTrackerConfigSourceCached: ".git/gitquay/config.cached.json",
+    settingsTrackerConfigSourceDefault: "По умолчанию (файл конфигурации отсутствует)",
+    settingsTrackerProviderTypeLabel: "Провайдер",
+    settingsTrackerProviderNotConfigured:
+      "В gitquay.json / dgs.json этого репозитория не настроен провайдер трекера задач.",
+    settingsTrackerHelpLink: "Справка по настройке",
+    settingsTrackerUserFieldsTitle: "Пользовательские параметры",
+    settingsTrackerSecretBadge: "Хранилище ОС",
+    settingsTrackerSecretStoredBadge: "Сохранено в хранилище ОС",
+    settingsTrackerSecretPlaceholder: "Введите секрет (сохраняется в хранилище ключей ОС)",
+    settingsTrackerSecretKeepPlaceholder: "Сохранено безопасно — введите новое значение для замены",
+    settingsTrackerClearSecretButton: "Удалить секрет",
+    settingsTrackerProxySection: "Прокси репозитория (необязательно)",
+    settingsTrackerProxyUrlLabel: "URL прокси",
+    settingsTrackerProxyUrlPlaceholder: "http://proxy.company.internal:8080",
+    settingsTrackerProxyUserLabel: "Имя пользователя прокси",
+    settingsTrackerProxyPasswordLabel: "Пароль прокси (хранилище ОС)",
+    settingsTrackerSaveRepoButton: "Сохранить настройки трекера репозитория",
+    settingsUpdatesSection: "Канал обновлений",
+    settingsUpdatesDescription:
+      "Выберите канал релизов GitHub Releases для получения подписанных обновлений GitQuay.",
+    settingsChannelStableTitle: "Стабильный канал (Stable)",
+    settingsChannelStableDescription:
+      "Рекомендуется для рабочих команд. Проверенные релизы со всеми тестами.",
+    settingsChannelQaTitle: "Тестовый канал (QA / Early Access)",
+    settingsChannelQaDescription:
+      "Предварительные сборки для проверки новых возможностей и исправлений до стабильного релиза.",
+    settingsUpdatesSignatureNote:
+      "Все обновления GitQuay проверяются криптографической подписью Ed25519 перед установкой.",
   },
 };

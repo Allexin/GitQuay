@@ -29,6 +29,7 @@ export function DashboardView() {
     saveUserEmail,
     saveRemoteUrl,
     runAdapterAction,
+    setActiveView,
   } = useWorkspace();
 
   const [copiedField, setCopiedField] = useState<"branch" | "email" | "remote" | null>(null);
@@ -99,6 +100,16 @@ export function DashboardView() {
       >
         <h2 className="text-lg font-semibold">{t.dashboardNoProjectTitle}</h2>
         <p className="text-sm text-[var(--gq-text-muted)]">{t.dashboardNoProjectDescription}</p>
+        <div className="pt-1">
+          <button
+            type="button"
+            data-testid="dashboard-clone-project-btn"
+            onClick={() => setActiveView("clone")}
+            className="rounded-lg bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 cursor-pointer"
+          >
+            + {t.navCloneProject}
+          </button>
+        </div>
       </section>
     );
   }

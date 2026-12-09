@@ -30,6 +30,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::get_file_diff,
             commands::launch_file_diff,
             commands::reveal_in_explorer,
+            commands::list_world_partition_assets,
             commands::get_world_partition_labels,
             commands::list_local_ignore,
             commands::add_local_ignore,
@@ -79,6 +80,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::list_lfs_locks,
             commands::lock_lfs_files,
             commands::unlock_lfs_files,
+            commands::get_task_tracker_settings,
+            commands::save_task_tracker_settings,
         ])
         .events(collect_events![
             CloneProgressEvent,
@@ -154,6 +157,7 @@ mod tests {
             "getFileDiff",
             "launchFileDiff",
             "revealInExplorer",
+            "listWorldPartitionAssets",
             "getWorldPartitionLabels",
             "listLocalIgnore",
             "addLocalIgnore",
@@ -203,6 +207,8 @@ mod tests {
             "listLfsLocks",
             "lockLfsFiles",
             "unlockLfsFiles",
+            "getTaskTrackerSettings",
+            "saveTaskTrackerSettings",
             "cloneProgressEvent",
             "AppInfo",
             "AppError",
@@ -225,6 +231,7 @@ mod tests {
             "TransactionReviewItem",
             "TransactionChangeCategory",
             "LaunchMergeToolResponse",
+            "WorldPartitionAssetsResponse",
             "WorldPartitionLabelsResponse",
             "ResolveTransactionConflictRequest",
             "ContinueTransactionRequest",
@@ -247,6 +254,8 @@ mod tests {
             "LfsLocksResponse",
             "LfsLockFilesResult",
             "LfsUnlockFilesResult",
+            "TaskTrackerSettingsResponse",
+            "SaveTaskTrackerSettingsRequest",
         ] {
             assert!(
                 generated.contains(expected),

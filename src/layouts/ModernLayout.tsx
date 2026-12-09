@@ -22,6 +22,7 @@ export function ModernLayout() {
     projectsLoadError,
     retryLoadProjects,
     activeProjectId,
+    activeProject,
     selectProject,
     dashboard,
     branchTree,
@@ -30,6 +31,7 @@ export function ModernLayout() {
     setActiveView,
     runAdapterAction,
     quickSwitchBranch,
+    activeCloneSession,
   } = useWorkspace();
 
   const [branchCopied, setBranchCopied] = useState(false);
@@ -47,6 +49,9 @@ export function ModernLayout() {
       : hasActiveTransaction
         ? 1
         : undefined;
+
+  const effectiveAdapterId = dashboard?.adapterId ?? activeProject?.adapterId ?? null;
+  const showWorldPartition = !effectiveAdapterId || effectiveAdapterId === "unreal";
 
   const navItems: Array<{
     id: WorkspaceView;
@@ -69,7 +74,7 @@ export function ModernLayout() {
     },
     { id: "branches", label: t.navBranches },
     { id: "history", label: t.navHistory },
-    { id: "world-partition", label: t.navWorldPartition },
+    ...(showWorldPartition ? [{ id: "world-partition" as const, label: t.navWorldPartition }] : []),
     { id: "scripts", label: t.navScripts },
     { id: "settings", label: t.navSettings },
   ];
@@ -121,9 +126,30 @@ export function ModernLayout() {
         <div className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
           {/* Project Switcher */}
           <section className="space-y-1.5">
-            <h2 className="px-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
-              {t.sidebarProjects}
-            </h2>
+            <div className="px-2 flex items-center justify-between gap-2">
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)]">
+                {t.sidebarProjects}
+              </h2>
+              <button
+                type="button"
+                data-testid="modern-clone-project-btn"
+                onClick={() => setActiveView("clone")}
+                className={
+                  activeView === "clone" || activeCloneSession?.status === "running"
+                    ? "inline-flex items-center gap-1 rounded-md bg-[var(--gq-accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--gq-accent-text)] cursor-pointer"
+                    : "rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
+                }
+              >
+                {activeCloneSession?.status === "running" && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+                )}
+                <span>
+                  {activeCloneSession?.status === "running"
+                    ? `${t.cloneStageCloning}...`
+                    : `+ ${t.navCloneProject}`}
+                </span>
+              </button>
+            </div>
             {projectsLoadError ? (
               <div className="px-2 space-y-1.5 text-xs text-rose-600 dark:text-rose-300">
                 <p>{t.projectsLoadErrorTitle}</p>

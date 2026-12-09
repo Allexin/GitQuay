@@ -38,11 +38,12 @@ use crate::workflows::{
     PullFromServerResult, PushUnpushedRequest, PushUnpushedResult, RepoIdentityResponse,
     RepoRemoteUrlResponse, ResetToCommitRequest, ResetToCommitResult,
     ResolveTransactionConflictRequest, RevealInExplorerRequest, RevertLocalChangesRequest,
-    RevertLocalChangesResult, SetupSshConfigRequest, SetupSshConfigResult,
-    SshKeyDiscoveryResponse, SwitchBranchPreflightRequest, SwitchBranchPreflightResult,
-    SwitchBranchRequest, SwitchBranchResult, ToggleFavoriteBranchRequest,
-    ToggleFavoriteBranchResult, TransactionFileDiffRequest, TransactionStatusResponse,
-    UpdateRepoIdentityRequest, UpdateRepoRemoteUrlRequest, WorldPartitionLabelsRequest,
+    RevertLocalChangesResult, SaveTaskTrackerSettingsRequest, SetupSshConfigRequest,
+    SetupSshConfigResult, SshKeyDiscoveryResponse, SwitchBranchPreflightRequest,
+    SwitchBranchPreflightResult, SwitchBranchRequest, SwitchBranchResult,
+    TaskTrackerSettingsResponse, ToggleFavoriteBranchRequest, ToggleFavoriteBranchResult,
+    TransactionFileDiffRequest, TransactionStatusResponse, UpdateRepoIdentityRequest,
+    UpdateRepoRemoteUrlRequest, WorldPartitionAssetsResponse, WorldPartitionLabelsRequest,
     WorldPartitionLabelsResponse,
 };
 use crate::DesktopServices;
@@ -311,6 +312,18 @@ pub async fn reveal_in_explorer(
         .resolve_workflow_context(&request.project_id)
         .await?;
     workflows::reveal_local_change_in_explorer(&ctx, &request).await
+}
+
+/// Enumerates all World Partition external assets (`__ExternalActors__` / `__ExternalObjects__`)
+/// in an Unreal Engine repository (including clean checkouts) on the Background Read-Only Lane.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_world_partition_assets(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<WorldPartitionAssetsResponse, AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::list_world_partition_assets(&ctx).await
 }
 
 /// Queries batched World Partition actor labels (`__ExternalActors__` / `__ExternalObjects__`)
@@ -956,6 +969,36 @@ pub async fn unlock_lfs_files(
         .resolve_workflow_context(&request.project_id)
         .await?;
     workflows::unlock_lfs_files(&ctx, &request).await
+}
+
+// ---------------------------------------------------------------------------
+// Per-Repository Task Tracker Settings (repo-local state + OS Keyring)
+// ---------------------------------------------------------------------------
+
+/// Loads the repository's Task Tracker provider configuration (`gitquay.json` / `dgs.json`),
+/// non-secret user settings (`.git/gitquay/state.json`), and OS Keyring secret presence flags.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_task_tracker_settings(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TaskTrackerSettingsResponse, AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::get_task_tracker_settings(&ctx, Arc::clone(&services.secret_store)).await
+}
+
+/// Persists non-secret per-repository Task Tracker user settings & proxy config in
+/// `.git/gitquay/state.json` and stores secret fields & proxy passwords strictly in the OS Keyring.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_task_tracker_settings(
+    request: SaveTaskTrackerSettingsRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TaskTrackerSettingsResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::save_task_tracker_settings(&ctx, &request, Arc::clone(&services.secret_store)).await
 }
 
 #[cfg(test)]

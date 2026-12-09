@@ -214,7 +214,7 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
     expect(await screen.findByTestId("history-view")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navWorldPartition }));
-    expect(screen.getByTestId("stub-view-world-partition")).toBeInTheDocument();
+    expect(await screen.findByTestId("world-partition-view")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navScripts }));
     expect(screen.getByTestId("stub-view-scripts")).toBeInTheDocument();

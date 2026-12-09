@@ -15,6 +15,12 @@ const LazyConflictReviewView = lazy(() =>
 const LazyHistoryReviewView = lazy(() =>
   import("./HistoryReviewView").then((m) => ({ default: m.HistoryReviewView })),
 );
+const LazyWorldPartitionView = lazy(() =>
+  import("./WorldPartitionView").then((m) => ({ default: m.WorldPartitionView })),
+);
+const LazyCloneWizardView = lazy(() =>
+  import("./CloneWizardView").then((m) => ({ default: m.CloneWizardView })),
+);
 const LazySettingsView = lazy(() =>
   import("./SettingsView").then((m) => ({ default: m.SettingsView })),
 );
@@ -34,7 +40,14 @@ function ViewLoadingFallback({ label }: { label: string }) {
 interface StubPaneProps {
   view: Exclude<
     WorkspaceView,
-    "dashboard" | "changes" | "conflicts" | "branches" | "history" | "settings"
+    | "dashboard"
+    | "changes"
+    | "conflicts"
+    | "branches"
+    | "history"
+    | "world-partition"
+    | "clone"
+    | "settings"
   >;
 }
 
@@ -45,14 +58,17 @@ function StubPane({ view }: StubPaneProps) {
   const meta: Record<
     Exclude<
       WorkspaceView,
-      "dashboard" | "changes" | "conflicts" | "branches" | "history" | "settings"
+      | "dashboard"
+      | "changes"
+      | "conflicts"
+      | "branches"
+      | "history"
+      | "world-partition"
+      | "clone"
+      | "settings"
     >,
     { title: string; description: string }
   > = {
-    "world-partition": {
-      title: t.navWorldPartition,
-      description: t.stubWorldPartitionDescription,
-    },
     scripts: { title: t.navScripts, description: t.stubScriptsDescription },
   };
 
@@ -116,6 +132,18 @@ export function SharedViewRouter({ view }: SharedViewRouterProps) {
       return (
         <Suspense fallback={<ViewLoadingFallback label={t.historyLoading} />}>
           <LazyHistoryReviewView key={`history-${projectKey}`} />
+        </Suspense>
+      );
+    case "world-partition":
+      return (
+        <Suspense fallback={<ViewLoadingFallback label={t.wpLoading} />}>
+          <LazyWorldPartitionView key={`wp-${projectKey}`} />
+        </Suspense>
+      );
+    case "clone":
+      return (
+        <Suspense fallback={<ViewLoadingFallback label={t.loadingMetadata} />}>
+          <LazyCloneWizardView />
         </Suspense>
       );
     case "settings":

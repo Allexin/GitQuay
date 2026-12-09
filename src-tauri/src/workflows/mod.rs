@@ -14,6 +14,7 @@ pub mod commit_revert;
 pub mod dashboard;
 pub mod history_review;
 pub mod lfs_locks;
+pub mod task_tracker_settings;
 pub mod transactions;
 
 #[cfg(test)]
@@ -62,14 +63,15 @@ pub use commit_revert::{
     derive_commit_prefix, derive_task_key_from_branch, format_default_commit_prefix, get_file_diff,
     get_world_partition_labels, is_entry_locally_ignored, is_path_locally_ignored,
     is_world_partition_external_path, launch_file_diff, list_local_changes, list_local_ignore,
-    push_unpushed, remove_local_ignore, reveal_local_change_in_explorer, revert_local_changes,
+    list_world_partition_assets, push_unpushed, remove_local_ignore,
+    reveal_local_change_in_explorer, revert_local_changes,
     suggest_commit_prefix, validate_repo_relative_path, ChangeCategory, CommitAndPushRequest,
     CommitAndPushResult, CommitPrefixSuggestion, CommitRequest, CommitResult, FileDiffRequest,
     FileDiffResponse, FileDiffScope, LaunchDiffMethod, LaunchFileDiffRequest, LaunchFileDiffResult,
     LocalChangeItem, LocalChangesResponse, LocalIgnoreUpdateRequest, PushUnpushedRequest,
     PushUnpushedResult, RevealInExplorerRequest, RevertLocalChangesRequest,
-    RevertLocalChangesResult, WorkflowContext, WorldPartitionLabelItem,
-    WorldPartitionLabelsRequest, WorldPartitionLabelsResponse,
+    RevertLocalChangesResult, WorkflowContext, WorldPartitionAssetsResponse,
+    WorldPartitionLabelItem, WorldPartitionLabelsRequest, WorldPartitionLabelsResponse,
 };
 pub use dashboard::{
     add_trusted_directory, execute_adapter_action, get_project_dashboard, load_trusted_directories,
@@ -93,6 +95,10 @@ pub use lfs_locks::{
     should_auto_unlock_on_revert, unlock_lfs_files, EffectiveLfsLockPolicy, LfsLockFailure,
     LfsLockFilesRequest, LfsLockFilesResult, LfsLockItem, LfsLocksResponse, LfsUnlockFilesRequest,
     LfsUnlockFilesResult, ListLfsLocksRequest,
+};
+pub use task_tracker_settings::{
+    get_task_tracker_settings, save_task_tracker_settings, SaveTaskTrackerSettingsRequest,
+    TaskTrackerProviderInfo, TaskTrackerSettingField, TaskTrackerSettingsResponse,
 };
 pub use transactions::{
     abort_external_git_state_workflow, apply_transaction, cancel_transaction_workflow,

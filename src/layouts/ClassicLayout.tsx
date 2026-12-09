@@ -16,10 +16,12 @@ export function ClassicLayout() {
     projectsLoadError,
     retryLoadProjects,
     activeProjectId,
+    activeProject,
     selectProject,
     dashboard,
     activeView,
     setActiveView,
+    activeCloneSession,
   } = useWorkspace();
 
   const [showConsole, setShowConsole] = useState(true);
@@ -50,6 +52,9 @@ export function ClassicLayout() {
         ? 1
         : undefined;
 
+  const effectiveAdapterId = dashboard?.adapterId ?? activeProject?.adapterId ?? null;
+  const showWorldPartition = !effectiveAdapterId || effectiveAdapterId === "unreal";
+
   const subViews: Array<{
     id: Exclude<WorkspaceView, "dashboard">;
     label: string;
@@ -65,10 +70,15 @@ export function ClassicLayout() {
     },
     { id: "branches", label: t.navBranches },
     { id: "history", label: t.navHistory },
-    { id: "world-partition", label: t.navWorldPartition },
+    ...(showWorldPartition ? [{ id: "world-partition" as const, label: t.navWorldPartition }] : []),
     { id: "scripts", label: t.navScripts },
     { id: "settings", label: t.navSettings },
   ];
+
+  const overlayTitle =
+    activeView === "clone"
+      ? t.navCloneProject
+      : (subViews.find((v) => v.id === activeView)?.label ?? activeView);
 
   const handleConsoleButton = () => {
     setShowConsole((prev) => !prev);
@@ -198,6 +208,25 @@ export function ClassicLayout() {
               );
             })
           )}
+          <button
+            type="button"
+            data-testid="classic-clone-project-btn"
+            onClick={() => setActiveView("clone")}
+            className={`ml-auto mb-1 inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer shrink-0 ${
+              activeCloneSession?.status === "running"
+                ? "border-[var(--gq-accent)] bg-[var(--gq-accent-soft)] text-[var(--gq-accent-text)] font-semibold"
+                : "border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] text-[var(--gq-accent-text)]"
+            }`}
+          >
+            {activeCloneSession?.status === "running" && (
+              <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+            )}
+            <span>
+              {activeCloneSession?.status === "running"
+                ? `${t.cloneStageCloning}...`
+                : `+ ${t.navCloneProject}`}
+            </span>
+          </button>
         </nav>
       </header>
 
@@ -279,9 +308,7 @@ export function ClassicLayout() {
             } max-h-[88vh] rounded-2xl border border-[var(--gq-border-strong)] bg-[var(--gq-bg)] shadow-2xl flex flex-col overflow-hidden`}
           >
             <div className="flex items-center justify-between gap-3 border-b border-[var(--gq-border)] bg-[var(--gq-surface)] px-5 py-3">
-              <span className="text-sm font-semibold">
-                {subViews.find((v) => v.id === activeView)?.label ?? activeView}
-              </span>
+              <span className="text-sm font-semibold">{overlayTitle}</span>
               <button
                 type="button"
                 onClick={() => setActiveView("dashboard")}
