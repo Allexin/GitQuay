@@ -25,6 +25,8 @@ import {
   type Language,
   type LfsLocksResponse,
   type LocalChangesResponse,
+  type McpUiOutcome,
+  type McpUiRequestEvent,
   type OperationProgressEvent,
   type OperationStatus,
   type ProjectDashboardResponse,
@@ -124,7 +126,18 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     autostart: false,
   },
   updateChannel: "stable",
+  mcp: {
+    taskTransitionPolicy: "always_confirm",
+    taskCommentPolicy: "always_confirm",
+  },
 };
+
+export interface McpPartialCommitState {
+  requestId: string;
+  projectId: string;
+  commitHash: string | null;
+  branch: string | null;
+}
 
 export interface WorkspaceInitialState {
   locale?: Locale;
@@ -146,6 +159,7 @@ export interface WorkspaceInitialState {
   operations?: TrackedOperation[];
   logs?: DiagnosticLogSnapshot[];
   drawerOpen?: boolean;
+  mcpUiRequests?: McpUiRequestEvent[];
 }
 
 export interface WorkspaceContextValue {
@@ -187,7 +201,9 @@ export interface WorkspaceContextValue {
   dashboardLoading: boolean;
   dashboardStale: boolean;
   branchTree: BranchTreeResponse | null;
+  branchTreesByProject: Record<string, BranchTreeResponse>;
   myTasks: TaskTrackerBranchItem[];
+  myTasksByProject: Record<string, TaskTrackerBranchItem[]>;
   trackerCapabilities: TaskTrackerCapabilities | null;
   trackerConfigured: boolean;
   trackerLoading: boolean;
@@ -262,6 +278,17 @@ export interface WorkspaceContextValue {
   startClone: (request: Omit<CloneRepositoryRequest, "cloneId">) => Promise<void>;
   cancelActiveClone: () => Promise<void>;
   resetActiveClone: () => void;
+
+  // Built-in MCP Server Human-in-the-Loop UI Queue
+  activeMcpUiRequest: McpUiRequestEvent | null;
+  mcpPendingCount: number;
+  mcpCommitInFlight: boolean;
+  setMcpCommitInFlight: (busy: boolean) => void;
+  mcpPartialCommit: McpPartialCommitState | null;
+  setMcpPartialCommit: (partial: McpPartialCommitState | null) => void;
+  enqueueMcpUiRequest: (event: McpUiRequestEvent) => void;
+  resolveMcpUiRequest: (requestId: string, outcome: McpUiOutcome) => Promise<void>;
+  cancelActiveMcpUiRequest: () => Promise<void>;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -373,6 +400,31 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   );
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
+
+  // Built-in MCP Human-in-the-Loop UI request queue (FIFO across Classic & Modern layouts)
+  const [mcpUiQueue, setMcpUiQueue] = useState<McpUiRequestEvent[]>(
+    () => initialState?.mcpUiRequests ?? [],
+  );
+  const mcpUiQueueRef = useRef<McpUiRequestEvent[]>(mcpUiQueue);
+  mcpUiQueueRef.current = mcpUiQueue;
+  const activeMcpUiRequest = mcpUiQueue[0] ?? null;
+  const handledMcpRoutingIdRef = useRef<string | null>(null);
+
+  const [mcpCommitInFlight, setMcpCommitInFlightState] = useState(false);
+  const mcpCommitInFlightRef = useRef(false);
+  const setMcpCommitInFlight = useCallback((busy: boolean) => {
+    mcpCommitInFlightRef.current = busy;
+    setMcpCommitInFlightState(busy);
+  }, []);
+
+  const [mcpPartialCommit, setMcpPartialCommitState] = useState<McpPartialCommitState | null>(null);
+  const mcpPartialCommitRef = useRef<McpPartialCommitState | null>(null);
+  const setMcpPartialCommit = useCallback((partial: McpPartialCommitState | null) => {
+    mcpPartialCommitRef.current = partial;
+    setMcpPartialCommitState(partial);
+  }, []);
+  // Deduplicates concurrent resolution calls for the same MCP requestId while IPC is in flight.
+  const resolvingMcpRequestIdsRef = useRef<Set<string>>(new Set());
 
   // Strictly project-scoped state maps so switching projects never leaks prior project state.
   const [dashboardsByProject, setDashboardsByProject] = useState<
@@ -1799,6 +1851,42 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       }),
     );
 
+    register(
+      events.mcpUiRequestEvent.listen((ev) => {
+        if (disposed) return;
+        setMcpUiQueue((prev) =>
+          prev.some((item) => item.requestId === ev.payload.requestId)
+            ? prev
+            : [...prev, ev.payload],
+        );
+      }),
+    );
+
+    register(
+      events.mcpUiCancelledEvent.listen((ev) => {
+        if (disposed) return;
+        if (mcpPartialCommitRef.current?.requestId === ev.payload.requestId) {
+          setMcpPartialCommit(null);
+        }
+        setMcpUiQueue((prev) => prev.filter((item) => item.requestId !== ev.payload.requestId));
+      }),
+    );
+
+    // Hydrate any pending MCP UI requests that arrived before the frontend mounted.
+    void commands
+      .listPendingMcpUiRequests()
+      .then((res) => {
+        if (disposed || res.status !== "ok" || res.data.length === 0) return;
+        setMcpUiQueue((prev) => {
+          const existing = new Set(prev.map((item) => item.requestId));
+          const additions = res.data.filter((item) => !existing.has(item.requestId));
+          return additions.length > 0 ? [...prev, ...additions] : prev;
+        });
+      })
+      .catch(() => {
+        // Non-fatal in mock/non-MCP test harnesses.
+      });
+
     return () => {
       disposed = true;
       for (const unlisten of unlisteners) {
@@ -3032,6 +3120,125 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     setDrawerOpen((prev) => !prev);
   }, []);
 
+  const enqueueMcpUiRequest = useCallback((event: McpUiRequestEvent) => {
+    setMcpUiQueue((prev) =>
+      prev.some((item) => item.requestId === event.requestId) ? prev : [...prev, event],
+    );
+  }, []);
+
+  const resolveMcpUiRequest = useCallback(
+    async (requestId: string, outcome: McpUiOutcome) => {
+      if (resolvingMcpRequestIdsRef.current.has(requestId)) {
+        return;
+      }
+      resolvingMcpRequestIdsRef.current.add(requestId);
+      try {
+        if (isTauri()) {
+          try {
+            await commands.resolveMcpUiRequest({ requestId, outcome });
+          } catch (err: unknown) {
+            const normalized = normalizeIpcError(err, "mcp.ui.resolve", "resolve_mcp_ui_request");
+            pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+          }
+        }
+      } finally {
+        if (mcpPartialCommitRef.current?.requestId === requestId) {
+          setMcpPartialCommit(null);
+        }
+        // Advance the MCP queue only after the IPC call completes so the next queued request
+        // cannot pre-fill a mounted view while the previous request is still finishing cleanup.
+        setMcpUiQueue((prev) => prev.filter((item) => item.requestId !== requestId));
+        resolvingMcpRequestIdsRef.current.delete(requestId);
+      }
+    },
+    [pushError, setMcpPartialCommit],
+  );
+
+  const cancelActiveMcpUiRequest = useCallback(async () => {
+    const current = mcpUiQueueRef.current[0];
+    if (!current) return;
+    if (current.payload.kind === "PREPARE_COMMIT" && mcpCommitInFlightRef.current) {
+      return;
+    }
+    let outcome: McpUiOutcome;
+    switch (current.payload.kind) {
+      case "PREPARE_CREATE_BRANCH":
+        outcome = {
+          kind: "CREATE_BRANCH",
+          status: "cancelled",
+          branchName: current.payload.branchName,
+        };
+        break;
+      case "PREPARE_COMMIT": {
+        const partial = mcpPartialCommitRef.current;
+        if (partial && partial.requestId === current.requestId) {
+          outcome = {
+            kind: "COMMIT",
+            status: "committed",
+            commitHash: partial.commitHash,
+          };
+        } else {
+          outcome = {
+            kind: "COMMIT",
+            status: "cancelled",
+          };
+        }
+        break;
+      }
+      case "SHOW_DIFF":
+        outcome = {
+          kind: "SHOW_DIFF",
+          status: "cancelled",
+          filePath: current.payload.filePath,
+        };
+        break;
+      case "TRANSITION_TASK":
+        outcome = {
+          kind: "TRANSITION_TASK",
+          status: "cancelled",
+          taskKey: current.payload.taskKey,
+          transitionId: current.payload.transitionId,
+        };
+        break;
+      case "ADD_TASK_COMMENT":
+        outcome = {
+          kind: "ADD_TASK_COMMENT",
+          status: "cancelled",
+          taskKey: current.payload.taskKey,
+        };
+        break;
+    }
+    await resolveMcpUiRequest(current.requestId, outcome);
+  }, [resolveMcpUiRequest]);
+
+  // Automatically switch project & navigate to the appropriate view when a new MCP UI request becomes active.
+  useEffect(() => {
+    if (!activeMcpUiRequest) {
+      handledMcpRoutingIdRef.current = null;
+      return;
+    }
+    if (handledMcpRoutingIdRef.current === activeMcpUiRequest.requestId) {
+      return;
+    }
+    handledMcpRoutingIdRef.current = activeMcpUiRequest.requestId;
+
+    const targetProjectId = activeMcpUiRequest.projectId;
+    if (targetProjectId && activeProjectIdRef.current !== targetProjectId) {
+      if (projects.some((p) => p.id === targetProjectId) || !isTauri()) {
+        selectProject(targetProjectId);
+      } else {
+        void loadProjectsFromBackend(targetProjectId);
+      }
+    }
+
+    if (
+      activeMcpUiRequest.payload.kind === "PREPARE_COMMIT" ||
+      activeMcpUiRequest.payload.kind === "SHOW_DIFF"
+    ) {
+      setActiveView("changes");
+    }
+  }, [activeMcpUiRequest, loadProjectsFromBackend, projects, selectProject]);
+
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? null,
     [projects, activeProjectId],
@@ -3070,7 +3277,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       dashboardLoading,
       dashboardStale,
       branchTree,
+      branchTreesByProject,
       myTasks,
+      myTasksByProject,
       trackerCapabilities,
       trackerConfigured,
       trackerLoading,
@@ -3125,6 +3334,15 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       startClone,
       cancelActiveClone,
       resetActiveClone,
+      activeMcpUiRequest,
+      mcpPendingCount: mcpUiQueue.length,
+      mcpCommitInFlight,
+      setMcpCommitInFlight,
+      mcpPartialCommit,
+      setMcpPartialCommit,
+      enqueueMcpUiRequest,
+      resolveMcpUiRequest,
+      cancelActiveMcpUiRequest,
     }),
     [
       loading,
@@ -3156,7 +3374,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       dashboardLoading,
       dashboardStale,
       branchTree,
+      branchTreesByProject,
       myTasks,
+      myTasksByProject,
       trackerCapabilities,
       trackerConfigured,
       trackerLoading,
@@ -3210,6 +3430,15 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       startClone,
       cancelActiveClone,
       resetActiveClone,
+      activeMcpUiRequest,
+      mcpUiQueue.length,
+      mcpCommitInFlight,
+      setMcpCommitInFlight,
+      mcpPartialCommit,
+      setMcpPartialCommit,
+      enqueueMcpUiRequest,
+      resolveMcpUiRequest,
+      cancelActiveMcpUiRequest,
     ],
   );
 

@@ -79,6 +79,27 @@ pub struct TraySettings {
     pub autostart: bool,
 }
 
+/// Confirmation policy for MCP task tracker actions (`transition_task`, `add_task_comment`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTaskActionPolicy {
+    /// Focus GitQuay and require explicit human review/confirmation in the GUI (default).
+    #[default]
+    AlwaysConfirm,
+    /// Execute directly without a GUI prompt (still falls back to GUI if required fields fail).
+    AutoApprove,
+}
+
+/// MCP Server (`gitquay mcp`) Human-in-the-Loop confirmation policy settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpSettings {
+    #[serde(default)]
+    pub task_transition_policy: McpTaskActionPolicy,
+    #[serde(default)]
+    pub task_comment_policy: McpTaskActionPolicy,
+}
+
 fn default_version() -> u32 {
     APP_SETTINGS_VERSION
 }
@@ -131,6 +152,9 @@ pub struct AppSettings {
     pub tray: TraySettings,
     #[serde(default)]
     pub update_channel: UpdateChannel,
+    /// MCP Server Human-in-the-Loop confirmation policies for task tracker actions.
+    #[serde(default)]
+    pub mcp: McpSettings,
 }
 
 impl Default for AppSettings {
@@ -150,6 +174,7 @@ impl Default for AppSettings {
             lfs_auto_unlock_on_revert: false,
             tray: TraySettings::default(),
             update_channel: UpdateChannel::default(),
+            mcp: McpSettings::default(),
         }
     }
 }

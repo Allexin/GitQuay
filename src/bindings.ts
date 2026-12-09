@@ -938,6 +938,28 @@ async runTrackerAction(request: RunTaskActionRequest) : Promise<Result<RunTaskAc
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Lists any pending Human-in-the-Loop MCP UI requests awaiting user review in the GUI.
+ */
+async listPendingMcpUiRequests() : Promise<Result<McpUiRequestEvent[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_pending_mcp_ui_requests") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resolves a pending Human-in-the-Loop MCP UI request with the user's Confirm or Cancel outcome.
+ */
+async resolveMcpUiRequest(request: ResolveMcpUiRequest) : Promise<Result<ResolveMcpUiResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("resolve_mcp_ui_request", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -946,10 +968,14 @@ async runTrackerAction(request: RunTaskActionRequest) : Promise<Result<RunTaskAc
 
 export const events = __makeEvents__<{
 cloneProgressEvent: CloneProgressEvent,
+mcpUiCancelledEvent: McpUiCancelledEvent,
+mcpUiRequestEvent: McpUiRequestEvent,
 operationProgressEvent: OperationProgressEvent,
 projectUpdateEvent: ProjectUpdateEvent
 }>({
 cloneProgressEvent: "clone-progress-event",
+mcpUiCancelledEvent: "mcp-ui-cancelled-event",
+mcpUiRequestEvent: "mcp-ui-request-event",
 operationProgressEvent: "operation-progress-event",
 projectUpdateEvent: "project-update-event"
 })
@@ -1018,7 +1044,11 @@ lfsAutoUnlockOnCommit?: boolean;
 /**
  * Automatically unlock Git LFS locks on reverted files (standard Git LFS).
  */
-lfsAutoUnlockOnRevert?: boolean; tray?: TraySettings; updateChannel?: UpdateChannel }
+lfsAutoUnlockOnRevert?: boolean; tray?: TraySettings; updateChannel?: UpdateChannel;
+/**
+ * MCP Server Human-in-the-Loop confirmation policies for task tracker actions.
+ */
+mcp?: McpSettings }
 /**
  * Request payload for applying/finalizing a transaction in `READY_TO_REVIEW`.
  */
@@ -1961,6 +1991,80 @@ export type LockingProcessInfo = { pid: number; name: string; appType: LockingAp
  */
 export type MarkTransactionResolvedRequest = { projectId: string; transactionId: string }
 /**
+ * Result status for `add_task_comment`.
+ */
+export type McpAddCommentStatus = "commented" | "cancelled"
+/**
+ * Result status for `prepare_commit`.
+ */
+export type McpCommitStatus = "committed" | "pushed" | "cancelled"
+/**
+ * Result status for `prepare_create_branch`.
+ */
+export type McpCreateBranchStatus = "created" | "cancelled"
+/**
+ * MCP Server (`gitquay mcp`) Human-in-the-Loop confirmation policy settings.
+ */
+export type McpSettings = { taskTransitionPolicy?: McpTaskActionPolicy; taskCommentPolicy?: McpTaskActionPolicy }
+/**
+ * Result status for `show_diff`.
+ */
+export type McpSimpleActionStatus = "shown" | "cancelled" | "failed"
+/**
+ * Confirmation policy for MCP task tracker actions (`transition_task`, `add_task_comment`).
+ */
+export type McpTaskActionPolicy =
+/**
+ * Focus GitQuay and require explicit human review/confirmation in the GUI (default).
+ */
+"always_confirm" |
+/**
+ * Execute directly without a GUI prompt (still falls back to GUI if required fields fail).
+ */
+"auto_approve"
+/**
+ * Result status for `transition_task`.
+ */
+export type McpTransitionTaskStatus = "transitioned" | "cancelled"
+/**
+ * Event emitted when a pending Human-in-the-Loop MCP UI request is cancelled externally
+ * (e.g., MCP client disconnected or request timed out) so the GUI can dismiss stale prompts.
+ */
+export type McpUiCancelledEvent = { requestId: string; reason: string }
+/**
+ * Final Human-in-the-Loop UI outcome reported by the React frontend.
+ */
+export type McpUiOutcome = { kind: "CREATE_BRANCH"; status: McpCreateBranchStatus; branchName: string; taskTransitioned?: boolean | null; taskTransitionError?: string | null } | { kind: "COMMIT"; status: McpCommitStatus; commitHash?: string | null } | { kind: "SHOW_DIFF"; status: McpSimpleActionStatus; filePath: string; error?: string | null } | { kind: "TRANSITION_TASK"; status: McpTransitionTaskStatus; taskKey: string; transitionId: string; newStatusLabel?: string | null; newStatusCategory?: TaskStatusCategory | null } | { kind: "ADD_TASK_COMMENT"; status: McpAddCommentStatus; taskKey: string; commentId?: string | null; message?: string | null }
+/**
+ * Event emitted from the Rust MCP bridge to the React frontend when an AI agent
+ * invokes a Human-in-the-Loop interactive UI tool.
+ */
+export type McpUiRequestEvent = { requestId: string; projectId: string; createdAt: string; payload: McpUiRequestPayload }
+/**
+ * Typed interactive UI request payload dispatched to the React frontend.
+ */
+export type McpUiRequestPayload =
+/**
+ * Opens Create Branch dialog pre-filled with the agent's suggested branch name & task key.
+ */
+{ kind: "PREPARE_CREATE_BRANCH"; branchName: string; taskKey?: string | null; transitionToInProgress?: boolean; validationPreview?: BranchNamePreview | null } |
+/**
+ * Navigates to Changes & Commit view with exact files pre-checked and commit message pre-filled.
+ */
+{ kind: "PREPARE_COMMIT"; files: string[]; message: string; push?: boolean; suggestedPrefix?: string | null } |
+/**
+ * Navigates to Changes & Commit view and opens the target file's inline diff.
+ */
+{ kind: "SHOW_DIFF"; filePath: string } |
+/**
+ * Opens Task Transition dialog pre-selected to `transition_id` with optional pre-filled fields.
+ */
+{ kind: "TRANSITION_TASK"; taskKey: string; transitionId: string; fields?: Partial<{ [key in string]: TransitionFieldValue }>; reason?: string | null } |
+/**
+ * Opens Task Comment confirmation dialog pre-filled with the proposed comment text.
+ */
+{ kind: "ADD_TASK_COMMENT"; taskKey: string; text: string }
+/**
  * Result returned from invoking an external 3-Way Merge Tool on a conflicted file.
  */
 export type MergeToolResult = { path: string; resolved: boolean; status: MergeToolVerificationStatus; exitCode: number; message: string }
@@ -2382,6 +2486,15 @@ export type ResetToCommitResult = { projectId: string; branch?: string | null; p
  * Always `"mixed"` — GitQuay's Safe Reset preserves working-tree files.
  */
 mode: string }
+/**
+ * Command request sent from the React frontend back to Rust to resolve a pending
+ * Human-in-the-Loop MCP UI request after user confirmation or cancellation.
+ */
+export type ResolveMcpUiRequest = { requestId: string; outcome: McpUiOutcome }
+/**
+ * Response returned by [`crate::commands::resolve_mcp_ui_request`].
+ */
+export type ResolveMcpUiResult = { requestId: string; resolved: boolean }
 /**
  * Request payload for resolving one or more conflicted files in the active transaction.
  */

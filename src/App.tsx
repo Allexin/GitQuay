@@ -1,4 +1,5 @@
 import { FirstLaunchLayoutPicker } from "./components/FirstLaunchLayoutPicker";
+import { McpUiOrchestrator } from "./components/McpUiOrchestrator";
 import { StructuredErrorBannerList } from "./components/StructuredErrorBanner";
 import type { Locale } from "./i18n";
 import { useI18n } from "./i18n";
@@ -84,7 +85,12 @@ function AppShellContent() {
     );
   }
 
-  return layout === "classic" ? <ClassicLayout /> : <ModernLayout />;
+  return (
+    <>
+      {layout === "classic" ? <ClassicLayout /> : <ModernLayout />}
+      <McpUiOrchestrator />
+    </>
+  );
 }
 
 export default function App({ initialLocale, initialState }: AppProps = {}) {

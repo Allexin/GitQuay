@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commands,
   type BranchNamingRulesResponse,
+  type McpTaskActionPolicy,
   type RepoConfigSource,
   type SshConfigUpdateStatus,
   type SshKeyInfo,
@@ -1064,6 +1065,69 @@ export function SettingsView() {
                 </span>
               </span>
             </label>
+          </section>
+
+          {/* AI / MCP Server Integration Confirmation Policy */}
+          <section
+            data-testid="settings-mcp-section"
+            className="rounded-xl border border-[var(--gq-border)] bg-[var(--gq-surface)] p-5 space-y-4"
+          >
+            <div>
+              <h2 className="text-sm font-semibold">{t.settingsMcpTitle}</h2>
+              <p className="text-xs text-[var(--gq-text-muted)] mt-0.5">
+                {t.settingsMcpDescription}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--gq-text)]">
+                  {t.settingsMcpTransitionPolicyLabel}
+                </span>
+                <select
+                  data-testid="settings-mcp-transition-policy"
+                  value={settings.mcp?.taskTransitionPolicy ?? "always_confirm"}
+                  onChange={(e) => {
+                    const nextPolicy = e.target.value as McpTaskActionPolicy;
+                    void applySettingUpdate((curr) => ({
+                      ...curr,
+                      mcp: {
+                        taskTransitionPolicy: nextPolicy,
+                        taskCommentPolicy: curr.mcp?.taskCommentPolicy ?? "always_confirm",
+                      },
+                    }));
+                  }}
+                  className="w-full rounded-lg border border-[var(--gq-border-strong)] bg-[var(--gq-surface-elevated)] px-3 py-2 text-xs text-[var(--gq-text)]"
+                >
+                  <option value="always_confirm">{t.settingsMcpPolicyConfirm}</option>
+                  <option value="auto_approve">{t.settingsMcpPolicyAuto}</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--gq-text)]">
+                  {t.settingsMcpCommentPolicyLabel}
+                </span>
+                <select
+                  data-testid="settings-mcp-comment-policy"
+                  value={settings.mcp?.taskCommentPolicy ?? "always_confirm"}
+                  onChange={(e) => {
+                    const nextPolicy = e.target.value as McpTaskActionPolicy;
+                    void applySettingUpdate((curr) => ({
+                      ...curr,
+                      mcp: {
+                        taskTransitionPolicy: curr.mcp?.taskTransitionPolicy ?? "always_confirm",
+                        taskCommentPolicy: nextPolicy,
+                      },
+                    }));
+                  }}
+                  className="w-full rounded-lg border border-[var(--gq-border-strong)] bg-[var(--gq-surface-elevated)] px-3 py-2 text-xs text-[var(--gq-text)]"
+                >
+                  <option value="always_confirm">{t.settingsMcpPolicyConfirm}</option>
+                  <option value="auto_approve">{t.settingsMcpPolicyAuto}</option>
+                </select>
+              </label>
+            </div>
           </section>
         </div>
       )}

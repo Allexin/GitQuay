@@ -109,9 +109,10 @@ pub fn run_merge_proxy(
     crate::merge_proxy::run_merge_proxy_blocking(args)
 }
 
-/// Stub handler for `gitquay mcp` (full MCP server arrives in Phase 5).
-pub fn run_mcp_stub() -> Result<(), String> {
-    Err("gitquay mcp stdio server is not implemented yet".to_string())
+/// Runs the built-in stdio Model Context Protocol (MCP) server (`gitquay mcp`),
+/// connecting to the running GitQuay GUI instance over authenticated localhost IPC.
+pub fn run_mcp() -> Result<(), String> {
+    crate::mcp::run_mcp_stdio_blocking()
 }
 
 #[cfg(test)]
@@ -250,10 +251,9 @@ mod tests {
     }
 
     #[test]
-    fn mcp_stub_returns_explicit_not_implemented_error() {
-        assert!(run_mcp_stub()
-            .expect_err("mcp stub should return error")
-            .contains("not implemented"));
+    fn mcp_tool_catalog_contains_all_expected_tools() {
+        let defs = crate::mcp::list_mcp_tool_definitions();
+        assert_eq!(defs.len(), 11);
     }
 
     #[test]

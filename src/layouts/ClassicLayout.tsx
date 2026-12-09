@@ -22,21 +22,59 @@ export function ClassicLayout() {
     activeView,
     setActiveView,
     activeCloneSession,
+    activeMcpUiRequest,
+    mcpCommitInFlight,
+    cancelActiveMcpUiRequest,
   } = useWorkspace();
 
   const [showConsole, setShowConsole] = useState(true);
 
-  // Close overlay sub-view dialog on Escape.
+  const isMcpCommitBlockingDismiss =
+    activeView === "changes" &&
+    activeMcpUiRequest?.payload.kind === "PREPARE_COMMIT" &&
+    mcpCommitInFlight;
+
+  const closeOverlayView = () => {
+    if (isMcpCommitBlockingDismiss) {
+      return;
+    }
+    if (
+      activeView === "changes" &&
+      (activeMcpUiRequest?.payload.kind === "PREPARE_COMMIT" ||
+        activeMcpUiRequest?.payload.kind === "SHOW_DIFF")
+    ) {
+      void cancelActiveMcpUiRequest();
+    }
+    setActiveView("dashboard");
+  };
+
+  // Close overlay sub-view dialog on Escape (blocked while an MCP commit mutation is in flight).
   useEffect(() => {
     if (activeView === "dashboard") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (isMcpCommitBlockingDismiss) {
+          return;
+        }
+        if (
+          activeView === "changes" &&
+          (activeMcpUiRequest?.payload.kind === "PREPARE_COMMIT" ||
+            activeMcpUiRequest?.payload.kind === "SHOW_DIFF")
+        ) {
+          void cancelActiveMcpUiRequest();
+        }
         setActiveView("dashboard");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, setActiveView]);
+  }, [
+    activeView,
+    activeMcpUiRequest,
+    cancelActiveMcpUiRequest,
+    isMcpCommitBlockingDismiss,
+    setActiveView,
+  ]);
 
   const hasActiveTransaction = Boolean(
     dashboard?.activeTransaction &&
@@ -311,8 +349,9 @@ export function ClassicLayout() {
               <span className="text-sm font-semibold">{overlayTitle}</span>
               <button
                 type="button"
-                onClick={() => setActiveView("dashboard")}
-                className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-3 py-1 text-xs font-medium cursor-pointer"
+                disabled={isMcpCommitBlockingDismiss}
+                onClick={closeOverlayView}
+                className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-3 py-1 text-xs font-medium cursor-pointer"
               >
                 {t.classicCloseDialog}
               </button>

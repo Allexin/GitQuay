@@ -21,8 +21,20 @@ export interface CreateBranchDialogProps {
   initialTaskKey?: string | null;
   initialTaskType?: string | null;
   initialTask?: TaskTrackerBranchItem | null;
+  /** Optional explicit branch name to pre-fill in custom mode (e.g. from MCP `prepare_create_branch`). */
+  initialCustomBranchName?: string | null;
+  /** Optional MCP Human-in-the-Loop request context banner & task transition toggle. */
+  mcpBanner?: {
+    title: string;
+    subtitle: string;
+    taskKey?: string | null;
+    transitionToInProgress?: boolean;
+  } | null;
   onClose: () => void;
-  onCreated: (result: CreateBranchResult) => Promise<void> | void;
+  onCreated: (
+    result: CreateBranchResult,
+    options?: { transitionToInProgress?: boolean },
+  ) => Promise<void> | void;
 }
 
 type InputMode = "template" | "custom";
@@ -74,6 +86,8 @@ export function CreateBranchDialog({
   initialTaskKey = null,
   initialTaskType = null,
   initialTask = null,
+  initialCustomBranchName = null,
+  mcpBanner = null,
   onClose,
   onCreated,
 }: CreateBranchDialogProps) {
@@ -93,10 +107,14 @@ export function CreateBranchDialog({
   const [startPoint, setStartPoint] = useState<string>(initialStartPoint ?? "");
   const [checkout, setCheckout] = useState<boolean>(true);
   const [push, setPush] = useState<boolean>(false);
+  const [transitionToInProgress, setTransitionToInProgress] = useState<boolean>(
+    Boolean(mcpBanner?.transitionToInProgress),
+  );
 
   const [preview, setPreview] = useState<BranchNamePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [submitError, setSubmitError] = useState<StructuredErrorEntry | null>(null);
   const [trackerBranchSuggestion, setTrackerBranchSuggestion] = useState<string | null>(null);
 
@@ -105,32 +123,58 @@ export function CreateBranchDialog({
   const trackerBranchSeqRef = useRef(0);
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
+  const initializedOpenKeyRef = useRef<string | null>(null);
+  const initialTaskRef = useRef(initialTask);
+  initialTaskRef.current = initialTask;
+  const initialTaskTypeRef = useRef(initialTaskType);
+  initialTaskTypeRef.current = initialTaskType;
+  const initialTransitionToInProgressRef = useRef(Boolean(mcpBanner?.transitionToInProgress));
+  initialTransitionToInProgressRef.current = Boolean(mcpBanner?.transitionToInProgress);
 
-  // Escape closes only this dialog without closing Classic overlay underneath
+  // Escape closes only this dialog without closing Classic overlay underneath,
+  // and is disabled once branch creation has started.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopImmediatePropagation();
-        onClose();
+        if (!submittingRef.current) {
+          onClose();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, onClose]);
 
-  // Reset form state and load branchNaming rules whenever the dialog opens
+  // Reset form state and load branchNaming rules ONLY when the dialog opens for a new session
+  // (never resetting or clearing submittingRef on background task-tracker refreshes).
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedOpenKeyRef.current = null;
+      return;
+    }
+    if (submittingRef.current) {
+      return;
+    }
+    const openKey = `${projectId}\0${initialTaskKey ?? ""}\0${initialCustomBranchName ?? ""}\0${initialStartPoint ?? ""}`;
+    if (initializedOpenKeyRef.current === openKey) {
+      return;
+    }
+    initializedOpenKeyRef.current = openKey;
+
+    const snapshotTask = initialTaskRef.current;
+    const snapshotTaskType = initialTaskTypeRef.current;
+
     setTaskKey(initialTaskKey ?? "");
     setNameInput("");
     setDateInput("");
-    setCustomBranchName("");
+    setCustomBranchName(initialCustomBranchName ?? "");
     setStartPoint(initialStartPoint ?? "");
     setCheckout(true);
     setPush(false);
+    setTransitionToInProgress(initialTransitionToInProgressRef.current);
     setPreview(null);
-    setSubmitting(false);
     setSubmitError(null);
     setTrackerBranchSuggestion(null);
 
@@ -140,9 +184,9 @@ export function CreateBranchDialog({
       setMode("custom");
       setTemplateKey("");
       setUserInput("");
-      if (initialTask?.branchHint) {
-        setCustomBranchName(initialTask.branchHint);
-        setTrackerBranchSuggestion(initialTask.branchHint);
+      if (!initialCustomBranchName && snapshotTask?.branchHint) {
+        setCustomBranchName(snapshotTask.branchHint);
+        setTrackerBranchSuggestion(snapshotTask.branchHint);
       }
       return;
     }
@@ -152,19 +196,19 @@ export function CreateBranchDialog({
     const trackerSeq = ++trackerBranchSeqRef.current;
     let hasTemplatesLoaded = false;
 
-    if (initialTask) {
+    if (snapshotTask) {
       void commands
         .getTrackerBranchName({
           projectId: originProjectId,
           task: {
-            key: initialTask.key,
-            title: initialTask.title ?? null,
-            taskType: initialTask.taskType ?? null,
-            branchHint: initialTask.branchHint ?? null,
-            statusLabel: initialTask.statusLabel,
-            statusCategory: initialTask.statusCategory,
-            priority: initialTask.priority ?? null,
-            url: initialTask.url ?? null,
+            key: snapshotTask.key,
+            title: snapshotTask.title ?? null,
+            taskType: snapshotTask.taskType ?? null,
+            branchHint: snapshotTask.branchHint ?? null,
+            statusLabel: snapshotTask.statusLabel,
+            statusCategory: snapshotTask.statusCategory,
+            priority: snapshotTask.priority ?? null,
+            url: snapshotTask.url ?? null,
           },
         })
         .then((res) => {
@@ -196,11 +240,16 @@ export function CreateBranchDialog({
           setRules(loaded);
           setUserInput(loaded.resolvedUserHandle ?? "");
           const templates = loaded.availableTemplates ?? [];
-          if (loaded.isConfigured && templates.length > 0) {
+          if (initialCustomBranchName?.trim()) {
+            // Preserve the explicit pre-filled branch name (e.g. from MCP `prepare_create_branch`)
+            // while still showing templates & live `branchNaming` validation.
+            setMode("custom");
+            setTemplateKey(templates.find((entry) => entry.isDefault)?.key ?? templates[0]?.key ?? "");
+          } else if (loaded.isConfigured && templates.length > 0) {
             hasTemplatesLoaded = true;
             setMode("template");
-            if (initialTaskType) {
-              const typeLower = initialTaskType.trim().toLowerCase();
+            if (snapshotTaskType) {
+              const typeLower = snapshotTaskType.trim().toLowerCase();
               const matched = templates.find(
                 (entry) =>
                   entry.key.toLowerCase() === typeLower ||
@@ -251,7 +300,7 @@ export function CreateBranchDialog({
           setRulesLoading(false);
         }
       });
-  }, [open, projectId, initialStartPoint, initialTaskKey, initialTaskType, initialTask, pushError]);
+  }, [open, projectId, initialStartPoint, initialTaskKey, initialCustomBranchName, pushError]);
 
   const availableTemplates = useMemo(() => rules?.availableTemplates ?? [], [rules]);
   const hasTemplates = Boolean(rules?.isConfigured && availableTemplates.length > 0);
@@ -361,27 +410,38 @@ export function CreateBranchDialog({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!canSubmit) return;
+    if (!canSubmit || submittingRef.current) return;
 
     if (!isTauri()) {
       const fakeBranchName = preview?.candidate || customBranchName.trim();
-      await onCreated({
-        projectId,
-        branchName: fakeBranchName,
-        oid: "0000000000000000000000000000000000000000",
-        checkedOut: checkout,
-        pushed: push,
-        remote: push ? "origin" : null,
-        upstream: push ? `origin/${fakeBranchName}` : null,
-        pushResult: null,
-        warnings: preview?.warnings ?? [],
-      });
-      onClose();
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        await onCreated(
+          {
+            projectId,
+            branchName: fakeBranchName,
+            oid: "0000000000000000000000000000000000000000",
+            checkedOut: checkout,
+            pushed: push,
+            remote: push ? "origin" : null,
+            upstream: push ? `origin/${fakeBranchName}` : null,
+            pushResult: null,
+            warnings: preview?.warnings ?? [],
+          },
+          { transitionToInProgress },
+        );
+        onClose();
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
       return;
     }
 
     const originProjectId = projectId;
     const validatedCandidate = preview?.candidate.trim() ?? "";
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -415,7 +475,7 @@ export function CreateBranchDialog({
         return;
       }
       if (res.status === "ok") {
-        await onCreated(res.data);
+        await onCreated(res.data, { transitionToInProgress });
         onClose();
       } else {
         const normalized = normalizeIpcError(res.error, "branch.create", "create_branch");
@@ -442,6 +502,7 @@ export function CreateBranchDialog({
         transactionId: null,
       });
     } finally {
+      submittingRef.current = false;
       if (projectIdRef.current === originProjectId) {
         setSubmitting(false);
       }
@@ -481,8 +542,11 @@ export function CreateBranchDialog({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
+            disabled={submitting}
+            onClick={() => {
+              if (!submittingRef.current) onClose();
+            }}
+            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-2.5 py-1 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
           >
             {t.dashboardCancel}
           </button>
@@ -490,6 +554,22 @@ export function CreateBranchDialog({
 
         {/* Body */}
         <div className="p-5 space-y-4 text-xs">
+          {/* MCP Human-in-the-Loop Request Banner */}
+          {mcpBanner && (
+            <div
+              data-testid="mcp-create-branch-banner"
+              className="rounded-xl border border-[var(--gq-accent)]/50 bg-[var(--gq-accent-soft)]/50 px-3.5 py-2.5 space-y-1"
+            >
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-[var(--gq-accent)] px-2 py-0.5 text-[10px] font-semibold text-white">
+                  {t.mcpBannerBadge}
+                </span>
+                <span className="font-semibold text-[var(--gq-text)]">{mcpBanner.title}</span>
+              </div>
+              <p className="text-[11px] text-[var(--gq-text-muted)]">{mcpBanner.subtitle}</p>
+            </div>
+          )}
+
           {/* Inline structured error surfaced directly inside the dialog so users can read & correct input */}
           {submitError && (
             <div data-testid="create-branch-submit-error">
@@ -849,6 +929,21 @@ export function CreateBranchDialog({
               />
               <span className="text-[var(--gq-text)]">{t.createBranchPushOption}</span>
             </label>
+
+            {mcpBanner?.taskKey && (
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-testid="create-branch-mcp-transition-checkbox"
+                  checked={transitionToInProgress}
+                  onChange={(e) => setTransitionToInProgress(e.target.checked)}
+                  className="rounded border-[var(--gq-border)]"
+                />
+                <span className="text-[var(--gq-text)]">
+                  {t.mcpCreateBranchTransitionCheckbox.replace("{key}", mcpBanner.taskKey)}
+                </span>
+              </label>
+            )}
           </div>
         </div>
 
@@ -856,8 +951,11 @@ export function CreateBranchDialog({
         <div className="flex items-center justify-end gap-2 border-t border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-5 py-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
+            disabled={submitting}
+            onClick={() => {
+              if (!submittingRef.current) onClose();
+            }}
+            className="rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-3.5 py-1.5 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
           >
             {t.dashboardCancel}
           </button>

@@ -90,6 +90,45 @@ function normalizePathKey(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
+function hasExistingTrackerPrefix(trimmedMsg: string, trimmedPrefix: string): boolean {
+  const msgLower = trimmedMsg.toLowerCase();
+  const prefixLower = trimmedPrefix.toLowerCase();
+
+  if (msgLower.startsWith(prefixLower)) {
+    const rest = msgLower.slice(prefixLower.length);
+    if (rest.length === 0 || !/^[a-z0-9]/.test(rest)) {
+      return true;
+    }
+  }
+
+  const firstToken = trimmedPrefix.split(/\s+/)[0] ?? "";
+  const taskKeyMatch = firstToken.match(/([A-Za-z][A-Za-z0-9]*-\d+)/);
+  if (taskKeyMatch) {
+    const keyLower = taskKeyMatch[1].toLowerCase();
+    const unbracketed = msgLower.startsWith("[") ? msgLower.slice(1) : msgLower;
+    if (unbracketed.startsWith(keyLower)) {
+      const rest = unbracketed.slice(keyLower.length);
+      if (rest.length === 0 || /^[\s:\-#\])/\r\n]/.test(rest)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function applyTrackerCommitPrefix(message: string, prefix: string | null): string {
+  if (!prefix) return message;
+  const trimmedPrefix = prefix.trim();
+  if (!trimmedPrefix) return message;
+  const trimmedMsg = message.trimStart();
+  if (hasExistingTrackerPrefix(trimmedMsg, trimmedPrefix)) {
+    return message;
+  }
+  const normalizedPrefix = /\s$/.test(prefix) ? prefix : `${prefix} `;
+  return `${normalizedPrefix}${trimmedMsg}`;
+}
+
 export function ChangesCommitView() {
   const { t } = useI18n();
   const {
@@ -103,6 +142,13 @@ export function ChangesCommitView() {
     refreshDashboard,
     refreshLfsLocks,
     setActiveView,
+    activeMcpUiRequest,
+    mcpCommitInFlight,
+    setMcpCommitInFlight,
+    mcpPartialCommit,
+    setMcpPartialCommit,
+    resolveMcpUiRequest,
+    cancelActiveMcpUiRequest,
   } = useWorkspace();
 
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
@@ -139,6 +185,8 @@ export function ChangesCommitView() {
       !isTauri() && initialLocalChanges?.projectId === activeProjectId ? initialLocalChanges : null;
     return initial?.items[0]?.path ?? null;
   });
+  const selectedPathRef = useRef<string | null>(selectedPath);
+  selectedPathRef.current = selectedPath;
   const [diffScope, setDiffScope] = useState<FileDiffScope>("HEAD");
   const [diffResponse, setDiffResponse] = useState<FileDiffResponse | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -170,6 +218,49 @@ export function ChangesCommitView() {
   const listReqSeqRef = useRef(0);
   const diffReqSeqRef = useRef(0);
   const wpReqSeqRef = useRef(0);
+  // Tracks which MCP UI requestId has already pre-filled this view so subsequent user edits aren't clobbered.
+  const appliedMcpCommitIdRef = useRef<string | null>(null);
+  const appliedMcpDiffIdRef = useRef<string | null>(null);
+  // Tracks a pending MCP `show_diff` waiting for `commands.getFileDiff` to finish loading (or fail).
+  const pendingShowDiffRef = useRef<{
+    requestId: string;
+    projectId: string;
+    filePath: string;
+    wasInChangesList: boolean;
+  } | null>(null);
+  const activeMcpCommitRef = useRef<{ requestId: string; projectId: string } | null>(null);
+  const activeMcpShowDiffRef = useRef<{
+    requestId: string;
+    projectId: string;
+    filePath: string;
+  } | null>(null);
+  const mcpPartialCommitRef = useRef(mcpPartialCommit);
+  mcpPartialCommitRef.current = mcpPartialCommit;
+  const currentBranchRef = useRef<string | null>(null);
+  const resolveMcpUiRequestRef = useRef(resolveMcpUiRequest);
+  resolveMcpUiRequestRef.current = resolveMcpUiRequest;
+
+  const cancelPendingShowDiffIfNeeded = useCallback((nextSelectedPath?: string | null) => {
+    const pending = pendingShowDiffRef.current;
+    if (!pending) return;
+    if (nextSelectedPath && pending.filePath === nextSelectedPath) {
+      return;
+    }
+    pendingShowDiffRef.current = null;
+    void resolveMcpUiRequestRef.current(pending.requestId, {
+      kind: "SHOW_DIFF",
+      status: "cancelled",
+      filePath: pending.filePath,
+    });
+  }, []);
+
+  // If the user leaves the Changes view (unmounts) while an inline `show_diff` fetch is still
+  // pending, cancel it cleanly instead of leaving it stuck at the head of the MCP queue.
+  useEffect(() => {
+    return () => {
+      cancelPendingShowDiffIfNeeded();
+    };
+  }, [cancelPendingShowDiffIfNeeded]);
 
   // Defensively clear all per-project state on project switch (in addition to keyed remount in SharedViewRouter).
   // Skip the initial mount because useState initializers already seeded state for the initial project;
@@ -183,6 +274,7 @@ export function ChangesCommitView() {
       return;
     }
     prevResetDepsRef.current = { activeProjectId, initialLocalChanges };
+    cancelPendingShowDiffIfNeeded();
     listReqSeqRef.current += 1;
     diffReqSeqRef.current += 1;
     wpReqSeqRef.current += 1;
@@ -222,7 +314,7 @@ export function ChangesCommitView() {
     } else {
       setCheckedPaths(new Set());
     }
-  }, [activeProjectId, initialLocalChanges]);
+  }, [activeProjectId, cancelPendingShowDiffIfNeeded, initialLocalChanges]);
 
   // Escape inside revert confirmation dialog should close only the confirmation modal
   useEffect(() => {
@@ -264,6 +356,11 @@ export function ChangesCommitView() {
           }
 
           const currentItemMap = new Map(data.items.map((item) => [item.path, item]));
+          const preserveMcpSelection = Boolean(
+            activeMcpCommitRef.current &&
+              activeMcpCommitRef.current.projectId === originProjectId &&
+              appliedMcpCommitIdRef.current === activeMcpCommitRef.current.requestId,
+          );
           setCheckedPaths((prev) => {
             const next = new Set<string>();
             for (const item of data.items) {
@@ -271,7 +368,7 @@ export function ChangesCommitView() {
                 if (prev.has(item.path)) {
                   next.add(item.path);
                 }
-              } else if (item.defaultSelected) {
+              } else if (!preserveMcpSelection && item.defaultSelected) {
                 next.add(item.path);
               }
             }
@@ -279,10 +376,31 @@ export function ChangesCommitView() {
             return next;
           });
 
-          setSelectedPath((prev) => {
-            if (prev && currentItemMap.has(prev)) return prev;
-            return data.items[0]?.path ?? null;
-          });
+          const pendingShow = pendingShowDiffRef.current;
+          if (pendingShow && pendingShow.projectId === originProjectId) {
+            if (currentItemMap.has(pendingShow.filePath) || !pendingShow.wasInChangesList) {
+              // Keep the MCP-requested diff file selected while its diff loads (updating
+              // `wasInChangesList` if it now appears in the working-tree Changes list).
+              pendingShow.wasInChangesList = currentItemMap.has(pendingShow.filePath);
+              selectedPathRef.current = pendingShow.filePath;
+              setSelectedPath(pendingShow.filePath);
+            } else {
+              // The requested file disappeared from Changes (e.g. reverted externally during fetch);
+              // cancel the pending `show_diff` so it never strands the MCP queue.
+              const nextSelected = data.items[0]?.path ?? null;
+              cancelPendingShowDiffIfNeeded(nextSelected);
+              selectedPathRef.current = nextSelected;
+              setSelectedPath(nextSelected);
+            }
+          } else {
+            const prevSelected = selectedPathRef.current;
+            const nextSelected =
+              prevSelected && currentItemMap.has(prevSelected)
+                ? prevSelected
+                : (data.items[0]?.path ?? null);
+            selectedPathRef.current = nextSelected;
+            setSelectedPath(nextSelected);
+          }
         } else {
           setChanges(null);
           setCheckedPaths(new Set());
@@ -292,6 +410,17 @@ export function ChangesCommitView() {
             projectId: originProjectId,
             retryHandler: () => loadLocalChanges(originProjectId),
           });
+          const pendingShow = activeMcpShowDiffRef.current;
+          if (pendingShow && pendingShow.projectId === originProjectId) {
+            appliedMcpDiffIdRef.current = pendingShow.requestId;
+            pendingShowDiffRef.current = null;
+            void resolveMcpUiRequest(pendingShow.requestId, {
+              kind: "SHOW_DIFF",
+              status: "failed",
+              filePath: pendingShow.filePath,
+              error: normalized.error.message,
+            });
+          }
         }
       } catch (err: unknown) {
         if (listReqSeqRef.current !== seq || activeProjectIdRef.current !== originProjectId) {
@@ -305,13 +434,24 @@ export function ChangesCommitView() {
           projectId: originProjectId,
           retryHandler: () => loadLocalChanges(originProjectId),
         });
+        const pendingShow = activeMcpShowDiffRef.current;
+        if (pendingShow && pendingShow.projectId === originProjectId) {
+          appliedMcpDiffIdRef.current = pendingShow.requestId;
+          pendingShowDiffRef.current = null;
+          void resolveMcpUiRequest(pendingShow.requestId, {
+            kind: "SHOW_DIFF",
+            status: "failed",
+            filePath: pendingShow.filePath,
+            error: normalized.error.message,
+          });
+        }
       } finally {
         if (listReqSeqRef.current === seq && activeProjectIdRef.current === originProjectId) {
           setLoading(false);
         }
       }
     },
-    [autoPrefixTouched, pushError],
+    [autoPrefixTouched, cancelPendingShowDiffIfNeeded, pushError, resolveMcpUiRequest],
   );
 
   useEffect(() => {
@@ -323,6 +463,105 @@ export function ChangesCommitView() {
     activeProjectId && changes && changes.projectId === activeProjectId,
   );
   const scopedChanges = hasMatchingData ? changes : null;
+
+  const activeMcpCommit =
+    activeMcpUiRequest &&
+    activeMcpUiRequest.projectId === activeProjectId &&
+    activeMcpUiRequest.payload.kind === "PREPARE_COMMIT"
+      ? { requestId: activeMcpUiRequest.requestId, ...activeMcpUiRequest.payload }
+      : null;
+
+  activeMcpCommitRef.current = activeMcpCommit
+    ? { requestId: activeMcpCommit.requestId, projectId: activeProjectId ?? "" }
+    : null;
+
+  const activeMcpShowDiff =
+    activeMcpUiRequest &&
+    activeMcpUiRequest.projectId === activeProjectId &&
+    activeMcpUiRequest.payload.kind === "SHOW_DIFF"
+      ? { requestId: activeMcpUiRequest.requestId, ...activeMcpUiRequest.payload }
+      : null;
+
+  const activeMcpShowDiffId = activeMcpShowDiff?.requestId ?? null;
+  activeMcpShowDiffRef.current = activeMcpShowDiff
+    ? {
+        requestId: activeMcpShowDiff.requestId,
+        projectId: activeProjectId ?? "",
+        filePath: activeMcpShowDiff.filePath,
+      }
+    : null;
+
+  // Apply MCP `prepare_commit` pre-checked files & pre-filled commit message once changes are loaded.
+  useEffect(() => {
+    if (!activeMcpCommit || !scopedChanges) {
+      return;
+    }
+    if (appliedMcpCommitIdRef.current === activeMcpCommit.requestId) {
+      return;
+    }
+    appliedMcpCommitIdRef.current = activeMcpCommit.requestId;
+
+    const requestedSet = new Set(activeMcpCommit.files.map((p) => normalizePathKey(p)));
+    const matchedPaths: string[] = [];
+    for (const item of scopedChanges.items) {
+      if (requestedSet.has(normalizePathKey(item.path))) {
+        matchedPaths.push(item.path);
+      }
+    }
+
+    seenPathsRef.current = new Set(scopedChanges.items.map((item) => item.path));
+    setCheckedPaths(new Set(matchedPaths));
+    if (matchedPaths.length > 0) {
+      setSelectedPath(matchedPaths[0]);
+    }
+
+    const prefix = activeMcpCommit.suggestedPrefix ?? scopedChanges.suggestedCommitPrefix ?? null;
+    if (prefix && scopedChanges.autoPrefixEnabled) {
+      // Pre-fill the editable commit draft with the applicable tracker prefix (deduplicated)
+      // and disable automatic re-prefixing on submit so the user's edited text is sent verbatim.
+      setCommitMessage(applyTrackerCommitPrefix(activeMcpCommit.message, prefix));
+      setAutoPrefixEnabled(false);
+      setAutoPrefixTouched(true);
+    } else {
+      setCommitMessage(activeMcpCommit.message);
+      setAutoPrefixEnabled(scopedChanges.autoPrefixEnabled);
+      setAutoPrefixTouched(true);
+    }
+  }, [activeMcpCommit, scopedChanges]);
+
+  // Apply MCP `show_diff` by selecting the target file; in Tauri mode resolution happens only
+  // after `commands.getFileDiff` finishes loading (or reports failure) in the diff effect below.
+  useEffect(() => {
+    if (!activeMcpShowDiff || !scopedChanges || !activeProjectId) {
+      return;
+    }
+    if (appliedMcpDiffIdRef.current === activeMcpShowDiff.requestId) {
+      return;
+    }
+    appliedMcpDiffIdRef.current = activeMcpShowDiff.requestId;
+
+    const targetNorm = normalizePathKey(activeMcpShowDiff.filePath);
+    const matchingItem = scopedChanges.items.find((item) => normalizePathKey(item.path) === targetNorm);
+    const chosenPath = matchingItem?.path ?? activeMcpShowDiff.filePath;
+    selectedPathRef.current = chosenPath;
+    setSelectedPath(chosenPath);
+
+    if (!isTauri()) {
+      void resolveMcpUiRequest(activeMcpShowDiff.requestId, {
+        kind: "SHOW_DIFF",
+        status: "shown",
+        filePath: chosenPath,
+      });
+      return;
+    }
+
+    pendingShowDiffRef.current = {
+      requestId: activeMcpShowDiff.requestId,
+      projectId: activeProjectId,
+      filePath: chosenPath,
+      wasInChangesList: Boolean(matchingItem),
+    };
+  }, [activeMcpShowDiff, activeProjectId, resolveMcpUiRequest, scopedChanges]);
 
   // Async World Partition actor label lookup for __ExternalActors__ / __ExternalObjects__ paths
   const wpPathsKey = useMemo(() => {
@@ -385,18 +624,33 @@ export function ChangesCommitView() {
     }
 
     const originProjectId = activeProjectId;
+    const requestedPath = selectedPath;
     const seq = ++diffReqSeqRef.current;
     setDiffLoading(true);
     void commands
       .getFileDiff({
         projectId: originProjectId,
-        path: selectedPath,
+        path: requestedPath,
         scope: diffScope,
       })
       .then((res) => {
         if (diffReqSeqRef.current !== seq || activeProjectIdRef.current !== originProjectId) return;
+        const pendingShow = pendingShowDiffRef.current;
+        const matchesPendingShow = Boolean(
+          pendingShow &&
+            pendingShow.projectId === originProjectId &&
+            pendingShow.filePath === requestedPath,
+        );
         if (res.status === "ok") {
           setDiffResponse(res.data);
+          if (matchesPendingShow && pendingShow) {
+            pendingShowDiffRef.current = null;
+            void resolveMcpUiRequest(pendingShow.requestId, {
+              kind: "SHOW_DIFF",
+              status: "shown",
+              filePath: requestedPath,
+            });
+          }
         } else {
           setDiffResponse(null);
           const normalized = normalizeIpcError(res.error, "diff.inline", "get_file_diff");
@@ -404,6 +658,15 @@ export function ChangesCommitView() {
             isFallback: normalized.isFallback,
             projectId: originProjectId,
           });
+          if (matchesPendingShow && pendingShow) {
+            pendingShowDiffRef.current = null;
+            void resolveMcpUiRequest(pendingShow.requestId, {
+              kind: "SHOW_DIFF",
+              status: "failed",
+              filePath: requestedPath,
+              error: normalized.error.message,
+            });
+          }
         }
       })
       .catch((err: unknown) => {
@@ -414,13 +677,36 @@ export function ChangesCommitView() {
           isFallback: normalized.isFallback,
           projectId: originProjectId,
         });
+        const pendingShow = pendingShowDiffRef.current;
+        if (
+          pendingShow &&
+          pendingShow.projectId === originProjectId &&
+          pendingShow.filePath === requestedPath
+        ) {
+          pendingShowDiffRef.current = null;
+          void resolveMcpUiRequest(pendingShow.requestId, {
+            kind: "SHOW_DIFF",
+            status: "failed",
+            filePath: requestedPath,
+            error: normalized.error.message,
+          });
+        }
       })
       .finally(() => {
         if (diffReqSeqRef.current === seq && activeProjectIdRef.current === originProjectId) {
           setDiffLoading(false);
         }
       });
-  }, [activeProjectId, hasMatchingData, selectedPath, diffScope, projectDataVersion, pushError]);
+  }, [
+    activeMcpShowDiffId,
+    activeProjectId,
+    hasMatchingData,
+    selectedPath,
+    diffScope,
+    projectDataVersion,
+    pushError,
+    resolveMcpUiRequest,
+  ]);
 
   const lfsLockByPath = useMemo(() => {
     const map = new Map<string, LfsLockItem>();
@@ -692,10 +978,44 @@ export function ChangesCommitView() {
   const pushUnpushedForProject = useCallback(
     async (
       targetProjectId?: string,
-      guard?: { expectedBranch?: string | null; expectedCommit?: string | null },
+      guard?: {
+        expectedBranch?: string | null;
+        expectedCommit?: string | null;
+        mcpRequestId?: string | null;
+      },
     ) => {
       const originProjectId = targetProjectId ?? activeProjectIdRef.current;
       if (!originProjectId) return;
+
+      const activeBranch = currentBranchRef.current;
+      const partial = mcpPartialCommitRef.current;
+      const matchingPartial =
+        partial &&
+        partial.projectId === originProjectId &&
+        activeMcpCommitRef.current?.requestId === partial.requestId &&
+        (!guard?.mcpRequestId || guard.mcpRequestId === partial.requestId) &&
+        (!partial.branch || (guard?.expectedBranch ?? activeBranch) === partial.branch) &&
+        (!partial.commitHash ||
+          !guard?.expectedCommit ||
+          guard.expectedCommit === partial.commitHash)
+          ? partial
+          : null;
+
+      const effectiveExpectedBranch = guard?.expectedBranch ?? matchingPartial?.branch ?? null;
+      const effectiveExpectedCommit = guard?.expectedCommit ?? matchingPartial?.commitHash ?? null;
+      const effectiveMcpRequestId = guard?.mcpRequestId ?? matchingPartial?.requestId ?? null;
+      const effectiveGuard =
+        effectiveExpectedBranch || effectiveExpectedCommit || effectiveMcpRequestId
+          ? {
+              expectedBranch: effectiveExpectedBranch,
+              expectedCommit: effectiveExpectedCommit,
+              mcpRequestId: effectiveMcpRequestId,
+            }
+          : undefined;
+
+      if (matchingPartial) {
+        setMcpCommitInFlight(true);
+      }
       setPushBusy(true);
       setStatusBanner(null);
       try {
@@ -705,13 +1025,20 @@ export function ChangesCommitView() {
               t.changesPushSuccess.replace("{count}", "1").replace("{remote}", "origin"),
             );
           }
+          if (matchingPartial) {
+            await resolveMcpUiRequest(matchingPartial.requestId, {
+              kind: "COMMIT",
+              status: "pushed",
+              commitHash: matchingPartial.commitHash,
+            });
+          }
           return;
         }
         const res = await commands.pushUnpushed({
           projectId: originProjectId,
           setUpstreamIfMissing: true,
-          ...(guard?.expectedBranch ? { expectedBranch: guard.expectedBranch } : {}),
-          ...(guard?.expectedCommit ? { expectedCommit: guard.expectedCommit } : {}),
+          ...(effectiveExpectedBranch ? { expectedBranch: effectiveExpectedBranch } : {}),
+          ...(effectiveExpectedCommit ? { expectedCommit: effectiveExpectedCommit } : {}),
         });
         if (res.status === "ok") {
           if (activeProjectIdRef.current === originProjectId) {
@@ -727,12 +1054,22 @@ export function ChangesCommitView() {
           } else {
             await refreshDashboard(originProjectId);
           }
+          if (
+            matchingPartial &&
+            (!matchingPartial.branch || res.data.branch === matchingPartial.branch)
+          ) {
+            await resolveMcpUiRequest(matchingPartial.requestId, {
+              kind: "COMMIT",
+              status: "pushed",
+              commitHash: matchingPartial.commitHash,
+            });
+          }
         } else {
           const normalized = normalizeIpcError(res.error, "push.send", "push_unpushed");
           pushError(normalized.error, {
             isFallback: normalized.isFallback,
             projectId: originProjectId,
-            retryHandler: () => pushUnpushedForProject(originProjectId, guard),
+            retryHandler: () => pushUnpushedForProject(originProjectId, effectiveGuard),
           });
         }
       } catch (err: unknown) {
@@ -740,14 +1077,25 @@ export function ChangesCommitView() {
         pushError(normalized.error, {
           isFallback: normalized.isFallback,
           projectId: originProjectId,
+          retryHandler: () => pushUnpushedForProject(originProjectId, effectiveGuard),
         });
       } finally {
+        if (matchingPartial) {
+          setMcpCommitInFlight(false);
+        }
         if (activeProjectIdRef.current === originProjectId) {
           setPushBusy(false);
         }
       }
     },
-    [loadLocalChanges, pushError, refreshDashboard, t],
+    [
+      loadLocalChanges,
+      pushError,
+      refreshDashboard,
+      resolveMcpUiRequest,
+      setMcpCommitInFlight,
+      t,
+    ],
   );
 
   const handleCommit = useCallback(
@@ -762,6 +1110,9 @@ export function ChangesCommitView() {
           ? dashboard.branch.head
           : null;
 
+      if (activeMcpCommit) {
+        setMcpCommitInFlight(true);
+      }
       setCommitBusy(true);
       setStatusBanner(null);
       setLfsWarnings([]);
@@ -770,6 +1121,13 @@ export function ChangesCommitView() {
         if (!isTauri()) {
           setCommitMessage("");
           setStatusBanner(t.changesCommitSuccess.replace("{hash}", "preview1"));
+          if (activeMcpCommit) {
+            await resolveMcpUiRequest(activeMcpCommit.requestId, {
+              kind: "COMMIT",
+              status: pushAfter ? "pushed" : "committed",
+              commitHash: "preview1",
+            });
+          }
           return;
         }
 
@@ -798,20 +1156,40 @@ export function ChangesCommitView() {
             } else {
               await refreshDashboard(originProjectId);
             }
+            // Resolve & advance the MCP queue ONLY after finishing cleanup for this request so
+            // the next queued same-project commit draft is never cleared.
+            if (activeMcpCommit) {
+              await resolveMcpUiRequest(activeMcpCommit.requestId, {
+                kind: "COMMIT",
+                status: "pushed",
+                commitHash: res.data.commit.commitHash,
+              });
+            }
           } else {
             const normalized = normalizeIpcError(res.error, "commit.push", "commit_and_push");
             const commitAlreadyCreated =
               Boolean(normalized.error.technical.committedHash) ||
               normalized.error.stage === "commit_and_push.push";
+            const partialBranch = normalized.error.technical.committedBranch ?? branchSnapshot;
+            const partialHash = normalized.error.technical.committedHash ?? null;
             const pushRetryGuard = commitAlreadyCreated
               ? {
-                  expectedBranch: normalized.error.technical.committedBranch ?? branchSnapshot,
-                  expectedCommit: normalized.error.technical.committedHash ?? null,
+                  expectedBranch: partialBranch,
+                  expectedCommit: partialHash,
+                  mcpRequestId: activeMcpCommit?.requestId ?? null,
                 }
               : undefined;
 
             if (commitAlreadyCreated && activeProjectIdRef.current === originProjectId) {
               setCommitMessage("");
+            }
+            if (commitAlreadyCreated && activeMcpCommit) {
+              setMcpPartialCommit({
+                requestId: activeMcpCommit.requestId,
+                projectId: originProjectId,
+                commitHash: partialHash,
+                branch: partialBranch,
+              });
             }
 
             pushError(normalized.error, {
@@ -858,6 +1236,13 @@ export function ChangesCommitView() {
             } else {
               await refreshDashboard(originProjectId);
             }
+            if (activeMcpCommit) {
+              await resolveMcpUiRequest(activeMcpCommit.requestId, {
+                kind: "COMMIT",
+                status: "committed",
+                commitHash: res.data.commitHash,
+              });
+            }
           } else {
             const normalized = normalizeIpcError(res.error, "commit.only", "commit_only");
             pushError(normalized.error, {
@@ -882,14 +1267,25 @@ export function ChangesCommitView() {
           pushAfter &&
           (Boolean(normalized.error.technical.committedHash) ||
             normalized.error.stage === "commit_and_push.push");
+        const partialBranch = normalized.error.technical.committedBranch ?? branchSnapshot;
+        const partialHash = normalized.error.technical.committedHash ?? null;
         const pushRetryGuard = commitAlreadyCreated
           ? {
-              expectedBranch: normalized.error.technical.committedBranch ?? branchSnapshot,
-              expectedCommit: normalized.error.technical.committedHash ?? null,
+              expectedBranch: partialBranch,
+              expectedCommit: partialHash,
+              mcpRequestId: activeMcpCommit?.requestId ?? null,
             }
           : undefined;
         if (commitAlreadyCreated && activeProjectIdRef.current === originProjectId) {
           setCommitMessage("");
+        }
+        if (commitAlreadyCreated && activeMcpCommit) {
+          setMcpPartialCommit({
+            requestId: activeMcpCommit.requestId,
+            projectId: originProjectId,
+            commitHash: partialHash,
+            branch: partialBranch,
+          });
         }
         pushError(normalized.error, {
           isFallback: normalized.isFallback,
@@ -899,12 +1295,16 @@ export function ChangesCommitView() {
             : undefined,
         });
       } finally {
+        if (activeMcpCommit) {
+          setMcpCommitInFlight(false);
+        }
         if (activeProjectIdRef.current === originProjectId) {
           setCommitBusy(false);
         }
       }
     },
     [
+      activeMcpCommit,
       autoPrefixEnabled,
       commitMessage,
       dashboard,
@@ -914,6 +1314,9 @@ export function ChangesCommitView() {
       pushUnpushedForProject,
       refreshDashboard,
       refreshLfsLocks,
+      resolveMcpUiRequest,
+      setMcpCommitInFlight,
+      setMcpPartialCommit,
       selectedPathsList,
       t,
     ],
@@ -1016,6 +1419,8 @@ export function ChangesCommitView() {
   }
 
   const effectiveBranch = scopedChanges?.branch ?? matchingDashboard?.branch ?? null;
+  currentBranchRef.current =
+    effectiveBranch && !effectiveBranch.detached ? (effectiveBranch.head ?? null) : null;
   const branchAhead = effectiveBranch?.ahead ?? null;
   const canFirstPushWithoutUpstream = Boolean(
     effectiveBranch &&
@@ -1068,7 +1473,10 @@ export function ChangesCommitView() {
 
         <button
           type="button"
-          onClick={() => setSelectedPath(item.path)}
+          onClick={() => {
+            cancelPendingShowDiffIfNeeded(item.path);
+            setSelectedPath(item.path);
+          }}
           className="flex-1 min-w-0 text-left space-y-0.5 cursor-pointer"
         >
           <div className="flex items-center gap-1.5 min-w-0">
@@ -1238,6 +1646,53 @@ export function ChangesCommitView() {
           </button>
         </div>
       </div>
+
+      {/* MCP Human-in-the-Loop Prepare Commit Banner */}
+      {activeMcpCommit && (
+        <div
+          data-testid="mcp-commit-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--gq-accent)]/50 bg-[var(--gq-accent-soft)]/50 px-4 py-3 text-xs"
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-[var(--gq-accent)] px-2 py-0.5 text-[10px] font-semibold text-white">
+                {t.mcpBannerBadge}
+              </span>
+              <span className="font-semibold text-[var(--gq-text)]">{t.mcpCommitBannerTitle}</span>
+              <span className="rounded-full bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-accent-text)]">
+                {activeMcpCommit.push ? t.mcpCommitRecommendedPush : t.mcpCommitRecommendedOnly}
+              </span>
+            </div>
+            {mcpPartialCommit && mcpPartialCommit.requestId === activeMcpCommit.requestId ? (
+              <p
+                data-testid="mcp-commit-partial-notice"
+                className="text-[11px] font-medium text-[var(--gq-warning)]"
+              >
+                {t.mcpCommitPartialLocalBanner.replace(
+                  "{hash}",
+                  mcpPartialCommit.commitHash ? mcpPartialCommit.commitHash.slice(0, 7) : "HEAD",
+                )}
+              </p>
+            ) : (
+              <p className="text-[11px] text-[var(--gq-text-muted)]">
+                {t.mcpCommitBannerSubtitle.replace("{count}", String(activeMcpCommit.files.length))}
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="mcp-commit-cancel-btn"
+            disabled={commitBusy || pushBusy || mcpCommitInFlight}
+            onClick={() => void cancelActiveMcpUiRequest()}
+            className="shrink-0 rounded-lg border border-[var(--gq-border-strong)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
+          >
+            {mcpPartialCommit && mcpPartialCommit.requestId === activeMcpCommit.requestId
+              ? t.mcpCommitFinishLocalBtn
+              : t.mcpCancelRequest}
+          </button>
+        </div>
+      )}
 
       {/* Unmerged warning */}
       {scopedChanges?.hasUnmerged && (

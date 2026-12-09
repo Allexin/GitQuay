@@ -37,8 +37,8 @@ pub use repo_state::{
 };
 pub use settings::{
     app_settings_path, load_app_settings, save_app_settings, AppSettings, ExternalToolsConfig,
-    Language, ThemeMode, TraySettings, UiLayout, UpdateChannel, APP_SETTINGS_FILENAME,
-    APP_SETTINGS_VERSION, DEFAULT_REMOTE_POLL_INTERVAL_SECS,
+    Language, McpSettings, McpTaskActionPolicy, ThemeMode, TraySettings, UiLayout, UpdateChannel,
+    APP_SETTINGS_FILENAME, APP_SETTINGS_VERSION, DEFAULT_REMOTE_POLL_INTERVAL_SECS,
 };
 
 /// Application directory name under the OS configuration root.
@@ -46,6 +46,9 @@ pub const APP_CONFIG_DIR_NAME: &str = "GitQuay";
 
 /// Filename storing active localhost IPC server discovery metadata (`<AppData>/GitQuay/ipc.json`).
 pub const IPC_INFO_FILENAME: &str = "ipc.json";
+
+/// Filename storing active MCP localhost GUI IPC discovery metadata (`<AppData>/GitQuay/mcp-ipc.json`).
+pub const MCP_IPC_INFO_FILENAME: &str = "mcp-ipc.json";
 
 /// Resolved GitQuay configuration directory wrapper with injectable root for tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +115,11 @@ impl ConfigPaths {
     /// Returns `<config_dir>/GitQuay/ipc.json` (localhost IPC server connection metadata).
     pub fn ipc_file(&self) -> PathBuf {
         self.app_config_dir.join(IPC_INFO_FILENAME)
+    }
+
+    /// Returns `<config_dir>/GitQuay/mcp-ipc.json` (MCP GUI IPC discovery metadata & auth token).
+    pub fn mcp_ipc_file(&self) -> PathBuf {
+        self.app_config_dir.join(MCP_IPC_INFO_FILENAME)
     }
 }
 

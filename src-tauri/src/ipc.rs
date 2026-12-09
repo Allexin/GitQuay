@@ -6,6 +6,7 @@ use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, collect_events, Builder};
 
 use crate::commands;
+use crate::mcp::{McpUiCancelledEvent, McpUiRequestEvent};
 use crate::workflows::{CloneProgressEvent, OperationProgressEvent, ProjectUpdateEvent};
 
 /// Builds the configured `tauri-specta` builder with all registered IPC commands and events.
@@ -93,11 +94,15 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::get_tracker_commit_prefix,
             commands::get_tracker_actions,
             commands::run_tracker_action,
+            commands::list_pending_mcp_ui_requests,
+            commands::resolve_mcp_ui_request,
         ])
         .events(collect_events![
             CloneProgressEvent,
             OperationProgressEvent,
-            ProjectUpdateEvent
+            ProjectUpdateEvent,
+            McpUiRequestEvent,
+            McpUiCancelledEvent
         ])
 }
 
@@ -231,6 +236,18 @@ mod tests {
             "getTrackerCommitPrefix",
             "getTrackerActions",
             "runTrackerAction",
+            "listPendingMcpUiRequests",
+            "resolveMcpUiRequest",
+            "mcpUiRequestEvent",
+            "mcpUiCancelledEvent",
+            "McpSettings",
+            "McpTaskActionPolicy",
+            "McpUiRequestEvent",
+            "McpUiCancelledEvent",
+            "McpUiRequestPayload",
+            "ResolveMcpUiRequest",
+            "ResolveMcpUiResult",
+            "McpUiOutcome",
             "cloneProgressEvent",
             "AppInfo",
             "AppError",

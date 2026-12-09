@@ -68,18 +68,79 @@ fn cli_merge_proxy_missing_inputs_prints_structured_diagnostic_to_stderr() {
 }
 
 #[test]
-fn cli_mcp_stub_prints_diagnostic_to_stderr() {
-    let output = gitquay_bin()
+fn cli_mcp_stdio_handles_initialize_tools_list_and_offline_error_over_real_pipes() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let temp = tempfile::tempdir().expect("tempdir for missing mcp-ipc.json");
+    let missing_ipc = temp.path().join("mcp-ipc.json");
+
+    let mut child = gitquay_bin()
         .arg("mcp")
-        .output()
-        .expect("gitquay mcp should execute");
+        .env("GITQUAY_MCP_IPC_FILE", &missing_ipc)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("gitquay mcp should spawn");
 
-    assert!(!output.status.success(), "mcp stub should exit non-zero");
+    let mut stdin = child.stdin.take().expect("stdin pipe");
+    let stdout = child.stdout.take().expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut read_json_line = || -> serde_json::Value {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .expect("should read JSON-RPC response line from gitquay mcp");
+        assert!(n > 0, "unexpected EOF waiting for JSON-RPC response");
+        serde_json::from_str(line.trim()).expect("stdout line must be valid JSON-RPC")
+    };
+
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"cli-smoke","version":"1.0"}}}}}}"#
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list"}}"#
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"list_projects","arguments":{{}}}}}}"#
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    let resp_init = read_json_line();
+    let resp_list = read_json_line();
+    let resp_call = read_json_line();
+
+    // Close stdin to signal clean MCP shutdown.
+    drop(stdin);
+
+    let status = child.wait().expect("gitquay mcp should exit cleanly on EOF");
     assert!(
-        stderr.contains("mcp") && stderr.contains("not implemented"),
-        "mcp stub should print clear diagnostic to stderr: {stderr}"
+        status.success(),
+        "gitquay mcp should exit 0 cleanly on stdin EOF; code={:?}",
+        status.code()
+    );
+
+    assert_eq!(resp_init["id"], 1);
+    assert_eq!(resp_init["result"]["serverInfo"]["name"], "gitquay");
+    assert_eq!(resp_list["id"], 2);
+    assert!(resp_list["result"]["tools"].as_array().unwrap().len() >= 11);
+    assert_eq!(resp_call["id"], 3);
+    assert_eq!(resp_call["result"]["isError"], true);
+    assert_eq!(
+        resp_call["result"]["structuredContent"]["error"]["code"],
+        "GUI_NOT_RUNNING"
     );
 }
 
@@ -134,21 +195,26 @@ fn windows_nul_redirection_suppresses_output_when_attaching_console() {
         String::from_utf8_lossy(&help_out.stderr)
     );
 
-    let mcp_out = Command::new("cmd")
+    let err_out = Command::new("cmd")
         .arg("/C")
-        .raw_arg(format!("\"{exe}\" mcp 2>NUL"))
+        .raw_arg(format!(
+            "\"{exe}\" merge-proxy --editor Missing.exe --project Missing.uproject --mode diff --remote r --local l 2>NUL"
+        ))
         .output()
-        .expect("cmd mcp 2>NUL should execute");
-    assert!(!mcp_out.status.success(), "mcp 2>NUL should exit non-zero");
+        .expect("cmd merge-proxy 2>NUL should execute");
     assert!(
-        mcp_out.stdout.is_empty(),
-        "mcp 2>NUL must not leak stdout: {}",
-        String::from_utf8_lossy(&mcp_out.stdout)
+        !err_out.status.success(),
+        "merge-proxy with missing inputs should exit non-zero"
     );
     assert!(
-        mcp_out.stderr.is_empty(),
-        "mcp 2>NUL must not leak stderr: {}",
-        String::from_utf8_lossy(&mcp_out.stderr)
+        err_out.stdout.is_empty(),
+        "merge-proxy 2>NUL must not leak stdout: {}",
+        String::from_utf8_lossy(&err_out.stdout)
+    );
+    assert!(
+        err_out.stderr.is_empty(),
+        "merge-proxy 2>NUL must not leak stderr: {}",
+        String::from_utf8_lossy(&err_out.stderr)
     );
 }
 

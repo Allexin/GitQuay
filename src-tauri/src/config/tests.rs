@@ -50,6 +50,10 @@ fn app_settings_defaults_round_trip_and_unknown_fields_degrade_cleanly() {
             autostart: true,
         },
         update_channel: UpdateChannel::Qa,
+        mcp: McpSettings {
+            task_transition_policy: McpTaskActionPolicy::AutoApprove,
+            task_comment_policy: McpTaskActionPolicy::AlwaysConfirm,
+        },
     };
 
     let written_path =

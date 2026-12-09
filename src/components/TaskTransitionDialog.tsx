@@ -20,6 +20,14 @@ export interface TaskTransitionDialogProps {
   taskTitle?: string | null;
   taskUrl?: string | null;
   currentStatusLabel?: string | null;
+  /** Optional initial transition ID to pre-select (e.g., from MCP `transition_task`). */
+  initialTransitionId?: string | null;
+  /** Optional MCP Human-in-the-Loop request banner metadata. */
+  mcpBanner?: {
+    title: string;
+    subtitle: string;
+    reason?: string | null;
+  } | null;
   /** Optional initial field values (e.g., pre-filled by an MCP workflow). */
   prefilledFields?: Record<string, string | boolean | number | string[]>;
   /** Optional pre-loaded transitions for browser preview or testing. */
@@ -98,6 +106,8 @@ export function TaskTransitionDialog({
   taskTitle = null,
   taskUrl = null,
   currentStatusLabel = null,
+  initialTransitionId = null,
+  mcpBanner = null,
   prefilledFields,
   initialTransitions,
   onClose,
@@ -105,18 +115,46 @@ export function TaskTransitionDialog({
 }: TaskTransitionDialogProps) {
   const { t } = useI18n();
 
+  const pickPreferredTransition = useCallback(
+    (list: TaskTransition[]): { transition: TaskTransition | null; missingId: string | null } => {
+      if (list.length === 0) {
+        return { transition: null, missingId: initialTransitionId?.trim() || null };
+      }
+      const requestedId = initialTransitionId?.trim();
+      if (requestedId) {
+        const exact = list.find((tr) => tr.id === requestedId) ?? null;
+        return { transition: exact, missingId: exact ? null : requestedId };
+      }
+      return { transition: list[0] ?? null, missingId: null };
+    },
+    [initialTransitionId],
+  );
+
+  const initialPick = useMemo(
+    () => pickPreferredTransition(initialTransitions ?? []),
+    [initialTransitions, pickPreferredTransition],
+  );
+
   const [transitions, setTransitions] = useState<TaskTransition[]>(initialTransitions ?? []);
   const [loading, setLoading] = useState(false);
   const [selectedTransitionId, setSelectedTransitionId] = useState<string>(
-    initialTransitions?.[0]?.id ?? "",
+    initialPick.transition?.id ?? "",
+  );
+  const [unavailableTransitionError, setUnavailableTransitionError] = useState<string | null>(() =>
+    initialPick.missingId && initialTransitions && initialTransitions.length > 0
+      ? t.trackerTransitionUnavailableError
+          .replace("{id}", initialPick.missingId)
+          .replace("{key}", taskKey)
+      : null,
   );
   const [fieldValues, setFieldValues] = useState<Record<string, FieldDraftValue>>(() =>
-    buildInitialFieldValues(initialTransitions?.[0] ?? null, prefilledFields),
+    buildInitialFieldValues(initialPick.transition, prefilledFields),
   );
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [validationMessage, setValidationMessage] = useState<string | null>(null);
   const [ipcError, setIpcError] = useState<StructuredErrorEntry | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [resolvedTaskUrl, setResolvedTaskUrl] = useState<string | null>(taskUrl);
 
   const reqSeqRef = useRef(0);
@@ -124,18 +162,27 @@ export function TaskTransitionDialog({
   projectIdRef.current = projectId;
   const taskKeyRef = useRef(taskKey);
   taskKeyRef.current = taskKey;
+  const prefilledFieldsRef = useRef(prefilledFields);
+  prefilledFieldsRef.current = prefilledFields;
+  const initialTransitionsRef = useRef(initialTransitions);
+  initialTransitionsRef.current = initialTransitions;
+  const unavailableTemplateRef = useRef(t.trackerTransitionUnavailableError);
+  unavailableTemplateRef.current = t.trackerTransitionUnavailableError;
 
   useEffect(() => {
     setResolvedTaskUrl(taskUrl);
   }, [taskUrl, taskKey]);
 
-  // Escape closes only this dialog without bubbling to outer overlays
+  // Escape closes only this dialog without bubbling to outer overlays,
+  // and is blocked once transition submission has started.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopImmediatePropagation();
-        onClose();
+        if (!submittingRef.current) {
+          onClose();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -143,16 +190,27 @@ export function TaskTransitionDialog({
   }, [open, onClose]);
 
   const loadTransitions = useCallback(async () => {
-    if (!open) return;
+    if (!open || submittingRef.current) return;
     setFieldErrors({});
     setValidationMessage(null);
+    setUnavailableTransitionError(null);
     setIpcError(null);
 
-    if (initialTransitions && !isTauri()) {
-      setTransitions(initialTransitions);
-      const first = initialTransitions[0] ?? null;
-      setSelectedTransitionId(first?.id ?? "");
-      setFieldValues(buildInitialFieldValues(first, prefilledFields));
+    const snapshotInitial = initialTransitionsRef.current;
+    const snapshotPrefilled = prefilledFieldsRef.current;
+
+    if (snapshotInitial && !isTauri()) {
+      setTransitions(snapshotInitial);
+      const picked = pickPreferredTransition(snapshotInitial);
+      setSelectedTransitionId(picked.transition?.id ?? "");
+      setFieldValues(buildInitialFieldValues(picked.transition, snapshotPrefilled));
+      if (picked.missingId) {
+        setUnavailableTransitionError(
+          unavailableTemplateRef.current
+            .replace("{id}", picked.missingId)
+            .replace("{key}", taskKey),
+        );
+      }
       setLoading(false);
       return;
     }
@@ -177,16 +235,24 @@ export function TaskTransitionDialog({
       if (
         reqSeqRef.current !== seq ||
         projectIdRef.current !== originProjectId ||
-        taskKeyRef.current !== originTaskKey
+        taskKeyRef.current !== originTaskKey ||
+        submittingRef.current
       ) {
         return;
       }
       if (res.status === "ok") {
         const list = res.data.transitions ?? [];
         setTransitions(list);
-        const first = list[0] ?? null;
-        setSelectedTransitionId(first?.id ?? "");
-        setFieldValues(buildInitialFieldValues(first, prefilledFields));
+        const picked = pickPreferredTransition(list);
+        setSelectedTransitionId(picked.transition?.id ?? "");
+        setFieldValues(buildInitialFieldValues(picked.transition, prefilledFieldsRef.current));
+        if (picked.missingId) {
+          setUnavailableTransitionError(
+            unavailableTemplateRef.current
+              .replace("{id}", picked.missingId)
+              .replace("{key}", originTaskKey),
+          );
+        }
       } else {
         setTransitions([]);
         const normalized = normalizeIpcError(
@@ -207,7 +273,8 @@ export function TaskTransitionDialog({
       if (
         reqSeqRef.current !== seq ||
         projectIdRef.current !== originProjectId ||
-        taskKeyRef.current !== originTaskKey
+        taskKeyRef.current !== originTaskKey ||
+        submittingRef.current
       ) {
         return;
       }
@@ -230,7 +297,7 @@ export function TaskTransitionDialog({
         setLoading(false);
       }
     }
-  }, [open, projectId, taskKey, initialTransitions, prefilledFields]);
+  }, [open, projectId, taskKey, pickPreferredTransition]);
 
   useEffect(() => {
     if (!open) return;
@@ -244,9 +311,14 @@ export function TaskTransitionDialog({
 
   const handleSelectTransition = (transition: TaskTransition) => {
     setSelectedTransitionId(transition.id);
-    setFieldValues(buildInitialFieldValues(transition, prefilledFields));
+    // Only pre-fill MCP-supplied field values when the selected transition matches the
+    // requested `initialTransitionId` (or when no explicit ID was requested).
+    const allowPrefill =
+      !initialTransitionId?.trim() || transition.id === initialTransitionId.trim();
+    setFieldValues(buildInitialFieldValues(transition, allowPrefill ? prefilledFields : undefined));
     setFieldErrors({});
     setValidationMessage(null);
+    setUnavailableTransitionError(null);
     setIpcError(null);
   };
 
@@ -271,7 +343,7 @@ export function TaskTransitionDialog({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedTransition || submitting) return;
+    if (!selectedTransition || submitting || submittingRef.current) return;
 
     const selectedFields = selectedTransition.fields ?? [];
     const validationErrors: Record<string, string> = {};
@@ -342,22 +414,30 @@ export function TaskTransitionDialog({
     }
 
     if (!isTauri()) {
-      await onTransitioned({
-        taskKey,
-        transitionId: selectedTransition.id,
-        success: true,
-        newStatusLabel: selectedTransition.targetStatus ?? selectedTransition.name,
-        newStatusCategory: selectedTransition.targetCategory,
-        message: null,
-        fieldErrors: {},
-        taskUrl: resolvedTaskUrl,
-      });
-      onClose();
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        await onTransitioned({
+          taskKey,
+          transitionId: selectedTransition.id,
+          success: true,
+          newStatusLabel: selectedTransition.targetStatus ?? selectedTransition.name,
+          newStatusCategory: selectedTransition.targetCategory,
+          message: null,
+          fieldErrors: {},
+          taskUrl: resolvedTaskUrl,
+        });
+        onClose();
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
       return;
     }
 
     const originProjectId = projectId;
     const originTaskKey = taskKey;
+    submittingRef.current = true;
     setSubmitting(true);
     setFieldErrors({});
     setValidationMessage(null);
@@ -418,6 +498,7 @@ export function TaskTransitionDialog({
         transactionId: null,
       });
     } finally {
+      submittingRef.current = false;
       if (projectIdRef.current === originProjectId && taskKeyRef.current === originTaskKey) {
         setSubmitting(false);
       }
@@ -580,8 +661,11 @@ export function TaskTransitionDialog({
 
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
+            disabled={submitting}
+            onClick={() => {
+              if (!submittingRef.current) onClose();
+            }}
+            className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-2.5 py-1 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
           >
             {t.dashboardCancel}
           </button>
@@ -589,6 +673,26 @@ export function TaskTransitionDialog({
 
         {/* Body */}
         <div className="p-5 space-y-4 text-xs">
+          {mcpBanner && (
+            <div
+              data-testid="mcp-transition-banner"
+              className="rounded-xl border border-[var(--gq-accent)]/50 bg-[var(--gq-accent-soft)]/50 px-3.5 py-2.5 space-y-1"
+            >
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-[var(--gq-accent)] px-2 py-0.5 text-[10px] font-semibold text-white">
+                  {t.mcpBannerBadge}
+                </span>
+                <span className="font-semibold text-[var(--gq-text)]">{mcpBanner.title}</span>
+              </div>
+              <p className="text-[11px] text-[var(--gq-text-muted)]">{mcpBanner.subtitle}</p>
+              {mcpBanner.reason && (
+                <p className="text-[11px] font-medium text-[var(--gq-warning)]">
+                  {mcpBanner.reason}
+                </p>
+              )}
+            </div>
+          )}
+
           {ipcError && (
             <div data-testid="transition-ipc-error">
               <StructuredErrorCard
@@ -601,6 +705,16 @@ export function TaskTransitionDialog({
                   }
                 }}
               />
+            </div>
+          )}
+
+          {unavailableTransitionError && (
+            <div
+              role="alert"
+              data-testid="transition-unavailable-error"
+              className="rounded-lg border border-amber-500/40 bg-[var(--gq-warning-soft)] px-3 py-2 text-xs text-[var(--gq-warning)]"
+            >
+              {unavailableTransitionError}
             </div>
           )}
 
@@ -706,8 +820,11 @@ export function TaskTransitionDialog({
         <div className="flex items-center justify-end gap-2 border-t border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-5 py-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
+            disabled={submitting}
+            onClick={() => {
+              if (!submittingRef.current) onClose();
+            }}
+            className="rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-3.5 py-1.5 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
           >
             {t.dashboardCancel}
           </button>

@@ -12,6 +12,7 @@ use crate::config::{
     AppSettings, ProjectsRegistry,
 };
 use crate::error::AppError;
+use crate::mcp::{McpUiRequestEvent, ResolveMcpUiRequest, ResolveMcpUiResult};
 use crate::platform::window::focus_process_window;
 use crate::tracker::{
     self, AddTaskCommentRequest, AddTaskCommentResult, ApproveTaskTrackerTrustRequest,
@@ -1366,6 +1367,40 @@ pub async fn run_tracker_action(
         &request,
     )
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Built-in MCP Server — Human-in-the-Loop UI Bridge Commands
+// ---------------------------------------------------------------------------
+
+/// Lists any pending Human-in-the-Loop MCP UI requests awaiting user review in the GUI.
+#[tauri::command]
+#[specta::specta]
+pub fn list_pending_mcp_ui_requests(
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<Vec<McpUiRequestEvent>, AppError> {
+    Ok(services.mcp_ui_bridge.list_pending())
+}
+
+/// Resolves a pending Human-in-the-Loop MCP UI request with the user's Confirm or Cancel outcome.
+#[tauri::command]
+#[specta::specta]
+pub fn resolve_mcp_ui_request(
+    request: ResolveMcpUiRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ResolveMcpUiResult, AppError> {
+    let trimmed = request.request_id.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_input(
+            "mcp.ui.resolve",
+            "MCP UI requestId must not be empty.",
+        ));
+    }
+    let resolved = services.mcp_ui_bridge.resolve(trimmed, request.outcome);
+    Ok(ResolveMcpUiResult {
+        request_id: trimmed.to_string(),
+        resolved,
+    })
 }
 
 #[cfg(test)]

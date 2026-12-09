@@ -898,6 +898,7 @@ export interface Messages {
   trackerTransitionSuccess: string;
   trackerTransitionBrowserFallbackHint: string;
   trackerTransitionOpenInBrowser: string;
+  trackerTransitionUnavailableError: string;
   branchesOpenTaskNoMatch: string;
   settingsTrackerTrustRequiredTitle: string;
   settingsTrackerTrustApprovedBadge: string;
@@ -909,6 +910,32 @@ export interface Messages {
   settingsTrackerTrustNoOrigins: string;
   createBranchTrackerSuggestionLabel: string;
   createBranchUseTrackerSuggestion: string;
+  // Built-in MCP Server & Human-in-the-Loop UI flows
+  mcpBannerBadge: string;
+  mcpQueueCount: string;
+  mcpCancelRequest: string;
+  mcpCreateBranchBannerTitle: string;
+  mcpCreateBranchBannerSubtitle: string;
+  mcpCreateBranchTransitionCheckbox: string;
+  mcpCommitBannerTitle: string;
+  mcpCommitBannerSubtitle: string;
+  mcpCommitRecommendedPush: string;
+  mcpCommitRecommendedOnly: string;
+  mcpCommitPartialLocalBanner: string;
+  mcpCommitFinishLocalBtn: string;
+  mcpTransitionBannerTitle: string;
+  mcpTransitionBannerSubtitle: string;
+  mcpCommentDialogTitle: string;
+  mcpCommentDialogSubtitle: string;
+  mcpCommentTextLabel: string;
+  mcpCommentPostBtn: string;
+  mcpCommentPosting: string;
+  settingsMcpTitle: string;
+  settingsMcpDescription: string;
+  settingsMcpTransitionPolicyLabel: string;
+  settingsMcpCommentPolicyLabel: string;
+  settingsMcpPolicyConfirm: string;
+  settingsMcpPolicyAuto: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -1865,6 +1892,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     trackerTransitionBrowserFallbackHint:
       "Need custom tracker widgets or fields not shown here? Complete the transition directly in your browser.",
     trackerTransitionOpenInBrowser: "Open in Browser",
+    trackerTransitionUnavailableError:
+      "Requested transition '{id}' is not available for {key}. Select an available transition below or cancel.",
     branchesOpenTaskNoMatch: "No linked task URL was found for branch '{branch}'.",
     settingsTrackerTrustRequiredTitle: "Provider & Destination Approval Required",
     settingsTrackerTrustApprovedBadge: "Approved",
@@ -1877,6 +1906,38 @@ export const MESSAGES: Record<Locale, Messages> = {
       "No HTTP/HTTPS origins configured — declare baseUrl or allowedOrigins in gitquay.json before approving credentials.",
     createBranchTrackerSuggestionLabel: "Tracker suggestion",
     createBranchUseTrackerSuggestion: "Use {branch}",
+    mcpBannerBadge: "AI / MCP Request",
+    mcpQueueCount: "{count} pending",
+    mcpCancelRequest: "Cancel Request",
+    mcpCreateBranchBannerTitle: "AI Agent Prepared a New Branch",
+    mcpCreateBranchBannerSubtitle:
+      "Review the suggested branch name below and click Create Branch to confirm or Cancel to decline.",
+    mcpCreateBranchTransitionCheckbox:
+      "Transition task {key} to In Progress after creating branch",
+    mcpCommitBannerTitle: "AI Agent Prepared a Commit",
+    mcpCommitBannerSubtitle:
+      "Inspect the pre-selected files ({count}) and commit message below, adjust if needed, then commit or cancel.",
+    mcpCommitRecommendedPush: "Recommended: Commit & Push",
+    mcpCommitRecommendedOnly: "Recommended: Commit Only",
+    mcpCommitPartialLocalBanner:
+      "Local commit {hash} was created, but push failed. Retry push to complete or finish to report the local commit.",
+    mcpCommitFinishLocalBtn: "Finish as Committed",
+    mcpTransitionBannerTitle: "AI Agent Requested Task Transition",
+    mcpTransitionBannerSubtitle:
+      "Review the target transition and fields for {key}, then confirm or cancel.",
+    mcpCommentDialogTitle: "Confirm Task Comment ({key})",
+    mcpCommentDialogSubtitle:
+      "An AI agent proposed posting the following comment. Edit if needed before posting, or cancel.",
+    mcpCommentTextLabel: "Comment Text",
+    mcpCommentPostBtn: "Post Comment",
+    mcpCommentPosting: "Posting...",
+    settingsMcpTitle: "AI / MCP Server Integration",
+    settingsMcpDescription:
+      "Control confirmation policies when external AI agents invoke task tracker actions via `gitquay mcp`.",
+    settingsMcpTransitionPolicyLabel: "Task Status Transitions (transition_task)",
+    settingsMcpCommentPolicyLabel: "Task Comments (add_task_comment)",
+    settingsMcpPolicyConfirm: "Always confirm in GitQuay (Recommended)",
+    settingsMcpPolicyAuto: "Auto-approve without prompt",
   },
   ru: {
     appName: "GitQuay",
@@ -2838,6 +2899,8 @@ export const MESSAGES: Record<Locale, Messages> = {
     trackerTransitionBrowserFallbackHint:
       "Нужны нестандартные виджеты или поля трекера? Завершите переход напрямую в браузере.",
     trackerTransitionOpenInBrowser: "Открыть в браузере",
+    trackerTransitionUnavailableError:
+      "Запрошенный переход «{id}» недоступен для {key}. Выберите доступный переход ниже или отмените.",
     branchesOpenTaskNoMatch: "Для ветки «{branch}» не найдена ссылка на задачу.",
     settingsTrackerTrustRequiredTitle: "Требуется подтверждение провайдера и адреса",
     settingsTrackerTrustApprovedBadge: "Подтверждено",
@@ -2850,5 +2913,37 @@ export const MESSAGES: Record<Locale, Messages> = {
       "HTTP/HTTPS адреса не настроены — укажите baseUrl или allowedOrigins в gitquay.json перед подтверждением учётных данных.",
     createBranchTrackerSuggestionLabel: "Предложение трекера",
     createBranchUseTrackerSuggestion: "Использовать {branch}",
+    mcpBannerBadge: "Запрос AI / MCP",
+    mcpQueueCount: "В очереди: {count}",
+    mcpCancelRequest: "Отменить запрос",
+    mcpCreateBranchBannerTitle: "AI-агент подготовил создание ветки",
+    mcpCreateBranchBannerSubtitle:
+      "Проверьте предложенное имя ветки ниже и нажмите «Создать ветку» для подтверждения или «Отмена».",
+    mcpCreateBranchTransitionCheckbox:
+      "Перевести задачу {key} в «В работе» после создания ветки",
+    mcpCommitBannerTitle: "AI-агент подготовил коммит",
+    mcpCommitBannerSubtitle:
+      "Проверьте отмеченные файлы ({count}) и текст коммита ниже, скорректируйте при необходимости и подтвердите или отмените.",
+    mcpCommitRecommendedPush: "Рекомендовано: Коммит и отправка",
+    mcpCommitRecommendedOnly: "Рекомендовано: Только коммит",
+    mcpCommitPartialLocalBanner:
+      "Локальный коммит {hash} создан, но отправка не удалась. Повторите отправку или завершите, чтобы сообщить о локальном коммите.",
+    mcpCommitFinishLocalBtn: "Завершить как коммит",
+    mcpTransitionBannerTitle: "AI-агент запросил смену статуса задачи",
+    mcpTransitionBannerSubtitle:
+      "Проверьте целевой переход и поля для {key}, затем подтвердите или отмените.",
+    mcpCommentDialogTitle: "Подтверждение комментария ({key})",
+    mcpCommentDialogSubtitle:
+      "AI-агент предлагает опубликовать следующий комментарий. Отредактируйте его перед отправкой или отмените.",
+    mcpCommentTextLabel: "Текст комментария",
+    mcpCommentPostBtn: "Опубликовать комментарий",
+    mcpCommentPosting: "Публикация...",
+    settingsMcpTitle: "Интеграция AI / MCP-сервера",
+    settingsMcpDescription:
+      "Настройте политику подтверждения при выполнении действий трекера задач внешними AI-агентами через `gitquay mcp`.",
+    settingsMcpTransitionPolicyLabel: "Смена статуса задач (transition_task)",
+    settingsMcpCommentPolicyLabel: "Комментарии к задачам (add_task_comment)",
+    settingsMcpPolicyConfirm: "Всегда подтверждать в GitQuay (рекомендуется)",
+    settingsMcpPolicyAuto: "Одобрять автоматически без запроса",
   },
 };

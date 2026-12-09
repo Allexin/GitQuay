@@ -7,6 +7,7 @@ pub mod config;
 pub mod error;
 pub mod git;
 pub mod ipc;
+pub mod mcp;
 pub mod merge_proxy;
 pub mod migration;
 pub mod platform;
@@ -32,6 +33,10 @@ use crate::config::{
 };
 use crate::error::AppError;
 use crate::git::GitRunner;
+use crate::mcp::{
+    DesktopMcpDispatcher, McpIpcServer, McpIpcServerConfig, McpUiBridge, McpUiCancelSink,
+    McpUiCancelledEvent, McpUiRequestEvent, McpUiRequestSink, McpWindowFocusHook,
+};
 use crate::platform::keyring::{OsKeyringStore, SecretStore};
 use crate::project::{ProjectEvent, ProjectHandle, ProjectManager};
 use crate::tracker::{find_matched_task_for_branch, TaskItem};
@@ -57,6 +62,8 @@ pub struct DesktopServices {
     pub trusted_directories: Arc<RwLock<Vec<String>>>,
     pub secret_store: Arc<dyn SecretStore>,
     pub cached_tasks: Arc<RwLock<BTreeMap<String, Vec<TaskItem>>>>,
+    pub mcp_ui_bridge: Arc<McpUiBridge>,
+    mcp_ipc_server: RwLock<Option<Arc<McpIpcServer>>>,
     project_update_sink: RwLock<Option<ProjectUpdateSink>>,
     project_open_lock: AsyncMutex<()>,
 }
@@ -95,6 +102,8 @@ impl DesktopServices {
             trusted_directories,
             secret_store: Arc::new(OsKeyringStore),
             cached_tasks: Arc::new(RwLock::new(BTreeMap::new())),
+            mcp_ui_bridge: Arc::new(McpUiBridge::new()),
+            mcp_ipc_server: RwLock::new(None),
             project_update_sink: RwLock::new(None),
             project_open_lock: AsyncMutex::new(()),
         };
@@ -500,9 +509,49 @@ impl DesktopServices {
         find_matched_task_for_branch(tasks, branch_name, explicit_task_key)
     }
 
-    /// Gracefully shuts down all active clone/pull operations, open project actors, and the shared
-    /// plugin IPC service.
+    /// Starts the authenticated localhost TCP MCP IPC server bound to `127.0.0.1` and writes
+    /// its discovery metadata to `config.discovery_file` (default `<AppData>/GitQuay/mcp-ipc.json`).
+    pub async fn start_mcp_ipc_server(
+        self: &Arc<Self>,
+        config: McpIpcServerConfig,
+    ) -> Result<Arc<McpIpcServer>, AppError> {
+        let dispatcher = Arc::new(DesktopMcpDispatcher::new(
+            Arc::clone(self),
+            Arc::clone(&self.mcp_ui_bridge),
+        ));
+        let server = Arc::new(McpIpcServer::start(config, dispatcher).await?);
+        let prev = self
+            .mcp_ipc_server
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(Arc::clone(&server));
+        if let Some(old_server) = prev {
+            old_server.shutdown().await;
+        }
+        Ok(server)
+    }
+
+    /// Returns the running [`McpIpcServer`] if started.
+    pub fn mcp_ipc_server(&self) -> Option<Arc<McpIpcServer>> {
+        self.mcp_ipc_server
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Gracefully shuts down all active clone/pull operations, pending MCP UI requests,
+    /// the MCP localhost IPC server, open project actors, and the shared plugin IPC service.
     pub async fn shutdown(&self) {
+        self.mcp_ui_bridge
+            .cancel_all("GitQuay GUI is shutting down.");
+        let mcp_server = self
+            .mcp_ipc_server
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(server) = mcp_server {
+            server.shutdown().await;
+        }
         self.operation_registry.cancel_all();
         self.clone_manager.cancel_all();
         self.project_manager.shutdown_all().await;
@@ -547,6 +596,35 @@ pub fn run() -> Result<(), AppError> {
                 let _ = event.emit(&update_handle);
             });
             tauri::async_runtime::block_on(services.install_project_update_sink(update_sink));
+
+            // Wire Human-in-the-Loop MCP UI hooks and start the localhost MCP IPC server.
+            let mcp_req_handle = app.handle().clone();
+            let mcp_req_sink: McpUiRequestSink = Arc::new(move |event: McpUiRequestEvent| {
+                let _ = event.emit(&mcp_req_handle);
+            });
+            let mcp_cancel_handle = app.handle().clone();
+            let mcp_cancel_sink: McpUiCancelSink = Arc::new(move |event: McpUiCancelledEvent| {
+                let _ = event.emit(&mcp_cancel_handle);
+            });
+            let mcp_focus_handle = app.handle().clone();
+            let mcp_focus_hook: McpWindowFocusHook = Arc::new(move || {
+                if let Some(window) = mcp_focus_handle.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                let _ = platform::window::focus_process_window(std::process::id());
+            });
+            services
+                .mcp_ui_bridge
+                .install_hooks(mcp_req_sink, mcp_cancel_sink, mcp_focus_hook);
+            let mcp_ipc_config = McpIpcServerConfig {
+                discovery_file: Some(services.config_paths.mcp_ipc_file()),
+                port: 0,
+            };
+            tauri::async_runtime::block_on(services.start_mcp_ipc_server(mcp_ipc_config))
+                .map_err(|err| std::io::Error::other(err.message))?;
+
             app.manage(Arc::clone(&services.plugin_service));
             app.manage(Arc::clone(&services.adapter_registry));
             app.manage(Arc::clone(&services.project_manager));
