@@ -14,6 +14,7 @@ pub mod commit_revert;
 pub mod dashboard;
 pub mod history_review;
 pub mod lfs_locks;
+pub mod scripts;
 pub mod task_tracker_settings;
 pub mod transactions;
 
@@ -97,6 +98,10 @@ pub use lfs_locks::{
     should_auto_unlock_on_revert, unlock_lfs_files, EffectiveLfsLockPolicy, LfsLockFailure,
     LfsLockFilesRequest, LfsLockFilesResult, LfsLockItem, LfsLocksResponse, LfsUnlockFilesRequest,
     LfsUnlockFilesResult, ListLfsLocksRequest,
+};
+pub use scripts::{
+    list_custom_scripts, reveal_in_explorer_with_scripts_support, run_custom_script,
+    CustomScriptsResponse, RunCustomScriptRequest, RunCustomScriptResult,
 };
 pub use task_tracker_settings::{
     get_task_tracker_settings, get_task_tracker_settings_with_app_dir, save_task_tracker_settings,

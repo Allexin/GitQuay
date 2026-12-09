@@ -92,9 +92,13 @@
   - Clean extension point requiring no core/UI changes: `ProjectSettings/ProjectVersion.txt` detection, `Unity.exe` process guard, *Open in Unity*, `UnityYAMLMerge.exe` for `.unity`/`.prefab`/`.asset`, and `.meta` file pairing.
 
 ### 2.3. Custom Scripts
-- Dynamic menus populated from:
-  - Global scripts: `<AppDir>/scripts/` (`.bat`, `.cmd`, `.ps1` on Windows; `.sh` on macOS/Linux)
+- Dynamic views populated recursively (preserving subfolder hierarchy) from:
+  - Global scripts: `<AppDir>/scripts/` (`.bat`, `.cmd`, `.ps1` on Windows; `.sh` on macOS/Linux), auto-seeded non-destructively on first launch with default DGS-compatible Unreal & cross-platform terminal scripts without overwriting user edits.
   - Project scripts: `<ProjectDir>/.gitquay/scripts/`
+- **Manifest & Sidecar Filtering (`scripts.json` & `<script>.json`):**
+  - Optional root `scripts.json` manifest supporting exact paths, `*`, and `**` glob rules plus per-script `<script-filename>.json` sidecar overrides (`adapters`, `platforms`, `label`, `description`, `confirm`, `requiresEditorClosed`).
+  - Scripts without a matching manifest entry default to `adapters: ["*"]`, `platforms: ["*"]`, `confirm: false`, `requiresEditorClosed: false`.
+  - Scripts with `requiresEditorClosed: true` are guarded on the backend via `EngineAdapter::is_editor_running`.
 - Standardized environment variables (`GITQUAY_REPO_PATH`, `GITQUAY_PROJECT_PATH`, `GITQUAY_PROJECT_FILE`, `GITQUAY_PROJECT_NAME`, `GITQUAY_GIT_EXE`, plus adapter-provided vars like `GITQUAY_ADAPTER_ID`, `GITQUAY_ENGINE_PATH`, `GITQUAY_EDITOR_EXE`, `GITQUAY_UBT_EXE`).
   - **Managed UBT Invocation Contract (`UnrealAdapter`):** `GITQUAY_UBT_EXE` always points to a directly executable binary or wrapper (native `UnrealBuildTool`, `RunUBT.*`, `Build.*`, or a managed runtime fallback such as `dotnet` for UE5 `UnrealBuildTool.dll` or `mono` for Unix UE4 `UnrealBuildTool.exe`). Whenever `GITQUAY_UBT_EXE` resolves to a managed runtime (`dotnet` or `mono`), GitQuay also exports `GITQUAY_UBT_ASSEMBLY` with the assembly path to pass as the first argument (alongside `GITQUAY_UBT_DLL` / `GITQUAY_DOTNET_EXE` or `GITQUAY_MONO_EXE` when applicable), so scripts can invoke UBT uniformly across all layouts by prepending `$GITQUAY_UBT_ASSEMBLY` if non-empty.
 - Live streaming output in the Operation Drawer with full process-tree termination on Stop (Windows Job Objects on Windows; process group `SIGTERM`/`SIGKILL` on Unix).

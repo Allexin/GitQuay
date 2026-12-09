@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "match": "OpenTerminal.bat",
+      "adapters": ["*"],
+      "platforms": ["windows"],
+      "label": "Open Terminal",
+      "description": "Opens Git Bash (beside Git) or PowerShell/cmd in the project directory.",
+      "confirm": false,
+      "requiresEditorClosed": false
+    },
+    {
+      "match": "OpenTerminal.sh",
+      "adapters": ["*"],
+      "platforms": ["linux", "macos"],
+      "label": "Open Terminal",
+      "description": "Opens the system terminal in the project directory.",
+      "confirm": false,
+      "requiresEditorClosed": false
+    },
+    {
+      "match": "CompileProjectSource/**",
+      "adapters": ["unreal"],
+      "platforms": ["windows"],
+      "confirm": false,
+      "requiresEditorClosed": false
+    },
+    {
+      "match": "CompileProjectSource/BuildSolution_Win64Debug.bat",
+      "label": "Build Solution (Win64 Debug)",
+      "description": "Compiles the Unreal Editor target in Win64 Debug configuration."
+    },
+    {
+      "match": "CompileProjectSource/BuildSolution_Win64Development.bat",
+      "label": "Build Solution (Win64 Development)",
+      "description": "Compiles the Unreal Editor target in Win64 Development configuration."
+    },
+    {
+      "match": "CompileProjectSource/BuildSolution_Win64Shipping.bat",
+      "label": "Build Solution (Win64 Shipping)",
+      "description": "Compiles the standalone Unreal project target in Win64 Shipping configuration."
+    },
+    {
+      "match": "Misc/*",
+      "adapters": ["unreal"],
+      "platforms": ["windows"],
+      "confirm": false,
+      "requiresEditorClosed": false
+    },
+    {
+      "match": "Misc/GenerateProjectFiles.bat",
+      "label": "Generate Project Files",
+      "description": "Regenerates Visual Studio project and solution files using UnrealBuildTool."
+    },
+    {
+      "match": "Misc/CleanIntermediateFiles.bat",
+      "label": "Clean Intermediate Files",
+      "description": "Deletes Plugins/*/Intermediate, Intermediate, DerivedDataCache, Saved, Binaries, .vs, Build, Script, and *.sln inside the project directory.",
+      "confirm": true,
+      "requiresEditorClosed": true
+    },
+    {
+      "match": "Package/**",
+      "adapters": ["unreal"],
+      "platforms": ["windows"],
+      "confirm": false,
+      "requiresEditorClosed": false
+    },
+    {
+      "match": "Package/Shipping/Win64/PackageClient.bat",
+      "label": "Package Client (Win64 Shipping)",
+      "description": "Builds, cooks, packages, and archives the Win64 Shipping client target."
+    },
+    {
+      "match": "Package/Shipping/Win64/PackageClientWithServer.bat",
+      "label": "Package Client + Server (Win64 Shipping)",
+      "description": "Builds, cooks, packages, and archives both Win64 Shipping client and server targets."
+    },
+    {
+      "match": "Package/Shipping/Win64/PackageGame.bat",
+      "label": "Package Game (Win64 Shipping)",
+      "description": "Builds, cooks, packages, and archives the Win64 Shipping game target."
+    },
+    {
+      "match": "Package/Shipping/Win64/PackageServer.bat",
+      "label": "Package Server (Win64 Shipping)",
+      "description": "Builds, cooks, packages, and archives the Win64 Shipping dedicated server target."
+    }
+  ]
+}

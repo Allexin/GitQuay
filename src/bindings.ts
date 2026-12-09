@@ -238,12 +238,38 @@ async launchFileDiff(request: LaunchFileDiffRequest) : Promise<Result<LaunchFile
 }
 },
 /**
- * Reveals a repository-relative file (or its nearest existing ancestor directory) in the OS
- * file manager (Windows Explorer, macOS Finder, Linux `xdg-open`).
+ * Reveals a repository-relative file (or its nearest existing ancestor directory), or an
+ * allowlisted global/project scripts folder, in the OS file manager (Windows Explorer,
+ * macOS Finder, Linux `xdg-open`).
  */
 async revealInExplorer(request: RevealInExplorerRequest) : Promise<Result<null, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("reveal_in_explorer", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Seeds default global scripts if needed and lists manifest-filtered global & project custom
+ * scripts compatible with the project's adapter and current host OS.
+ */
+async listCustomScripts(projectId: string) : Promise<Result<CustomScriptsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_custom_scripts", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Executes a discovered custom script on the project's Exclusive Mutation Lane with
+ * `requiresEditorClosed` enforcement, live `OperationProgressEvent` stdout/stderr streaming,
+ * and targeted Stop cancellation via [`cancel_operation`].
+ */
+async runCustomScript(request: RunCustomScriptRequest) : Promise<Result<RunCustomScriptResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("run_custom_script", { request }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1599,6 +1625,10 @@ export type CreateBranchResult = { projectId: string; branchName: string; oid: s
  */
 warnings: string[] }
 /**
+ * Response returned by [`list_custom_scripts`].
+ */
+export type CustomScriptsResponse = { projectId: string; adapterId: string; platform: string; globalScriptsDir: string; projectScriptsDir: string; scripts: ScriptDescriptor[] }
+/**
  * Request payload for [`delete_local_branch`].
  */
 export type DeleteLocalBranchRequest = { projectId: string; branchName: string;
@@ -2720,6 +2750,26 @@ autoUnlockLfs?: boolean | null }
  */
 export type RevertLocalChangesResult = { projectId: string; revertedTrackedPaths: string[]; deletedUntrackedPaths: string[]; unlockedLfsPaths?: string[]; lfsUnlockWarnings?: AppError[] }
 /**
+ * Request payload for [`run_custom_script`].
+ */
+export type RunCustomScriptRequest = { projectId: string; scriptId: string; operationId?: string | null; args?: string[];
+/**
+ * Must be `true` when the script's current manifest/sidecar metadata specifies `confirm: true`.
+ */
+confirmed?: boolean;
+/**
+ * SHA-256 [`ScriptDescriptor::fingerprint`] displayed in the confirmation dialog; must match
+ * the current on-disk script and metadata whenever `confirm: true`.
+ */
+confirmedFingerprint?: string | null }
+/**
+ * Completed execution summary returned by [`run_custom_script`].
+ *
+ * Live stdout/stderr lines are streamed redacted through [`OperationProgressEvent`]; raw output
+ * buffers are intentionally omitted here so credentials cannot leak over IPC.
+ */
+export type RunCustomScriptResult = { projectId: string; scriptId: string; scriptName: string; operationId: string; runId: string; exitCode: number; succeeded: boolean; durationMs: number }
+/**
  * Request payload for `run_tracker_action`.
  */
 export type RunTaskActionRequest = { projectId: string; actionId: string; task: TaskItem }
@@ -2753,6 +2803,98 @@ proxy?: ProxyConfig | null;
  * - `Some("")`: delete from OS Keyring
  */
 proxyPassword?: string | null }
+/**
+ * Metadata describing a discovered custom script.
+ */
+export type ScriptDescriptor = {
+/**
+ * Stable unique identifier within the discovered list (e.g. `"project:build.ps1"` or
+ * `"global:CompileProjectSource/BuildSolution_Win64Development.bat"`).
+ */
+id: string;
+/**
+ * Human-readable script display name (manifest/sidecar `label` override, or filename stem).
+ */
+name: string;
+/**
+ * Script filename including extension (e.g. `"build.ps1"`).
+ */
+fileName: string;
+/**
+ * Relative path inside the scripts directory normalized with `/`
+ * (e.g. `"CompileProjectSource/BuildSolution_Win64Development.bat"`).
+ */
+relativePath: string;
+/**
+ * Subfolder hierarchy group normalized with `/` (e.g. `"CompileProjectSource"` or
+ * `"Package/Shipping/Win64"`), or `None` for scripts at the root of the scripts directory.
+ */
+group?: string | null;
+/**
+ * Optional human-readable description from `scripts.json` or per-script `<script>.json`.
+ */
+description?: string | null;
+/**
+ * Allowed engine adapters (e.g. `["*"]`, `["unreal"]`, `["generic"]`).
+ */
+adapters: string[];
+/**
+ * Allowed OS platforms (e.g. `["*"]`, `["windows"]`, `["linux", "macos"]`).
+ */
+platforms: string[];
+/**
+ * Whether the UI should prompt for explicit confirmation before executing this script.
+ */
+confirm: boolean;
+/**
+ * Whether execution requires the engine editor to be closed (`EngineAdapter::is_editor_running`).
+ */
+requiresEditorClosed: boolean;
+/**
+ * SHA-256 hex digest binding this script's identity, exact file contents, and resolved
+ * safeguards/metadata so confirmation dialogs can only authorize the version shown to the user.
+ */
+fingerprint?: string;
+/**
+ * Full filesystem path to the script.
+ */
+path: string;
+/**
+ * Whether the script is project-scoped or global.
+ */
+scope: ScriptScope;
+/**
+ * Interpreter kind for this script.
+ */
+kind: ScriptKind }
+/**
+ * Script runtime kind determined from the script's file extension.
+ */
+export type ScriptKind =
+/**
+ * Windows batch script (`.bat`, `.cmd`).
+ */
+"BATCH" |
+/**
+ * Windows PowerShell script (`.ps1`).
+ */
+"POWER_SHELL" |
+/**
+ * POSIX / Unix shell script (`.sh`).
+ */
+"SHELL"
+/**
+ * Scope where a custom script was discovered.
+ */
+export type ScriptScope =
+/**
+ * Discovered in `<ProjectDir>/.gitquay/scripts/`.
+ */
+"PROJECT" |
+/**
+ * Discovered in `<AppDir>/scripts/`.
+ */
+"GLOBAL"
 /**
  * Request payload for non-destructively setting up a `Host` block in `~/.ssh/config`.
  */

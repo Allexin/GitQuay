@@ -21,6 +21,9 @@ const LazyWorldPartitionView = lazy(() =>
 const LazyCloneWizardView = lazy(() =>
   import("./CloneWizardView").then((m) => ({ default: m.CloneWizardView })),
 );
+const LazyScriptsView = lazy(() =>
+  import("./ScriptsView").then((m) => ({ default: m.ScriptsView })),
+);
 const LazySettingsView = lazy(() =>
   import("./SettingsView").then((m) => ({ default: m.SettingsView })),
 );
@@ -34,64 +37,6 @@ function ViewLoadingFallback({ label }: { label: string }) {
     >
       {label}
     </div>
-  );
-}
-
-interface StubPaneProps {
-  view: Exclude<
-    WorkspaceView,
-    | "dashboard"
-    | "changes"
-    | "conflicts"
-    | "branches"
-    | "history"
-    | "world-partition"
-    | "clone"
-    | "settings"
-  >;
-}
-
-function StubPane({ view }: StubPaneProps) {
-  const { t } = useI18n();
-  const { dashboard } = useWorkspace();
-
-  const meta: Record<
-    Exclude<
-      WorkspaceView,
-      | "dashboard"
-      | "changes"
-      | "conflicts"
-      | "branches"
-      | "history"
-      | "world-partition"
-      | "clone"
-      | "settings"
-    >,
-    { title: string; description: string }
-  > = {
-    scripts: { title: t.navScripts, description: t.stubScriptsDescription },
-  };
-
-  const current = meta[view];
-
-  return (
-    <section
-      data-testid={`stub-view-${view}`}
-      className="rounded-xl border border-[var(--gq-border)] bg-[var(--gq-surface)] p-6 space-y-3"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold">{current.title}</h2>
-        <span className="rounded-full bg-[var(--gq-accent-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--gq-accent-text)]">
-          {t.stubComingSoonBadge}
-        </span>
-      </div>
-      <p className="text-sm text-[var(--gq-text-muted)]">{current.description}</p>
-      {dashboard && (
-        <p className="text-xs font-mono text-[var(--gq-text-subtle)]">
-          {dashboard.projectName} · {dashboard.branch.head ?? t.branchDetached}
-        </p>
-      )}
-    </section>
   );
 }
 
@@ -146,13 +91,17 @@ export function SharedViewRouter({ view }: SharedViewRouterProps) {
           <LazyCloneWizardView />
         </Suspense>
       );
+    case "scripts":
+      return (
+        <Suspense fallback={<ViewLoadingFallback label={t.scriptsLoading} />}>
+          <LazyScriptsView key={`scripts-${projectKey}`} />
+        </Suspense>
+      );
     case "settings":
       return (
         <Suspense fallback={<ViewLoadingFallback label={t.loadingMetadata} />}>
           <LazySettingsView />
         </Suspense>
       );
-    default:
-      return <StubPane view={view} />;
   }
 }

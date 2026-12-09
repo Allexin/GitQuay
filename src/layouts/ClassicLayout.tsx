@@ -425,8 +425,10 @@ export function ClassicLayout() {
       data-testid="classic-layout"
       className="h-screen w-screen flex flex-col bg-[var(--gq-bg)] text-[var(--gq-text)] overflow-hidden"
     >
-      {/* Single Compact Top Tab Strip (1 row) */}
-      <header
+      {/* Workspace + Overlay Stage (sits above OperationDrawer so live logs & Stop stay visible) */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {/* Single Compact Top Tab Strip (1 row) */}
+        <header
         data-testid="classic-top-strip"
         className="shrink-0 border-b border-[var(--gq-border)] bg-[var(--gq-surface)]"
       >
@@ -695,6 +697,47 @@ export function ClassicLayout() {
         )}
       </div>
 
+        {/* Focused Overlay Dialog Container for Sub-Views (leaves OperationDrawer unobstructed below) */}
+        {activeView !== "dashboard" && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="classic-overlay-dialog"
+            className="absolute inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3"
+          >
+            <div
+              className={`w-full ${
+                activeView === "changes" ||
+                activeView === "conflicts" ||
+                activeView === "branches" ||
+                activeView === "history"
+                  ? "max-w-6xl"
+                  : "max-w-4xl"
+              } max-h-full rounded-xl border border-[var(--gq-border-strong)] bg-[var(--gq-bg)] shadow-2xl flex flex-col overflow-hidden`}
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-[var(--gq-border)] bg-[var(--gq-surface)] px-4 py-2">
+                <span className="text-sm font-semibold">{overlayTitle}</span>
+                <button
+                  type="button"
+                  disabled={isMcpCommitBlockingDismiss}
+                  onClick={closeOverlayView}
+                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-2.5 py-1 text-xs font-medium cursor-pointer"
+                >
+                  {t.classicCloseDialog}
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                <div className="space-y-2 empty:hidden">
+                  <RecoveryBanner />
+                  <StructuredErrorBannerList />
+                </div>
+                <SharedViewRouter view={activeView} />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Always-Mounted Bottom Console / Status Bar with AIDE-style Version & Update Indicator */}
       <OperationDrawer titleOverride={t.classicConsoleToggle} />
 
@@ -777,46 +820,6 @@ export function ClassicLayout() {
           });
         }}
       />
-
-      {/* Focused Overlay Dialog Container for Sub-Views */}
-      {activeView !== "dashboard" && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          data-testid="classic-overlay-dialog"
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3"
-        >
-          <div
-            className={`w-full ${
-              activeView === "changes" ||
-              activeView === "conflicts" ||
-              activeView === "branches" ||
-              activeView === "history"
-                ? "max-w-6xl"
-                : "max-w-4xl"
-            } max-h-[90vh] rounded-xl border border-[var(--gq-border-strong)] bg-[var(--gq-bg)] shadow-2xl flex flex-col overflow-hidden`}
-          >
-            <div className="flex items-center justify-between gap-3 border-b border-[var(--gq-border)] bg-[var(--gq-surface)] px-4 py-2">
-              <span className="text-sm font-semibold">{overlayTitle}</span>
-              <button
-                type="button"
-                disabled={isMcpCommitBlockingDismiss}
-                onClick={closeOverlayView}
-                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-2.5 py-1 text-xs font-medium cursor-pointer"
-              >
-                {t.classicCloseDialog}
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              <div className="space-y-2 empty:hidden">
-                <RecoveryBanner />
-                <StructuredErrorBannerList />
-              </div>
-              <SharedViewRouter view={activeView} />
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

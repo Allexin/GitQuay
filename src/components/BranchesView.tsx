@@ -1197,7 +1197,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
             className={
               branch.isFavorite
                 ? "px-1 h-5 inline-flex items-center text-amber-500 hover:opacity-80 cursor-pointer"
-                : "px-1 h-5 inline-flex items-center text-[var(--gq-text-subtle)] opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-amber-500 cursor-pointer"
+                : "px-1 h-5 inline-flex items-center text-[var(--gq-text-muted)] opacity-85 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-amber-500 dark:hover:text-amber-400 cursor-pointer"
             }
           >
             {branch.isFavorite ? "★" : "☆"}
@@ -1455,7 +1455,9 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           <span>
             {collapsedSections.favorites ? "▸" : "▾"} {t.branchSectionFavorites}
           </span>
-          <span className="font-mono tabular-nums">{filteredFavorites.length}</span>
+          <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
+            {filteredFavorites.length}
+          </span>
         </button>
         {!collapsedSections.favorites && (
           filteredFavorites.length === 0 ? (
@@ -1482,7 +1484,9 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
               <span>
                 {collapsedSections.myTasks ? "▸" : "▾"} {t.branchSectionMyTasks}
               </span>
-              <span className="font-mono tabular-nums">{filteredTasks.length}</span>
+              <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
+                {filteredTasks.length}
+              </span>
             </button>
             {trackerConfigured && activeProjectId && (
               <button
@@ -1555,7 +1559,9 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           <span>
             {collapsedSections.local ? "▸" : "▾"} {t.branchSectionLocal}
           </span>
-          <span className="font-mono tabular-nums">{filteredLocal.length}</span>
+          <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
+            {filteredLocal.length}
+          </span>
         </button>
         {!collapsedSections.local && (
           filteredLocal.length === 0 ? (
@@ -1580,7 +1586,9 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           <span>
             {collapsedSections.remotes ? "▸" : "▾"} {t.branchSectionRemotes}
           </span>
-          <span className="font-mono tabular-nums">{filteredRemotes.length}</span>
+          <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
+            {filteredRemotes.length}
+          </span>
         </button>
         {!collapsedSections.remotes && (
           filteredRemotes.length === 0 ? (

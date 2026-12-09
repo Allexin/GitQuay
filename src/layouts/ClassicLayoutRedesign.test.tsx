@@ -156,9 +156,10 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
       expect(screen.getByTestId("classic-project-pane")).toBeInTheDocument();
     });
 
-    // Generic repo hides UE Plugin badge and External Assets Viewer
+    // Generic repo hides UE Plugin badge and External Assets Viewer, and spans Review... across 2 columns
     expect(screen.queryByTestId("classic-plugin-badge")).not.toBeInTheDocument();
     expect(screen.queryByTestId("classic-action-external-assets")).not.toBeInTheDocument();
+    expect(screen.getByTestId("classic-action-review").className).toContain("col-span-2");
     expect(screen.queryByTestId("classic-lfs-locks")).not.toBeInTheDocument();
   });
 
@@ -258,6 +259,10 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
     );
     expect(screen.getByTestId("classic-plugin-badge")).toHaveTextContent(MESSAGES.en.pluginConnected);
     expect(screen.getByTestId("classic-action-external-assets")).toBeInTheDocument();
+    expect(screen.getByTestId("classic-action-review").className).not.toContain("col-span-2");
+    expect(screen.getByTestId("classic-branch-upstream").className).toContain(
+      "text-[var(--gq-text-muted)]",
+    );
     expect(screen.getByTestId("classic-lfs-locks")).toBeInTheDocument();
     expect(screen.getByTestId("classic-resolve-conflicts-banner")).toBeInTheDocument();
 

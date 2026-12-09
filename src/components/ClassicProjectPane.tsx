@@ -456,7 +456,10 @@ export function ClassicProjectPane() {
                 />
               )}
               {dashboard.branch.upstream && (
-                <span className="text-[10px] text-[var(--gq-text-subtle)] truncate hidden sm:inline ml-0.5">
+                <span
+                  data-testid="classic-branch-upstream"
+                  className="text-[10px] text-[var(--gq-text-muted)] truncate hidden sm:inline ml-0.5"
+                >
                   → {dashboard.branch.upstream}
                 </span>
               )}
@@ -664,7 +667,9 @@ export function ClassicProjectPane() {
           type="button"
           data-testid="classic-action-review"
           onClick={() => setActiveView("history")}
-          className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate"
+          className={`rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1.5 text-left text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer truncate ${
+            isUnreal ? "" : "sm:col-span-2"
+          }`}
         >
           {t.classicActionReview}
         </button>

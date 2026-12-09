@@ -36,7 +36,8 @@ use crate::workflows::{
     CommitAndPushRequest, CommitAndPushResult, CommitDetailsRequest, CommitDetailsResponse,
     CommitHistoryRequest, CommitHistoryResponse, CommitPrefixSuggestion, CommitRequest,
     CommitResult, ContinueTransactionRequest, CreateBranchRequest, CreateBranchResult,
-    DeleteLocalBranchRequest, DeleteLocalBranchResult, DetectProjectRootsRequest,
+    CustomScriptsResponse, DeleteLocalBranchRequest, DeleteLocalBranchResult,
+    DetectProjectRootsRequest,
     DetectProjectRootsResponse, FileDiffRequest, FileDiffResponse, GenerateSshKeyRequest,
     GenerateSshKeyResult, IntegrateBranchIntoCurrentRequest, IntegrateBranchIntoCurrentResult,
     IntegrateCurrentIntoBranchRequest, IntegrateCurrentIntoBranchResult,
@@ -51,7 +52,8 @@ use crate::workflows::{
     PullFromServerResult, PushUnpushedRequest, PushUnpushedResult, RepoIdentityResponse,
     RepoRemoteUrlResponse, ResetToCommitRequest, ResetToCommitResult,
     ResolveTransactionConflictRequest, RevealInExplorerRequest, RevertLocalChangesRequest,
-    RevertLocalChangesResult, SaveTaskTrackerSettingsRequest, SetupSshConfigRequest,
+    RevertLocalChangesResult, RunCustomScriptRequest, RunCustomScriptResult,
+    SaveTaskTrackerSettingsRequest, SetupSshConfigRequest,
     SetupSshConfigResult, SshKeyDiscoveryResponse, SwitchBranchPreflightRequest,
     SwitchBranchPreflightResult, SwitchBranchRequest, SwitchBranchResult,
     TaskTrackerSettingsResponse, ToggleFavoriteBranchRequest, ToggleFavoriteBranchResult,
@@ -397,8 +399,9 @@ pub async fn launch_file_diff(
     workflows::launch_file_diff(&ctx, &request).await
 }
 
-/// Reveals a repository-relative file (or its nearest existing ancestor directory) in the OS
-/// file manager (Windows Explorer, macOS Finder, Linux `xdg-open`).
+/// Reveals a repository-relative file (or its nearest existing ancestor directory), or an
+/// allowlisted global/project scripts folder, in the OS file manager (Windows Explorer,
+/// macOS Finder, Linux `xdg-open`).
 #[tauri::command]
 #[specta::specta]
 pub async fn reveal_in_explorer(
@@ -408,7 +411,50 @@ pub async fn reveal_in_explorer(
     let ctx = services
         .resolve_workflow_context(&request.project_id)
         .await?;
-    workflows::reveal_local_change_in_explorer(&ctx, &request).await
+    workflows::reveal_in_explorer_with_scripts_support(
+        &ctx,
+        services.config_paths.app_dir(),
+        &request,
+    )
+    .await
+}
+
+/// Seeds default global scripts if needed and lists manifest-filtered global & project custom
+/// scripts compatible with the project's adapter and current host OS.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_custom_scripts(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<CustomScriptsResponse, AppError> {
+    let ctx = services.resolve_workflow_context(&project_id).await?;
+    workflows::list_custom_scripts(&ctx, services.config_paths.app_dir())
+}
+
+/// Executes a discovered custom script on the project's Exclusive Mutation Lane with
+/// `requiresEditorClosed` enforcement, live `OperationProgressEvent` stdout/stderr streaming,
+/// and targeted Stop cancellation via [`cancel_operation`].
+#[tauri::command]
+#[specta::specta]
+pub async fn run_custom_script(
+    request: RunCustomScriptRequest,
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<RunCustomScriptResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    let sink: OperationProgressSink = Arc::new(move |event: OperationProgressEvent| {
+        let _ = event.emit(&app);
+    });
+    workflows::run_custom_script(
+        &ctx,
+        services.config_paths.app_dir(),
+        &request,
+        Some(sink),
+        Some(Arc::clone(&services.operation_registry)),
+    )
+    .await
 }
 
 /// Enumerates all World Partition external assets (`__ExternalActors__` / `__ExternalObjects__`)

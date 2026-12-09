@@ -71,6 +71,24 @@ unsafe impl Send for ProcessTreeGuard {}
 unsafe impl Sync for ProcessTreeGuard {}
 
 impl ProcessTreeGuard {
+    /// Creates an unmanaged guard that does not bind the child to a kill-on-close Job Object
+    /// or process-group teardown on completion (used for detached launcher scripts such as
+    /// `OpenTerminal` whose spawned interactive terminal must outlive the launcher).
+    pub const fn detached() -> Self {
+        #[cfg(windows)]
+        {
+            Self { job: None }
+        }
+        #[cfg(unix)]
+        {
+            Self { pgid: None }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            Self {}
+        }
+    }
+
     /// Assigns a newly spawned (suspended on Windows) child process to a process-tree guard
     /// and resumes its primary thread so execution begins strictly inside the job.
     ///

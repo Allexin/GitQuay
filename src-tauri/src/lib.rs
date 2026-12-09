@@ -110,6 +110,8 @@ impl DesktopServices {
         let initial_tray = load_app_settings(config_paths.app_dir())
             .map(|s| s.tray)
             .unwrap_or_default();
+        // Best-effort non-destructive first-launch seeding of default global custom scripts.
+        let _ = crate::scripts::seed_default_scripts(config_paths.app_dir());
         let services = Self {
             config_paths,
             plugin_service,

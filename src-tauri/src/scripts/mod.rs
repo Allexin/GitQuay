@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use specta::Type;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
@@ -36,14 +37,32 @@ use crate::git::{CancellationToken, TargetPlatform};
 use crate::platform::process_tree::{configure_command, ProcessTreeGuard};
 use crate::project::{MutationContentionPolicy, MutationOperation, ProjectHandle};
 
+pub mod default_scripts;
+pub mod manifest;
+
 #[cfg(test)]
 mod tests;
+
+pub use default_scripts::{
+    bundled_default_manifest, is_bundled_default_script, seed_default_scripts, EmbeddedScriptFile,
+    SeedDefaultScriptsReport, DEFAULT_SCRIPT_FILES,
+};
+use default_scripts::is_bundled_terminal_launcher;
+pub use manifest::{
+    glob_match_path, load_manifest_in_dir, load_sidecar_for_script, normalize_script_relative_path,
+    parse_script_sidecar, parse_scripts_manifest, resolve_script_meta,
+    resolve_script_meta_with_baseline, sidecar_path_for_script, ResolvedScriptMeta, ScriptManifest,
+    ScriptManifestRule, ScriptSidecarMeta, SCRIPTS_MANIFEST_FILENAME, SCRIPTS_MANIFEST_VERSION,
+};
 
 /// Subdirectory under `<AppDir>` containing global custom scripts.
 pub const GLOBAL_SCRIPTS_SUBDIR: &str = "scripts";
 
 /// Relative directory under `<ProjectDir>` containing project-scoped custom scripts.
 pub const PROJECT_SCRIPTS_RELATIVE_DIR: &str = ".gitquay/scripts";
+
+/// Maximum directory recursion depth when scanning custom script folders.
+const MAX_SCRIPT_SCAN_DEPTH: usize = 16;
 
 /// Maximum bytes read into a single emitted line before splitting to avoid unbounded memory growth.
 const MAX_STREAM_LINE_BYTES: usize = 64 * 1024;
@@ -119,12 +138,35 @@ impl ScriptKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptDescriptor {
-    /// Stable unique identifier within the discovered list (e.g. `"project:build.ps1"`).
+    /// Stable unique identifier within the discovered list (e.g. `"project:build.ps1"` or
+    /// `"global:CompileProjectSource/BuildSolution_Win64Development.bat"`).
     pub id: String,
-    /// Human-readable script display name derived from the filename stem.
+    /// Human-readable script display name (manifest/sidecar `label` override, or filename stem).
     pub name: String,
     /// Script filename including extension (e.g. `"build.ps1"`).
     pub file_name: String,
+    /// Relative path inside the scripts directory normalized with `/`
+    /// (e.g. `"CompileProjectSource/BuildSolution_Win64Development.bat"`).
+    pub relative_path: String,
+    /// Subfolder hierarchy group normalized with `/` (e.g. `"CompileProjectSource"` or
+    /// `"Package/Shipping/Win64"`), or `None` for scripts at the root of the scripts directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Optional human-readable description from `scripts.json` or per-script `<script>.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Allowed engine adapters (e.g. `["*"]`, `["unreal"]`, `["generic"]`).
+    pub adapters: Vec<String>,
+    /// Allowed OS platforms (e.g. `["*"]`, `["windows"]`, `["linux", "macos"]`).
+    pub platforms: Vec<String>,
+    /// Whether the UI should prompt for explicit confirmation before executing this script.
+    pub confirm: bool,
+    /// Whether execution requires the engine editor to be closed (`EngineAdapter::is_editor_running`).
+    pub requires_editor_closed: bool,
+    /// SHA-256 hex digest binding this script's identity, exact file contents, and resolved
+    /// safeguards/metadata so confirmation dialogs can only authorize the version shown to the user.
+    #[serde(default)]
+    pub fingerprint: String,
     /// Full filesystem path to the script.
     pub path: String,
     /// Whether the script is project-scoped or global.
@@ -259,159 +301,695 @@ impl ScriptRunResult {
 }
 
 /// Discovers global scripts in `<app_dir>/scripts/` and project scripts in
-/// `<project_dir>/.gitquay/scripts/` for the current host OS.
+/// `<project_dir>/.gitquay/scripts/` for the current host OS (without adapter filtering).
 pub fn discover_scripts(
     app_dir: Option<&Path>,
     project_dir: Option<&Path>,
 ) -> Vec<ScriptDescriptor> {
-    discover_scripts_for_platform(app_dir, project_dir, None, TargetPlatform::current())
+    discover_scripts_filtered(app_dir, project_dir, None, None, TargetPlatform::current())
 }
 
-/// Discovers global and project scripts for a [`ProjectContext`] on the current host OS.
+/// Discovers global and project scripts for a [`ProjectContext`] on the current host OS,
+/// filtered by `project.adapter_id` and the current host platform via `scripts.json` manifests
+/// and optional per-script `<script>.json` sidecars.
 ///
-/// Scans `<app_dir>/scripts/`, `<project.project_path>/.gitquay/scripts/`, and (when the project
-/// lives in a repository subfolder) `<project.repo_path>/.gitquay/scripts/`, deduplicated by path.
+/// Fails closed if any manifest or sidecar cannot be read or parsed (prefer
+/// [`try_discover_scripts_for_context`] when surfacing metadata errors to the user).
 pub fn discover_scripts_for_context(
     app_dir: Option<&Path>,
     project: &ProjectContext,
 ) -> Vec<ScriptDescriptor> {
-    discover_scripts_for_platform(
+    discover_scripts_filtered(
         app_dir,
         Some(&project.project_path),
         Some(&project.repo_path),
+        Some(project.adapter_id.as_str()),
         TargetPlatform::current(),
     )
 }
 
-/// Cross-platform script discovery parameterized by [`TargetPlatform`] for deterministic testing.
+/// Fallible manifest-aware discovery for a [`ProjectContext`] on the current host OS.
+///
+/// Returns a structured [`AppError`] whenever a `scripts.json` manifest or `<script>.json` sidecar
+/// exists but cannot be read, resolves outside its scripts root, or contains malformed JSON.
+pub fn try_discover_scripts_for_context(
+    app_dir: Option<&Path>,
+    project: &ProjectContext,
+) -> Result<Vec<ScriptDescriptor>, AppError> {
+    try_discover_scripts_filtered(
+        app_dir,
+        Some(&project.project_path),
+        Some(&project.repo_path),
+        Some(project.adapter_id.as_str()),
+        TargetPlatform::current(),
+    )
+}
+
+/// Cross-platform script discovery parameterized by [`TargetPlatform`] for deterministic testing
+/// (without adapter filtering).
 pub fn discover_scripts_for_platform(
     app_dir: Option<&Path>,
     project_dir: Option<&Path>,
     repo_dir: Option<&Path>,
     platform: TargetPlatform,
 ) -> Vec<ScriptDescriptor> {
+    discover_scripts_filtered(app_dir, project_dir, repo_dir, None, platform)
+}
+
+/// Cross-platform, manifest-aware script discovery filtered by optional `adapter_id` and
+/// [`TargetPlatform`].
+///
+/// Fails closed on malformed/unreadable manifests or sidecars (skipping affected scripts/folders
+/// so safeguards are never silently stripped). Use [`try_discover_scripts_filtered`] when errors
+/// should be surfaced to the caller.
+pub fn discover_scripts_filtered(
+    app_dir: Option<&Path>,
+    project_dir: Option<&Path>,
+    repo_dir: Option<&Path>,
+    adapter_id: Option<&str>,
+    platform: TargetPlatform,
+) -> Vec<ScriptDescriptor> {
+    discover_scripts_internal(app_dir, project_dir, repo_dir, adapter_id, platform, false)
+        .unwrap_or_default()
+}
+
+/// Fallible cross-platform, manifest-aware script discovery filtered by optional `adapter_id` and
+/// [`TargetPlatform`].
+///
+/// Rejects symlinks/junctions whose canonical paths escape their scripts root and returns a
+/// structured [`AppError`] on unreadable or malformed `scripts.json` / `<script>.json` metadata.
+pub fn try_discover_scripts_filtered(
+    app_dir: Option<&Path>,
+    project_dir: Option<&Path>,
+    repo_dir: Option<&Path>,
+    adapter_id: Option<&str>,
+    platform: TargetPlatform,
+) -> Result<Vec<ScriptDescriptor>, AppError> {
+    discover_scripts_internal(app_dir, project_dir, repo_dir, adapter_id, platform, true)
+}
+
+fn discover_scripts_internal(
+    app_dir: Option<&Path>,
+    project_dir: Option<&Path>,
+    repo_dir: Option<&Path>,
+    adapter_id: Option<&str>,
+    platform: TargetPlatform,
+    strict_metadata: bool,
+) -> Result<Vec<ScriptDescriptor>, AppError> {
     let mut results = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
 
-    // 1. Project scripts: `<ProjectDir>/.gitquay/scripts/` (plus `<RepoDir>/.gitquay/scripts/` if distinct).
+    // Determine whether `repo_dir` is distinct from `project_dir` (subfolder project).
+    let distinct_repo_dir = match (project_dir, repo_dir) {
+        (Some(proj), Some(repo)) => canonical_path_key(proj) != canonical_path_key(repo),
+        (None, Some(_)) => true,
+        (_, None) => false,
+    };
+
+    // 1. Project scripts: `<ProjectDir>/.gitquay/scripts/` (`project:` prefix)
+    //    and (when project lives in a repo subfolder) `<RepoDir>/.gitquay/scripts/` (`repo:` prefix).
     if let Some(proj) = project_dir {
-        let dir = proj.join(".gitquay").join("scripts");
         collect_scripts_in_dir(
-            &dir,
+            proj,
+            &[".gitquay", "scripts"],
             ScriptScope::Project,
+            ScriptScope::Project.id_prefix(),
+            adapter_id,
             platform,
+            strict_metadata,
             &mut seen_paths,
             &mut seen_ids,
             &mut results,
-        );
+        )?;
     }
-    if let Some(repo) = repo_dir {
-        let dir = repo.join(".gitquay").join("scripts");
-        collect_scripts_in_dir(
-            &dir,
-            ScriptScope::Project,
-            platform,
-            &mut seen_paths,
-            &mut seen_ids,
-            &mut results,
-        );
+    if distinct_repo_dir {
+        if let Some(repo) = repo_dir {
+            let prefix = if project_dir.is_some() {
+                "repo"
+            } else {
+                ScriptScope::Project.id_prefix()
+            };
+            collect_scripts_in_dir(
+                repo,
+                &[".gitquay", "scripts"],
+                ScriptScope::Project,
+                prefix,
+                adapter_id,
+                platform,
+                strict_metadata,
+                &mut seen_paths,
+                &mut seen_ids,
+                &mut results,
+            )?;
+        }
     }
 
-    // 2. Global scripts: `<AppDir>/scripts/`.
+    // 2. Global scripts: `<AppDir>/scripts/` (`global:` prefix).
     if let Some(app) = app_dir {
-        let dir = app.join(GLOBAL_SCRIPTS_SUBDIR);
         collect_scripts_in_dir(
-            &dir,
+            app,
+            &[GLOBAL_SCRIPTS_SUBDIR],
             ScriptScope::Global,
+            ScriptScope::Global.id_prefix(),
+            adapter_id,
             platform,
+            strict_metadata,
             &mut seen_paths,
             &mut seen_ids,
             &mut results,
-        );
+        )?;
     }
 
     results.sort_by(|a, b| {
         a.scope
             .cmp(&b.scope)
+            .then_with(|| {
+                let ag = a.group.as_deref().map(str::to_ascii_lowercase);
+                let bg = b.group.as_deref().map(str::to_ascii_lowercase);
+                ag.cmp(&bg)
+            })
             .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
             .then_with(|| {
-                a.file_name
+                a.relative_path
                     .to_ascii_lowercase()
-                    .cmp(&b.file_name.to_ascii_lowercase())
+                    .cmp(&b.relative_path.to_ascii_lowercase())
             })
             .then_with(|| a.path.cmp(&b.path))
     });
 
-    results
+    Ok(results)
 }
 
+/// Validates that a scripts root constructed by appending `sub_segments` (e.g. `[".gitquay", "scripts"]`
+/// or `["scripts"]`) under `owner_dir` exists as real, non-symlink directories whose canonical paths
+/// stay strictly within `owner_dir`.
+///
+/// Returns `Ok(None)` when `owner_dir` or any intermediate directory does not exist yet,
+/// `Ok(Some((root_dir, canonical_root)))` when valid, or `Err(AppError)` if any segment is a
+/// symlink/junction or resolves outside `owner_dir`.
+pub(crate) fn validate_scripts_root_within_owner(
+    owner_dir: &Path,
+    sub_segments: &[&str],
+    stage: &str,
+) -> Result<Option<(PathBuf, PathBuf)>, AppError> {
+    if !owner_dir.is_dir() {
+        return Ok(None);
+    }
+    let canonical_owner = fs::canonicalize(owner_dir).map_err(|err| {
+        AppError::io(
+            stage,
+            format!(
+                "Failed to canonicalize owning directory '{}': {err}",
+                owner_dir.display()
+            ),
+            Some(owner_dir.display().to_string()),
+        )
+    })?;
+
+    let mut current = owner_dir.to_path_buf();
+    for segment in sub_segments {
+        current.push(segment);
+        let meta = match fs::symlink_metadata(&current) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(AppError::io(
+                    stage,
+                    format!("Failed to inspect scripts directory '{}': {err}", current.display()),
+                    Some(current.display().to_string()),
+                ));
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(AppError::invalid_input(
+                stage,
+                format!(
+                    "Scripts directory '{}' must not be a symbolic link or junction.",
+                    current.display()
+                ),
+            )
+            .with_technical(TechnicalDetails::new().with_file_path(current.display().to_string())));
+        }
+        let canon_cur = fs::canonicalize(&current).map_err(|err| {
+            AppError::io(
+                stage,
+                format!(
+                    "Failed to canonicalize scripts directory '{}': {err}",
+                    current.display()
+                ),
+                Some(current.display().to_string()),
+            )
+        })?;
+        if !canon_cur.starts_with(&canonical_owner) {
+            return Err(AppError::invalid_input(
+                stage,
+                format!(
+                    "Scripts directory '{}' resolves outside its owning directory '{}'.",
+                    current.display(),
+                    owner_dir.display()
+                ),
+            )
+            .with_technical(TechnicalDetails::new().with_file_path(current.display().to_string())));
+        }
+    }
+
+    let canonical_root = fs::canonicalize(&current).map_err(|err| {
+        AppError::io(
+            stage,
+            format!(
+                "Failed to canonicalize scripts root '{}': {err}",
+                current.display()
+            ),
+            Some(current.display().to_string()),
+        )
+    })?;
+    if !canonical_root.starts_with(&canonical_owner) {
+        return Err(AppError::invalid_input(
+            stage,
+            format!(
+                "Scripts root '{}' resolves outside its owning directory '{}'.",
+                current.display(),
+                owner_dir.display()
+            ),
+        )
+        .with_technical(TechnicalDetails::new().with_file_path(current.display().to_string())));
+    }
+
+    Ok(Some((current, canonical_root)))
+}
+
+/// Verifies that `candidate` is not a symlink/junction and its canonical path resides strictly
+/// within `canonical_root`.
+pub(crate) fn canonical_path_within_root(canonical_root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let meta = fs::symlink_metadata(candidate).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    let resolved = fs::canonicalize(candidate).ok()?;
+    if resolved.starts_with(canonical_root) {
+        Some(resolved)
+    } else {
+        None
+    }
+}
+
+/// Verifies at execution time that `script_path` resides under one of the allowed `(owner_dir, sub_segments)`
+/// scripts roots with zero symlinks/junctions on either the scripts root itself OR any path component
+/// down to the script file.
+pub(crate) fn ensure_script_within_owned_roots(
+    script_path: &Path,
+    allowed_owned_roots: &[(PathBuf, &[&str])],
+) -> Result<PathBuf, AppError> {
+    let leaf_meta = fs::symlink_metadata(script_path).map_err(|err| {
+        AppError::io(
+            "scripts.run.path_escape",
+            format!("Custom script '{}' could not be inspected: {err}", script_path.display()),
+            Some(script_path.display().to_string()),
+        )
+    })?;
+    if leaf_meta.file_type().is_symlink() || !leaf_meta.file_type().is_file() {
+        return Err(AppError::invalid_input(
+            "scripts.run.path_escape",
+            format!(
+                "Custom script '{}' must be a regular file and not a symbolic link.",
+                script_path.display()
+            ),
+        )
+        .with_technical(TechnicalDetails::new().with_file_path(script_path.display().to_string())));
+    }
+
+    let resolved_script = fs::canonicalize(script_path).map_err(|err| {
+        AppError::io(
+            "scripts.run.path_escape",
+            format!("Custom script '{}' could not be resolved: {err}", script_path.display()),
+            Some(script_path.display().to_string()),
+        )
+    })?;
+
+    for (owner_dir, sub_segments) in allowed_owned_roots {
+        let Ok(Some((root_dir, canon_root))) = validate_scripts_root_within_owner(
+            owner_dir,
+            sub_segments,
+            "scripts.run.path_escape",
+        ) else {
+            continue;
+        };
+
+        if !resolved_script.starts_with(&canon_root) {
+            continue;
+        }
+
+        // Verify every intermediate component from `root_dir` down to `script_path` is a real
+        // non-symlink path (rejecting both external escapes and in-root symlink/junction aliases).
+        let rel = if let Ok(r) = script_path.strip_prefix(&root_dir) {
+            r.to_path_buf()
+        } else if let Ok(r) = resolved_script.strip_prefix(&canon_root) {
+            r.to_path_buf()
+        } else {
+            continue;
+        };
+
+        let mut cursor = root_dir.clone();
+        let mut all_real = true;
+        for comp in rel.components() {
+            match comp {
+                std::path::Component::Normal(part) => {
+                    cursor.push(part);
+                    match fs::symlink_metadata(&cursor) {
+                        Ok(m) if !m.file_type().is_symlink() => {}
+                        _ => {
+                            all_real = false;
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    all_real = false;
+                    break;
+                }
+            }
+        }
+
+        if all_real {
+            if let Ok(canon_cursor) = fs::canonicalize(&cursor) {
+                if canon_cursor == resolved_script && canon_cursor.starts_with(&canon_root) {
+                    return Ok(resolved_script);
+                }
+            }
+        }
+    }
+
+    Err(AppError::invalid_input(
+        "scripts.run.path_escape",
+        format!(
+            "Custom script '{}' resolves outside its allowed scripts directory or traverses a symbolic link.",
+            script_path.display()
+        ),
+    )
+    .with_technical(TechnicalDetails::new().with_file_path(script_path.display().to_string())))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect_scripts_in_dir(
-    dir: &Path,
+    owner_dir: &Path,
+    sub_segments: &[&str],
     scope: ScriptScope,
+    id_prefix: &str,
+    adapter_id: Option<&str>,
     platform: TargetPlatform,
+    strict_metadata: bool,
     seen_paths: &mut HashSet<String>,
     seen_ids: &mut HashSet<String>,
     out: &mut Vec<ScriptDescriptor>,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+) -> Result<(), AppError> {
+    let (root_dir, canonical_root) =
+        match validate_scripts_root_within_owner(owner_dir, sub_segments, "scripts.root.path_escape")
+        {
+            Ok(Some(pair)) => pair,
+            Ok(None) => return Ok(()),
+            Err(err) => {
+                if strict_metadata {
+                    return Err(err);
+                }
+                return Ok(());
+            }
+        };
+
+    let manifest = match load_manifest_in_dir(&root_dir) {
+        Ok(m) => m,
+        Err(err) => {
+            if strict_metadata {
+                return Err(err);
+            }
+            // Fail closed in non-fallible discovery: never emit scripts when manifest is corrupt.
+            return Ok(());
+        }
     };
 
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-        .collect();
-    files.sort();
+    let bundled_baseline = (scope == ScriptScope::Global).then(bundled_default_manifest);
+    let case_insensitive = matches!(platform, TargetPlatform::Windows);
+    let mut visited_dirs: HashSet<String> = HashSet::new();
+    visited_dirs.insert(canonical_path_key(&canonical_root));
 
-    for path in files {
+    collect_scripts_recursive(
+        &root_dir,
+        &canonical_root,
+        &root_dir,
+        0,
+        scope,
+        id_prefix,
+        adapter_id,
+        platform,
+        case_insensitive,
+        strict_metadata,
+        bundled_baseline.as_ref(),
+        manifest.as_ref(),
+        &mut visited_dirs,
+        seen_paths,
+        seen_ids,
+        out,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_scripts_recursive(
+    root_dir: &Path,
+    canonical_root: &Path,
+    current_dir: &Path,
+    depth: usize,
+    scope: ScriptScope,
+    id_prefix: &str,
+    adapter_id: Option<&str>,
+    platform: TargetPlatform,
+    case_insensitive: bool,
+    strict_metadata: bool,
+    bundled_baseline: Option<&ScriptManifest>,
+    manifest: Option<&ScriptManifest>,
+    visited_dirs: &mut HashSet<String>,
+    seen_paths: &mut HashSet<String>,
+    seen_ids: &mut HashSet<String>,
+    out: &mut Vec<ScriptDescriptor>,
+) -> Result<(), AppError> {
+    if depth > MAX_SCRIPT_SCAN_DEPTH {
+        return Ok(());
+    }
+    let Ok(entries) = fs::read_dir(current_dir) else {
+        return Ok(());
+    };
+
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+
+    for path in paths {
         let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        // Skip hidden dotfiles (e.g., `.DS_Store`, `.swap.sh`).
+        // Skip hidden dotfiles and hidden directories (e.g., `.DS_Store`, `.swap.sh`, `.git`).
         if file_name.starts_with('.') {
             continue;
         }
+
+        // Inspect without following links: reject ALL symlinks/junctions (both out-of-root escapes
+        // and in-root aliases that could strip manifest/sidecar safeguards or shadow guarded scripts).
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+
+        if meta.file_type().is_dir() {
+            let Some(canon_dir) = canonical_path_within_root(canonical_root, &path) else {
+                continue;
+            };
+            let dir_key = canonical_path_key(&canon_dir);
+            if visited_dirs.insert(dir_key) {
+                collect_scripts_recursive(
+                    root_dir,
+                    canonical_root,
+                    &path,
+                    depth + 1,
+                    scope,
+                    id_prefix,
+                    adapter_id,
+                    platform,
+                    case_insensitive,
+                    strict_metadata,
+                    bundled_baseline,
+                    manifest,
+                    visited_dirs,
+                    seen_paths,
+                    seen_ids,
+                    out,
+                )?;
+            }
+            continue;
+        }
+
+        if !meta.file_type().is_file() {
+            continue;
+        }
+
         let Some(kind) = ScriptKind::from_path_for_platform(&path, platform) else {
             continue;
         };
 
-        let dedup_key = canonical_path_key(&path);
+        let Some(canon_file) = canonical_path_within_root(canonical_root, &path) else {
+            continue;
+        };
+
+        let dedup_key = canonical_path_key(&canon_file);
         if !seen_paths.insert(dedup_key) {
             continue;
         }
 
-        let name = path
+        let rel_path = path
+            .strip_prefix(root_dir)
+            .ok()
+            .map(|p| normalize_script_relative_path(&p.to_string_lossy()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| file_name.to_string());
+
+        let sidecar = match load_sidecar_for_script(&path, Some(canonical_root)) {
+            Ok(meta) => meta,
+            Err(err) => {
+                if strict_metadata {
+                    return Err(err);
+                }
+                // Fail closed in non-fallible discovery: exclude scripts with corrupt sidecars.
+                continue;
+            }
+        };
+
+        let baseline = bundled_baseline
+            .filter(|_| is_bundled_default_script(&rel_path, case_insensitive));
+        let resolved = resolve_script_meta_with_baseline(
+            &rel_path,
+            baseline,
+            manifest,
+            sidecar.as_ref(),
+            case_insensitive,
+        );
+
+        if !resolved.matches_platform(platform) || !resolved.matches_adapter(adapter_id) {
+            continue;
+        }
+
+        let group = rel_path
+            .rsplit_once('/')
+            .map(|(dir_part, _)| dir_part.to_string())
+            .filter(|s| !s.is_empty());
+
+        let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(file_name)
             .to_string();
+        let name = resolved.label.unwrap_or(stem);
 
-        let base_id = format!("{}:{file_name}", scope.id_prefix());
-        let id = if seen_ids.insert(base_id.clone()) {
-            base_id
-        } else {
-            let mut suffix = 2usize;
-            loop {
-                let candidate = format!("{}:{file_name}#{suffix}", scope.id_prefix());
-                if seen_ids.insert(candidate.clone()) {
-                    break candidate;
+        let id = format!("{id_prefix}:{rel_path}");
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+
+        let file_bytes = match fs::read(&canon_file) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                if strict_metadata {
+                    return Err(AppError::io(
+                        "scripts.read",
+                        format!("Failed to read custom script '{}': {err}", path.display()),
+                        Some(path.display().to_string()),
+                    ));
                 }
-                suffix += 1;
+                continue;
             }
         };
+
+        let fingerprint = compute_script_fingerprint(
+            &id,
+            &rel_path,
+            &file_bytes,
+            &name,
+            resolved.description.as_deref(),
+            resolved.confirm,
+            resolved.requires_editor_closed,
+            &resolved.adapters,
+            &resolved.platforms,
+        );
 
         out.push(ScriptDescriptor {
             id,
             name,
             file_name: file_name.to_string(),
+            relative_path: rel_path,
+            group,
+            description: resolved.description,
+            adapters: resolved.adapters,
+            platforms: resolved.platforms,
+            confirm: resolved.confirm,
+            requires_editor_closed: resolved.requires_editor_closed,
+            fingerprint,
             path: path.display().to_string(),
             scope,
             kind,
         });
     }
+
+    Ok(())
+}
+
+/// Computes a deterministic SHA-256 hex fingerprint over a script's identity, exact file bytes,
+/// and resolved metadata/safeguards so explicit user confirmation is bound strictly to what was
+/// displayed in the confirmation dialog.
+#[allow(clippy::too_many_arguments)]
+fn compute_script_fingerprint(
+    id: &str,
+    relative_path: &str,
+    file_bytes: &[u8],
+    name: &str,
+    description: Option<&str>,
+    confirm: bool,
+    requires_editor_closed: bool,
+    adapters: &[String],
+    platforms: &[String],
+) -> String {
+    fn feed_bytes(hasher: &mut Sha256, tag: &[u8], data: &[u8]) {
+        hasher.update(tag);
+        hasher.update((data.len() as u64).to_le_bytes());
+        hasher.update(data);
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"gitquay:script-fingerprint:v1\0");
+    feed_bytes(&mut hasher, b"id:", id.as_bytes());
+    feed_bytes(&mut hasher, b"rel:", relative_path.as_bytes());
+    feed_bytes(&mut hasher, b"bytes:", file_bytes);
+    feed_bytes(&mut hasher, b"name:", name.as_bytes());
+    feed_bytes(
+        &mut hasher,
+        b"desc:",
+        description.unwrap_or_default().as_bytes(),
+    );
+    hasher.update([u8::from(confirm), u8::from(requires_editor_closed)]);
+    hasher.update((adapters.len() as u64).to_le_bytes());
+    for a in adapters {
+        feed_bytes(&mut hasher, b"adapter:", a.as_bytes());
+    }
+    hasher.update((platforms.len() as u64).to_le_bytes());
+    for p in platforms {
+        feed_bytes(&mut hasher, b"platform:", p.as_bytes());
+    }
+
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 fn canonical_path_key(path: &Path) -> String {
@@ -765,7 +1343,11 @@ impl ScriptRunner {
             cmd.env(k, v);
         }
 
-        configure_command(&mut cmd, true);
+        // Only the two bundled global terminal launchers (`OpenTerminal.bat` / `OpenTerminal.sh`)
+        // run detached from the kill-on-close process-tree guard; all custom scripts keep full
+        // process-tree cancellation so Stop always terminates compilers and child processes.
+        let detached = is_bundled_terminal_launcher(&request.script);
+        configure_command(&mut cmd, !detached);
 
         let started_at = Instant::now();
         let mut child = cmd.spawn().map_err(|err| {
@@ -786,22 +1368,26 @@ impl ScriptRunner {
             )
         })?;
 
-        let tree_guard = ProcessTreeGuard::attach_and_resume(&mut child).map_err(|reason| {
-            AppError::new(
-                ErrorCategory::Platform,
-                "scripts.spawn",
-                "Failed to Initialize Script Process Guard",
-                format!(
-                    "Could not attach process-tree guard for custom script '{}': {reason}",
-                    request.script.name
-                ),
-                TechnicalDetails::new()
-                    .with_command(&command_display)
-                    .with_file_path(&request.script.path),
-                vec![RecoveryAction::Retry, RecoveryAction::CopyDiagnosticBundle],
-                true,
-            )
-        })?;
+        let tree_guard = if detached {
+            ProcessTreeGuard::detached()
+        } else {
+            ProcessTreeGuard::attach_and_resume(&mut child).map_err(|reason| {
+                AppError::new(
+                    ErrorCategory::Platform,
+                    "scripts.spawn",
+                    "Failed to Initialize Script Process Guard",
+                    format!(
+                        "Could not attach process-tree guard for custom script '{}': {reason}",
+                        request.script.name
+                    ),
+                    TechnicalDetails::new()
+                        .with_command(&command_display)
+                        .with_file_path(&request.script.path),
+                    vec![RecoveryAction::Retry, RecoveryAction::CopyDiagnosticBundle],
+                    true,
+                )
+            })?
+        };
 
         let stdout_pipe = child.stdout.take().ok_or_else(|| {
             AppError::internal("scripts.spawn", "Custom script stdout pipe was unavailable.")
@@ -944,7 +1530,7 @@ impl ScriptRunner {
 
 /// Links an optional caller cancellation token with a project shutdown token into a single
 /// combined token, automatically aborting the background forwarder task on drop.
-fn link_cancellation_tokens(
+pub(crate) fn link_cancellation_tokens(
     caller: Option<CancellationToken>,
     shutdown: CancellationToken,
 ) -> (CancellationToken, AbortOnDrop) {
@@ -975,7 +1561,7 @@ fn link_cancellation_tokens(
     (combined, AbortOnDrop(handle))
 }
 
-struct AbortOnDrop(JoinHandle<()>);
+pub(crate) struct AbortOnDrop(JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

@@ -1035,6 +1035,34 @@ export interface Messages {
   branchesWorkflowIntegrateIntoPrompt: string;
   branchesWorkflowIntegrateCurrentPrompt: string;
   branchesWorkflowDiffPrompt: string;
+
+  // Custom Scripts View
+  scriptsLoading: string;
+  scriptsSubtitle: string;
+  scriptsSearchPlaceholder: string;
+  scriptsRefresh: string;
+  scriptsOpenGlobalFolder: string;
+  scriptsOpenProjectFolder: string;
+  scriptsOpenFolder: string;
+  scriptsGlobalSectionTitle: string;
+  scriptsProjectSectionTitle: string;
+  scriptsRootGroupLabel: string;
+  scriptsEmptyGlobal: string;
+  scriptsEmptyProject: string;
+  scriptsNoSearchMatches: string;
+  scriptsNoProjectSelected: string;
+  scriptsRunButton: string;
+  scriptsRunningButton: string;
+  scriptsBadgeConfirm: string;
+  scriptsBadgeRequiresEditorClosed: string;
+  scriptsConfirmTitle: string;
+  scriptsConfirmBody: string;
+  scriptsConfirmEditorGuardNote: string;
+  scriptsConfirmSubmit: string;
+  scriptsConfirmCancel: string;
+  scriptsHintTitle: string;
+  scriptsHintBody: string;
+  scriptsHintManifestExample: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -2144,6 +2172,39 @@ export const MESSAGES: Record<Locale, Messages> = {
       "Select a target branch to integrate '{current}' into.",
     branchesWorkflowDiffPrompt:
       "Select a branch to compare against '{current}'.",
+
+    // Custom Scripts View
+    scriptsLoading: "Loading custom scripts...",
+    scriptsSubtitle:
+      "Run global or project-scoped automation scripts filtered for the active engine adapter and OS.",
+    scriptsSearchPlaceholder: "Filter scripts by name, folder, or description...",
+    scriptsRefresh: "Refresh",
+    scriptsOpenGlobalFolder: "Open Global Folder",
+    scriptsOpenProjectFolder: "Open Project Folder",
+    scriptsOpenFolder: "Open Scripts Folder",
+    scriptsGlobalSectionTitle: "Global Scripts",
+    scriptsProjectSectionTitle: "Project Scripts",
+    scriptsRootGroupLabel: "General",
+    scriptsEmptyGlobal: "No compatible global scripts were found for this project and OS.",
+    scriptsEmptyProject:
+      "No project scripts found yet. Add scripts inside <Project>/.gitquay/scripts/.",
+    scriptsNoSearchMatches: "No scripts match the current filter.",
+    scriptsNoProjectSelected: "Select a project to view and run its compatible custom scripts.",
+    scriptsRunButton: "Run",
+    scriptsRunningButton: "Running...",
+    scriptsBadgeConfirm: "Confirm",
+    scriptsBadgeRequiresEditorClosed: "Editor closed",
+    scriptsConfirmTitle: "Confirm Script Execution",
+    scriptsConfirmBody: "Are you sure you want to run '{name}' on '{project}'?",
+    scriptsConfirmEditorGuardNote:
+      "This script requires the engine editor to be closed before running.",
+    scriptsConfirmSubmit: "Run Script",
+    scriptsConfirmCancel: "Cancel",
+    scriptsHintTitle: "Adding Custom Scripts & Manifest Rules",
+    scriptsHintBody:
+      "Place project-specific scripts in <Project>/.gitquay/scripts/ or shared scripts in the global scripts folder. Use scripts.json (or a <script>.json sidecar) to filter by adapters, platforms, confirmation prompts, and editor-closed guards. Standardized GITQUAY_* variables are injected automatically.",
+    scriptsHintManifestExample:
+      '{"version":1,"rules":[{"match":"Tools/**","adapters":["unreal"],"platforms":["windows"],"confirm":true,"requiresEditorClosed":true}]}',
   },
   ru: {
     appName: "GitQuay",
@@ -3258,5 +3319,38 @@ export const MESSAGES: Record<Locale, Messages> = {
       "Выберите целевую ветку, в которую интегрировать «{current}».",
     branchesWorkflowDiffPrompt:
       "Выберите ветку для сравнения с «{current}».",
+
+    // Custom Scripts View
+    scriptsLoading: "Загрузка пользовательских скриптов...",
+    scriptsSubtitle:
+      "Запуск глобальных и проектных скриптов автоматизации с фильтрацией по адаптеру движка и ОС.",
+    scriptsSearchPlaceholder: "Фильтр скриптов по названию, папке или описанию...",
+    scriptsRefresh: "Обновить",
+    scriptsOpenGlobalFolder: "Папка глобальных",
+    scriptsOpenProjectFolder: "Папка проекта",
+    scriptsOpenFolder: "Открыть папку скриптов",
+    scriptsGlobalSectionTitle: "Глобальные скрипты",
+    scriptsProjectSectionTitle: "Скрипты проекта",
+    scriptsRootGroupLabel: "Общие",
+    scriptsEmptyGlobal: "Совместимые глобальные скрипты для этого проекта и ОС не найдены.",
+    scriptsEmptyProject:
+      "Скрипты проекта пока не добавлены. Разместите их в <Проект>/.gitquay/scripts/.",
+    scriptsNoSearchMatches: "Нет скриптов, соответствующих фильтру.",
+    scriptsNoProjectSelected: "Выберите проект для просмотра и запуска пользовательских скриптов.",
+    scriptsRunButton: "Запустить",
+    scriptsRunningButton: "Выполняется...",
+    scriptsBadgeConfirm: "Подтверждение",
+    scriptsBadgeRequiresEditorClosed: "Закрыть редактор",
+    scriptsConfirmTitle: "Подтверждение запуска скрипта",
+    scriptsConfirmBody: "Вы уверены, что хотите запустить «{name}» для проекта «{project}»?",
+    scriptsConfirmEditorGuardNote:
+      "Перед запуском этого скрипта редактор движка должен быть закрыт.",
+    scriptsConfirmSubmit: "Запустить скрипт",
+    scriptsConfirmCancel: "Отмена",
+    scriptsHintTitle: "Добавление скриптов и правила манифеста",
+    scriptsHintBody:
+      "Размещайте скрипты проекта в <Проект>/.gitquay/scripts/, а общие — в глобальной папке скриптов. Файл scripts.json (или <скрипт>.json рядом со скриптом) задаёт фильтрацию по adapters, platforms, подтверждению запуска и проверке закрытия редактора. Переменные GITQUAY_* передаются автоматически.",
+    scriptsHintManifestExample:
+      '{"version":1,"rules":[{"match":"Tools/**","adapters":["unreal"],"platforms":["windows"],"confirm":true,"requiresEditorClosed":true}]}',
   },
 };
