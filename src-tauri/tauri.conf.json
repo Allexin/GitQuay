@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "GitQuay",
-  "version": "0.1.0-qa.4",
+  "version": "0.1.0-qa.5",
   "identifier": "com.gitquay.app",
   "build": {
     "beforeDevCommand": "pnpm dev",

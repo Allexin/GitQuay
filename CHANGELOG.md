@@ -2,6 +2,10 @@
 
 All notable changes to GitQuay are documented in this file.
 
+## [v0.1.0-qa.5] - 2026-12-09 (QA)
+
+- Fix Windows CI hover reveal for branch Switch button (9359048)
+
 ## [v0.1.0-qa.4] - 2026-12-09 (QA)
 
 - Implement manifest-filtered Custom Scripts, default DGS scripts seeding, ScriptsView UI, and Classic polish (45e1bc9)

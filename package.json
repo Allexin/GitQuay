@@ -1,7 +1,7 @@
 {
   "name": "gitquay",
   "private": true,
-  "version": "0.1.0-qa.4",
+  "version": "0.1.0-qa.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
