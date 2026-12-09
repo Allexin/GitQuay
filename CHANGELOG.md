@@ -2,6 +2,10 @@
 
 All notable changes to GitQuay are documented in this file.
 
+## [v0.1.0-qa.6] - 2026-12-09 (QA)
+
+- Release v0.1.0-qa.6
+
 ## [v0.1.0-qa.5] - 2026-12-09 (QA)
 
 - Fix Windows CI hover reveal for branch Switch button (9359048)
