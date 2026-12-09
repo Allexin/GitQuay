@@ -1,0 +1,43 @@
+{
+  "projectType": "npm",
+  "buttons": [
+    {
+      "id": "deploy-qa",
+      "icon": "🧪",
+      "tooltip": "Deploy to QA channel — computes next QA prerelease version, bumps manifests & CHANGELOG, tags, pushes, and triggers QA GitHub Release",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File aide/scripts/deploy.ps1 -Channel qa",
+      "cwd": "${projectRoot}",
+      "sound": true,
+      "channels": {
+        "stdout": {
+          "name": "Deploy QA",
+          "flash": true
+        },
+        "stderr": {
+          "name": "Deploy QA Errors",
+          "attention": true,
+          "flash": true
+        }
+      }
+    },
+    {
+      "id": "deploy-stable",
+      "icon": "🚀",
+      "tooltip": "Deploy to Stable channel — computes next Stable version, bumps manifests & CHANGELOG, tags, pushes, and triggers Stable GitHub Release",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File aide/scripts/deploy.ps1 -Channel stable",
+      "cwd": "${projectRoot}",
+      "sound": true,
+      "channels": {
+        "stdout": {
+          "name": "Deploy Stable",
+          "flash": true
+        },
+        "stderr": {
+          "name": "Deploy Stable Errors",
+          "attention": true,
+          "flash": true
+        }
+      }
+    }
+  ]
+}

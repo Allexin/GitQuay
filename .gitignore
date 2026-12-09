@@ -1,5 +1,6 @@
 # AIDE local state
 .aide/
+aide/plans/
 
 # Node / Frontend
 node_modules/
