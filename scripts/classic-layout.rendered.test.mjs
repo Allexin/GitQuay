@@ -68,6 +68,16 @@ async function waitForHttpOk(url, timeoutMs = 20000) {
   throw new Error(`Timed out waiting for ${url}: ${String(lastErr)}`);
 }
 
+async function pollUntil(readValue, predicate, timeoutMs = 2000, intervalMs = 40) {
+  const deadline = Date.now() + timeoutMs;
+  let lastValue = await readValue();
+  while (!predicate(lastValue) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, intervalMs));
+    lastValue = await readValue();
+  }
+  return lastValue;
+}
+
 class CdpClient {
   constructor(ws) {
     this.ws = ws;
@@ -211,6 +221,7 @@ describe.runIf(Boolean(chromiumExe))("Classic Layout rendered 1280x820 browser v
         "--disable-gpu",
         "--no-first-run",
         "--no-default-browser-check",
+        "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
         `--remote-debugging-port=${cdpPort}`,
         `--user-data-dir=${userDataDir}`,
         `--window-size=${VIEWPORT.width},${VIEWPORT.height}`,
@@ -232,6 +243,8 @@ describe.runIf(Boolean(chromiumExe))("Classic Layout rendered 1280x820 browser v
     cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    await cdp.send("Page.bringToFront");
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: VIEWPORT.width,
       height: VIEWPORT.height,
@@ -355,45 +368,130 @@ describe.runIf(Boolean(chromiumExe))("Classic Layout rendered 1280x820 browser v
     expect(idleSwitch.opacity).toBe("0");
     expect(idleSwitch.pointerEvents).toBe("none");
 
+    // Verify the Switch button's group-hover opacity and pointer-events rules are not wrapped in a hover media query
+    // (the Blink launch flags force hover: hover, so this independently guards desktop WebViews on hover: none hosts).
+    const switchHoverRules = await cdp.evalJson(`
+      const btn = document.querySelector('[data-testid="branch-switch-btn-local-main"]');
+      const groupHoverSelectors = Array.from(btn.classList)
+        .filter((cls) => cls.startsWith("group-hover:"))
+        .map((cls) => "." + CSS.escape(cls));
+      const opacityRules = [];
+      const pointerEventsRules = [];
+      const hoverMediaPattern = /\\b(?:any-)?hover\\s*:/i;
+
+      function walkRules(ruleList, ancestorSelectors, inHoverMedia) {
+        for (const rule of Array.from(ruleList || [])) {
+          const isMedia = rule.type === CSSRule.MEDIA_RULE;
+          const mediaText = isMedia ? (rule.conditionText || rule.media?.mediaText || "") : "";
+          const nextInHoverMedia = inHoverMedia || (isMedia && hoverMediaPattern.test(mediaText));
+          const nextSelectors =
+            typeof rule.selectorText === "string"
+              ? [...ancestorSelectors, rule.selectorText]
+              : ancestorSelectors;
+
+          if (rule.style) {
+            const matchesGroupHover = groupHoverSelectors.some((sel) =>
+              nextSelectors.some((s) => s.includes(sel)),
+            );
+            if (matchesGroupHover) {
+              const opacityVal = rule.style.getPropertyValue("opacity").trim();
+              if (opacityVal) {
+                opacityRules.push({
+                  value: opacityVal,
+                  inHoverMedia: nextInHoverMedia,
+                  selectors: nextSelectors,
+                });
+              }
+              const pointerEventsVal = rule.style.getPropertyValue("pointer-events").trim();
+              if (pointerEventsVal) {
+                pointerEventsRules.push({
+                  value: pointerEventsVal,
+                  inHoverMedia: nextInHoverMedia,
+                  selectors: nextSelectors,
+                });
+              }
+            }
+          }
+
+          if (rule.cssRules && rule.cssRules.length > 0) {
+            walkRules(rule.cssRules, nextSelectors, nextInHoverMedia);
+          }
+        }
+      }
+
+      for (const sheet of Array.from(document.styleSheets)) {
+        try {
+          walkRules(sheet.cssRules, [], false);
+        } catch {
+          // ignore cross-origin stylesheets
+        }
+      }
+
+      return { groupHoverSelectors, opacityRules, pointerEventsRules };
+    `);
+    expect(switchHoverRules.opacityRules.length).toBeGreaterThan(0);
+    expect(switchHoverRules.opacityRules.every((rule) => !rule.inHoverMedia)).toBe(true);
+    expect(switchHoverRules.pointerEventsRules.length).toBeGreaterThan(0);
+    expect(switchHoverRules.pointerEventsRules.every((rule) => !rule.inHoverMedia)).toBe(true);
+
     // 1. Real pointer hover over the branch row reveals Switch and enables pointer events
     await cdp.send("Input.dispatchMouseEvent", {
       type: "mouseMoved",
       x: Math.round(idleSwitch.rowRect.left + 20),
       y: Math.round(idleSwitch.rowRect.top + idleSwitch.rowRect.height / 2),
     });
-    await new Promise((r) => setTimeout(r, 200));
 
-    const hoveredSwitch = await cdp.evalJson(`
-      const btn = document.querySelector('[data-testid="branch-switch-btn-local-main"]');
-      const cs = getComputedStyle(btn);
-      const rect = btn.getBoundingClientRect();
-      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-      return {
-        opacity: cs.opacity,
-        pointerEvents: cs.pointerEvents,
-        isHitTarget: hit === btn || btn.contains(hit),
-        rect: rect.toJSON(),
-      };
-    `);
+    const readHoveredSwitch = () =>
+      cdp.evalJson(`
+        const btn = document.querySelector('[data-testid="branch-switch-btn-local-main"]');
+        const cs = getComputedStyle(btn);
+        const rect = btn.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return {
+          opacity: cs.opacity,
+          pointerEvents: cs.pointerEvents,
+          isHitTarget: hit === btn || btn.contains(hit),
+          rect: rect.toJSON(),
+        };
+      `);
+
+    const hoveredSwitch = await pollUntil(
+      readHoveredSwitch,
+      (state) => state.opacity === "1" && state.pointerEvents === "auto" && state.isHitTarget,
+    );
     expect(hoveredSwitch.opacity).toBe("1");
     expect(hoveredSwitch.pointerEvents).toBe("auto");
     expect(hoveredSwitch.isHitTarget).toBe(true);
 
     // Move mouse away so hover clears -> back to hidden
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 10 });
-    await new Promise((r) => setTimeout(r, 200));
+
+    const readSwitchStyle = () =>
+      cdp.evalJson(`
+        const btn = document.querySelector('[data-testid="branch-switch-btn-local-main"]');
+        const cs = getComputedStyle(btn);
+        return { opacity: cs.opacity, pointerEvents: cs.pointerEvents };
+      `);
+
+    const clearedSwitch = await pollUntil(
+      readSwitchStyle,
+      (state) => state.opacity === "0" && state.pointerEvents === "none",
+    );
+    expect(clearedSwitch.opacity).toBe("0");
+    expect(clearedSwitch.pointerEvents).toBe("none");
 
     // 2. Keyboard focus inside the branch row (:focus-within) also reveals Switch and enables pointer events
-    const focusedSwitch = await cdp.evalJson(`
+    await cdp.evalJson(`
       const row = document.querySelector('[data-testid="branch-row-local-main"]');
       const primaryBtn = row.querySelector('button');
       primaryBtn.focus();
-      return new Promise((resolve) => setTimeout(() => {
-        const btn = document.querySelector('[data-testid="branch-switch-btn-local-main"]');
-        const cs = getComputedStyle(btn);
-        resolve({ opacity: cs.opacity, pointerEvents: cs.pointerEvents });
-      }, 220));
+      return true;
     `);
+
+    const focusedSwitch = await pollUntil(
+      readSwitchStyle,
+      (state) => state.opacity === "1" && state.pointerEvents === "auto",
+    );
     expect(focusedSwitch.opacity).toBe("1");
     expect(focusedSwitch.pointerEvents).toBe("auto");
 
@@ -412,12 +510,15 @@ describe.runIf(Boolean(chromiumExe))("Classic Layout rendered 1280x820 browser v
       x: Math.round(hoveredSwitch.rect.left + hoveredSwitch.rect.width / 2),
       y: Math.round(hoveredSwitch.rect.top + hoveredSwitch.rect.height / 2),
     });
-    await new Promise((r) => setTimeout(r, 150));
 
-    const switchedBanner = await cdp.evalJson(`
-      const slot = document.querySelector('[data-testid="classic-branch-tree-slot"]');
-      return slot ? slot.textContent : "";
-    `);
+    const switchedBanner = await pollUntil(
+      () =>
+        cdp.evalJson(`
+          const slot = document.querySelector('[data-testid="classic-branch-tree-slot"]');
+          return slot ? slot.textContent : "";
+        `),
+      (text) => typeof text === "string" && text.includes("Switched to branch 'main'"),
+    );
     expect(switchedBanner).toContain("Switched to branch 'main'");
   }, 60000);
 
