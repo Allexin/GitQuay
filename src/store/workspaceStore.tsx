@@ -30,6 +30,7 @@ import {
   type ProjectDashboardResponse,
   type ProjectEntry,
   type RecoveryAction,
+  type TaskTrackerCapabilities,
   type ThemeMode,
   type TransactionStatusResponse,
   type UiLayout,
@@ -133,6 +134,8 @@ export interface WorkspaceInitialState {
   dashboard?: ProjectDashboardResponse | null;
   branchTree?: BranchTreeResponse | null;
   myTasks?: TaskTrackerBranchItem[];
+  trackerCapabilities?: TaskTrackerCapabilities | null;
+  trackerConfigured?: boolean;
   lfsLocks?: LfsLocksResponse | null;
   lfsLocksError?: AppError | null;
   localChanges?: LocalChangesResponse | null;
@@ -185,6 +188,12 @@ export interface WorkspaceContextValue {
   dashboardStale: boolean;
   branchTree: BranchTreeResponse | null;
   myTasks: TaskTrackerBranchItem[];
+  trackerCapabilities: TaskTrackerCapabilities | null;
+  trackerConfigured: boolean;
+  trackerLoading: boolean;
+  trackerError: AppError | null;
+  tasksVersion: number;
+  refreshTasks: (targetProjectId?: string, options?: { force?: boolean }) => Promise<void>;
   historyBranchTarget: string | null;
   openHistoryForBranch: (branchRef?: string | null, targetProjectId?: string) => void;
   branchDiffTarget: string | null;
@@ -388,18 +397,61 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       : {},
   );
 
-  const [myTasksByProject] = useState<Record<string, TaskTrackerBranchItem[]>>(() => {
+  const [myTasksByProject, setMyTasksByProject] = useState<Record<string, TaskTrackerBranchItem[]>>(
+    () => {
+      const pid =
+        initialState?.activeProjectId ??
+        initialState?.dashboard?.projectId ??
+        initialState?.branchTree?.projectId ??
+        initialState?.projects?.[0]?.id ??
+        null;
+      if (!pid || !initialState?.myTasks) {
+        return {};
+      }
+      return { [pid]: initialState.myTasks };
+    },
+  );
+
+  const [trackerCapabilitiesByProject, setTrackerCapabilitiesByProject] = useState<
+    Record<string, TaskTrackerCapabilities | null>
+  >(() => {
     const pid =
       initialState?.activeProjectId ??
       initialState?.dashboard?.projectId ??
       initialState?.branchTree?.projectId ??
       initialState?.projects?.[0]?.id ??
       null;
-    if (!pid || !initialState?.myTasks) {
+    if (!pid || !initialState?.trackerCapabilities) {
       return {};
     }
-    return { [pid]: initialState.myTasks };
+    return { [pid]: initialState.trackerCapabilities };
   });
+
+  const [trackerConfiguredByProject, setTrackerConfiguredByProject] = useState<
+    Record<string, boolean>
+  >(() => {
+    const pid =
+      initialState?.activeProjectId ??
+      initialState?.dashboard?.projectId ??
+      initialState?.branchTree?.projectId ??
+      initialState?.projects?.[0]?.id ??
+      null;
+    if (!pid || initialState?.trackerConfigured === undefined) {
+      return {};
+    }
+    return { [pid]: initialState.trackerConfigured };
+  });
+
+  const [trackerLoadingByProject, setTrackerLoadingByProject] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [trackerErrorByProject, setTrackerErrorByProject] = useState<
+    Record<string, AppError | null>
+  >({});
+  const [tasksVersionByProject, setTasksVersionByProject] = useState<Record<string, number>>({});
+  const tasksReqSeqRef = useRef<Map<string, number>>(new Map());
+  const inFlightTasksByProjectRef = useRef<Map<string, Promise<void>>>(new Map());
+  const lastTasksFetchedAtRef = useRef<Map<string, number>>(new Map());
 
   const [historyBranchTargetByProject, setHistoryBranchTargetByProject] = useState<
     Record<string, string | null>
@@ -531,6 +583,30 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     }
     return [];
   }, [activeProjectId, myTasksByProject, initialState?.myTasks, initialState?.activeProjectId]);
+  const trackerCapabilities = useMemo(() => {
+    if (!activeProjectId) return null;
+    if (activeProjectId in trackerCapabilitiesByProject) {
+      return trackerCapabilitiesByProject[activeProjectId];
+    }
+    if (
+      initialState?.trackerCapabilities &&
+      (!initialState.activeProjectId || initialState.activeProjectId === activeProjectId)
+    ) {
+      return initialState.trackerCapabilities;
+    }
+    return null;
+  }, [
+    activeProjectId,
+    trackerCapabilitiesByProject,
+    initialState?.trackerCapabilities,
+    initialState?.activeProjectId,
+  ]);
+  const trackerConfigured = activeProjectId
+    ? (trackerConfiguredByProject[activeProjectId] ?? Boolean(initialState?.trackerConfigured))
+    : false;
+  const trackerLoading = activeProjectId ? Boolean(trackerLoadingByProject[activeProjectId]) : false;
+  const trackerError = activeProjectId ? (trackerErrorByProject[activeProjectId] ?? null) : null;
+  const tasksVersion = activeProjectId ? (tasksVersionByProject[activeProjectId] ?? 0) : 0;
   const historyBranchTarget = activeProjectId
     ? (historyBranchTargetByProject[activeProjectId] ?? null)
     : null;
@@ -1023,6 +1099,108 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     }
   }, []);
 
+  const PASSIVE_TRACKER_REFRESH_COOLDOWN_MS = 60_000;
+
+  const refreshTasks = useCallback(
+    async (targetProjectId?: string, options?: { force?: boolean }) => {
+      const projectId = targetProjectId ?? activeProjectIdRef.current;
+      if (!projectId || !isTauri()) {
+        return;
+      }
+
+      const force = Boolean(options?.force);
+
+      // Coalesce overlapping refreshes for the same project so file edits / remote polls never
+      // pile up background tracker requests that could contend with Git mutations.
+      if (!force) {
+        const existingPromise = inFlightTasksByProjectRef.current.get(projectId);
+        if (existingPromise) {
+          return existingPromise;
+        }
+        const lastFetchedAt = lastTasksFetchedAtRef.current.get(projectId);
+        if (
+          lastFetchedAt !== undefined &&
+          Date.now() - lastFetchedAt < PASSIVE_TRACKER_REFRESH_COOLDOWN_MS
+        ) {
+          return;
+        }
+      }
+
+      const seq = (tasksReqSeqRef.current.get(projectId) ?? 0) + 1;
+      tasksReqSeqRef.current.set(projectId, seq);
+      setTrackerLoadingByProject((prev) => ({ ...prev, [projectId]: true }));
+
+      let runPromise: Promise<void> | null = null;
+      runPromise = (async () => {
+        try {
+          const res = await commands.fetchTrackerTasks(projectId);
+          if (tasksReqSeqRef.current.get(projectId) !== seq) {
+            return;
+          }
+          if (res.status === "ok") {
+            lastTasksFetchedAtRef.current.set(projectId, Date.now());
+            // Guard against unmocked `null` responses in unit tests that do not mock fetch_tracker_tasks.
+            if (res.data && typeof res.data === "object" && Array.isArray(res.data.tasks)) {
+              setTrackerConfiguredByProject((prev) => ({
+                ...prev,
+                [projectId]: res.data.configured,
+              }));
+              setTrackerCapabilitiesByProject((prev) => ({
+                ...prev,
+                [projectId]: res.data.configured ? res.data.capabilities : null,
+              }));
+              setMyTasksByProject((prev) => ({
+                ...prev,
+                [projectId]: res.data.tasks.map((item) => ({
+                  key: item.key,
+                  title: item.title ?? null,
+                  taskType: item.taskType ?? null,
+                  branchHint: item.branchHint ?? null,
+                  statusLabel: item.statusLabel,
+                  statusCategory: item.statusCategory ?? "custom",
+                  priority: item.priority ?? null,
+                  url: item.url ?? null,
+                })),
+              }));
+              setTrackerErrorByProject((prev) => ({ ...prev, [projectId]: null }));
+              setTasksVersionByProject((prev) => ({
+                ...prev,
+                [projectId]: (prev[projectId] ?? 0) + 1,
+              }));
+            }
+          } else {
+            lastTasksFetchedAtRef.current.set(projectId, Date.now());
+            const normalized = normalizeIpcError(
+              res.error,
+              "tracker.fetch_tasks",
+              "fetch_tracker_tasks",
+            );
+            setTrackerConfiguredByProject((prev) => ({ ...prev, [projectId]: true }));
+            setTrackerErrorByProject((prev) => ({ ...prev, [projectId]: normalized.error }));
+          }
+        } catch (err: unknown) {
+          if (tasksReqSeqRef.current.get(projectId) !== seq) {
+            return;
+          }
+          lastTasksFetchedAtRef.current.set(projectId, Date.now());
+          const normalized = normalizeIpcError(err, "tracker.fetch_tasks", "fetch_tracker_tasks");
+          setTrackerErrorByProject((prev) => ({ ...prev, [projectId]: normalized.error }));
+        } finally {
+          if (runPromise && inFlightTasksByProjectRef.current.get(projectId) === runPromise) {
+            inFlightTasksByProjectRef.current.delete(projectId);
+          }
+          if (tasksReqSeqRef.current.get(projectId) === seq) {
+            setTrackerLoadingByProject((prev) => ({ ...prev, [projectId]: false }));
+          }
+        }
+      })();
+
+      inFlightTasksByProjectRef.current.set(projectId, runPromise);
+      return runPromise;
+    },
+    [],
+  );
+
   const refreshDashboard = useCallback(
     async (targetProjectId?: string) => {
       const projectId = targetProjectId ?? activeProjectIdRef.current;
@@ -1069,6 +1247,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
               [projectId]: { data: null, loading: false, error: null },
             }));
           }
+          void refreshTasks(projectId);
         } else {
           markProjectStale(projectId);
           const normalized = normalizeIpcError(
@@ -1105,7 +1284,14 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         }
       }
     },
-    [bumpProjectDataVersion, clearProjectStale, markProjectStale, pushError, refreshLfsLocks],
+    [
+      bumpProjectDataVersion,
+      clearProjectStale,
+      markProjectStale,
+      pushError,
+      refreshLfsLocks,
+      refreshTasks,
+    ],
   );
 
   const clearCloneCancelRetry = useCallback(() => {
@@ -2885,6 +3071,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       dashboardStale,
       branchTree,
       myTasks,
+      trackerCapabilities,
+      trackerConfigured,
+      trackerLoading,
+      trackerError,
+      tasksVersion,
+      refreshTasks,
       historyBranchTarget,
       openHistoryForBranch,
       branchDiffTarget,
@@ -2965,6 +3157,12 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       dashboardStale,
       branchTree,
       myTasks,
+      trackerCapabilities,
+      trackerConfigured,
+      trackerLoading,
+      trackerError,
+      tasksVersion,
+      refreshTasks,
       historyBranchTarget,
       openHistoryForBranch,
       branchDiffTarget,

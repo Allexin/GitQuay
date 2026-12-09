@@ -97,6 +97,7 @@ export function ChangesCommitView() {
     dashboard,
     lfsLocks,
     projectDataVersion,
+    tasksVersion,
     initialLocalChanges,
     pushError,
     refreshDashboard,
@@ -316,7 +317,7 @@ export function ChangesCommitView() {
   useEffect(() => {
     if (!activeProjectId) return;
     void loadLocalChanges(activeProjectId);
-  }, [activeProjectId, loadLocalChanges, projectDataVersion]);
+  }, [activeProjectId, loadLocalChanges, projectDataVersion, tasksVersion]);
 
   const hasMatchingData = Boolean(
     activeProjectId && changes && changes.projectId === activeProjectId,

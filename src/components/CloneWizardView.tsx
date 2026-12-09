@@ -110,6 +110,15 @@ export function CloneWizardView() {
   const [sshConfiguring, setSshConfiguring] = useState(false);
   const [sshConfigFeedback, setSshConfigFeedback] = useState<string | null>(null);
   const [copiedKeyName, setCopiedKeyName] = useState<string | null>(null);
+  const copiedKeyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedKeyTimerRef.current) {
+        clearTimeout(copiedKeyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Step 3: Branch & Project Root Selection (explicitly keyed & invalidated on input changes)
   const [branches, setBranches] = useState<RemoteBranchInfo[]>([]);
@@ -499,7 +508,11 @@ export function CloneWizardView() {
     const ok = await copyTextToClipboard(key.publicKeyText);
     if (ok) {
       setCopiedKeyName(key.name);
-      setTimeout(() => {
+      if (copiedKeyTimerRef.current) {
+        clearTimeout(copiedKeyTimerRef.current);
+      }
+      copiedKeyTimerRef.current = setTimeout(() => {
+        copiedKeyTimerRef.current = null;
         setCopiedKeyName((curr) => (curr === key.name ? null : curr));
       }, 2000);
     }

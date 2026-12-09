@@ -13,6 +13,14 @@ use crate::config::{
 };
 use crate::error::AppError;
 use crate::platform::window::focus_process_window;
+use crate::tracker::{
+    self, AddTaskCommentRequest, AddTaskCommentResult, ApproveTaskTrackerTrustRequest,
+    FetchTasksResponse, GetTaskActionsRequest, GetTaskBranchNameRequest, GetTaskDetailsRequest,
+    GetTaskTransitionsRequest, GetTaskUrlRequest, GetTrackerCommitPrefixRequest,
+    RunTaskActionRequest, RunTaskActionResult, TaskActionsResponse, TaskBranchNameSuggestion,
+    TaskDetailsResponse, TaskTransitionsResponse, TaskUrlResponse, TrackerCommitPrefixResponse,
+    TransitionTaskRequest, TransitionTaskResult,
+};
 use crate::tx::{ExternalGitState, FinalizedTransaction, TransactionJournal, TransactionStepResult};
 use crate::workflows::{
     self, ApplyTransactionRequest, BranchDiffRequest, BranchDiffResponse, BranchFileDiffRequest,
@@ -269,8 +277,31 @@ pub async fn list_local_changes(
     project_id: String,
     services: State<'_, Arc<DesktopServices>>,
 ) -> Result<LocalChangesResponse, AppError> {
-    let ctx = services.resolve_workflow_context(&project_id).await?;
-    workflows::list_local_changes(&ctx).await
+    list_local_changes_with_services(&project_id, &services).await
+}
+
+pub(crate) async fn list_local_changes_with_services(
+    project_id: &str,
+    services: &Arc<DesktopServices>,
+) -> Result<LocalChangesResponse, AppError> {
+    let ctx = services.resolve_workflow_context(project_id).await?;
+    let mut response = workflows::list_local_changes(&ctx).await?;
+    if let Some(branch) = response.branch.head.as_deref() {
+        let matched_task = services.find_cached_task_for_branch(project_id, branch, None);
+        if let Some(provider_prefix) = tracker::try_provider_commit_prefix(
+            &ctx,
+            &services.config_paths,
+            services.secret_store.as_ref(),
+            branch,
+            None,
+            matched_task.as_ref(),
+        )
+        .await
+        {
+            response.suggested_commit_prefix = Some(provider_prefix);
+        }
+    }
+    Ok(response)
 }
 
 /// Retrieves an inline unified text diff preview for a single working-tree file along with
@@ -386,7 +417,28 @@ pub async fn suggest_commit_prefix(
     services: State<'_, Arc<DesktopServices>>,
 ) -> Result<CommitPrefixSuggestion, AppError> {
     let ctx = services.resolve_workflow_context(&project_id).await?;
-    workflows::suggest_commit_prefix(&ctx, task_key).await
+    let mut suggestion = workflows::suggest_commit_prefix(&ctx, task_key.clone()).await?;
+    let branch_for_tracker = suggestion.branch.as_deref().unwrap_or("");
+    if !branch_for_tracker.is_empty() || task_key.is_some() {
+        let matched_task = services.find_cached_task_for_branch(
+            &project_id,
+            branch_for_tracker,
+            task_key.as_deref(),
+        );
+        if let Some(provider_prefix) = tracker::try_provider_commit_prefix(
+            &ctx,
+            &services.config_paths,
+            services.secret_store.as_ref(),
+            branch_for_tracker,
+            task_key.as_deref(),
+            matched_task.as_ref(),
+        )
+        .await
+        {
+            suggestion.prefix = Some(provider_prefix);
+        }
+    }
+    Ok(suggestion)
 }
 
 /// Stages only the selected paths via NUL-delimited stdin pathspecs and creates a local commit.
@@ -396,10 +448,45 @@ pub async fn commit_only(
     request: CommitRequest,
     services: State<'_, Arc<DesktopServices>>,
 ) -> Result<CommitResult, AppError> {
+    commit_only_with_services(request, &services).await
+}
+
+pub(crate) async fn commit_only_with_services(
+    request: CommitRequest,
+    services: &Arc<DesktopServices>,
+) -> Result<CommitResult, AppError> {
     let ctx = services
         .resolve_workflow_context(&request.project_id)
         .await?;
-    workflows::commit_only(&ctx, &request).await
+    let project_id = request.project_id.clone();
+    let services_for_prefix = Arc::clone(services);
+    let ctx_for_prefix = ctx.clone();
+
+    workflows::commit_only_with_prefix_resolver(
+        &ctx,
+        &request,
+        move |branch, task_key| async move {
+            let branch_str = branch.as_deref().unwrap_or("");
+            if branch_str.is_empty() && task_key.is_none() {
+                return None;
+            }
+            let matched_task = services_for_prefix.find_cached_task_for_branch(
+                &project_id,
+                branch_str,
+                task_key.as_deref(),
+            );
+            tracker::try_provider_commit_prefix(
+                &ctx_for_prefix,
+                &services_for_prefix.config_paths,
+                services_for_prefix.secret_store.as_ref(),
+                branch_str,
+                task_key.as_deref(),
+                matched_task.as_ref(),
+            )
+            .await
+        },
+    )
+    .await
 }
 
 /// Commits the selected paths locally and pushes to the tracking/remote branch, surfacing a
@@ -410,10 +497,45 @@ pub async fn commit_and_push(
     request: CommitAndPushRequest,
     services: State<'_, Arc<DesktopServices>>,
 ) -> Result<CommitAndPushResult, AppError> {
+    commit_and_push_with_services(request, &services).await
+}
+
+pub(crate) async fn commit_and_push_with_services(
+    request: CommitAndPushRequest,
+    services: &Arc<DesktopServices>,
+) -> Result<CommitAndPushResult, AppError> {
     let ctx = services
         .resolve_workflow_context(&request.project_id)
         .await?;
-    workflows::commit_and_push(&ctx, &request).await
+    let project_id = request.project_id.clone();
+    let services_for_prefix = Arc::clone(services);
+    let ctx_for_prefix = ctx.clone();
+
+    workflows::commit_and_push_with_prefix_resolver(
+        &ctx,
+        &request,
+        move |branch, task_key| async move {
+            let branch_str = branch.as_deref().unwrap_or("");
+            if branch_str.is_empty() && task_key.is_none() {
+                return None;
+            }
+            let matched_task = services_for_prefix.find_cached_task_for_branch(
+                &project_id,
+                branch_str,
+                task_key.as_deref(),
+            );
+            tracker::try_provider_commit_prefix(
+                &ctx_for_prefix,
+                &services_for_prefix.config_paths,
+                services_for_prefix.secret_store.as_ref(),
+                branch_str,
+                task_key.as_deref(),
+                matched_task.as_ref(),
+            )
+            .await
+        },
+    )
+    .await
 }
 
 /// Pushes existing unpushed commits using `git push --porcelain`, surfacing explicit non-FF
@@ -976,7 +1098,8 @@ pub async fn unlock_lfs_files(
 // ---------------------------------------------------------------------------
 
 /// Loads the repository's Task Tracker provider configuration (`gitquay.json` / `dgs.json`),
-/// non-secret user settings (`.git/gitquay/state.json`), and OS Keyring secret presence flags.
+/// non-secret user settings (`.git/gitquay/state.json`), OS Keyring secret presence flags, and
+/// provider/destination trust approval status.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_task_tracker_settings(
@@ -984,11 +1107,17 @@ pub async fn get_task_tracker_settings(
     services: State<'_, Arc<DesktopServices>>,
 ) -> Result<TaskTrackerSettingsResponse, AppError> {
     let ctx = services.resolve_workflow_context(&project_id).await?;
-    workflows::get_task_tracker_settings(&ctx, Arc::clone(&services.secret_store)).await
+    workflows::get_task_tracker_settings_with_app_dir(
+        &ctx,
+        Arc::clone(&services.secret_store),
+        Some(services.config_paths.app_dir()),
+    )
+    .await
 }
 
 /// Persists non-secret per-repository Task Tracker user settings & proxy config in
-/// `.git/gitquay/state.json` and stores secret fields & proxy passwords strictly in the OS Keyring.
+/// `.git/gitquay/state.json`, binds trust approval to the current provider script & destination,
+/// and stores secret fields & proxy passwords strictly in the OS Keyring.
 #[tauri::command]
 #[specta::specta]
 pub async fn save_task_tracker_settings(
@@ -998,7 +1127,245 @@ pub async fn save_task_tracker_settings(
     let ctx = services
         .resolve_workflow_context(&request.project_id)
         .await?;
-    workflows::save_task_tracker_settings(&ctx, &request, Arc::clone(&services.secret_store)).await
+    workflows::save_task_tracker_settings_with_app_dir(
+        &ctx,
+        &request,
+        Arc::clone(&services.secret_store),
+        Some(services.config_paths.app_dir()),
+    )
+    .await
+}
+
+/// Explicitly approves the repository's user-reviewed task tracker provider script (source +
+/// SHA-256) and configured destination origin(s) so saved Keyring secrets or repo-local scripts
+/// may run. Rejects stale approvals if disk state changed since Settings loaded.
+#[tauri::command]
+#[specta::specta]
+pub async fn approve_task_tracker_trust(
+    request: ApproveTaskTrackerTrustRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TaskTrackerSettingsResponse, AppError> {
+    approve_task_tracker_trust_with_services(&request, &services).await
+}
+
+pub(crate) async fn approve_task_tracker_trust_with_services(
+    request: &ApproveTaskTrackerTrustRequest,
+    services: &Arc<DesktopServices>,
+) -> Result<TaskTrackerSettingsResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::approve_task_tracker_trust(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        request,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Extensible Task Tracker Provider Host (QuickJS v2 + v1 ScriptHelper shim)
+// ---------------------------------------------------------------------------
+
+/// Fetches assigned tasks and detected capabilities from the repository's configured Task Tracker.
+#[tauri::command]
+#[specta::specta]
+pub async fn fetch_tracker_tasks(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<FetchTasksResponse, AppError> {
+    fetch_tracker_tasks_with_services(&project_id, &services).await
+}
+
+pub(crate) async fn fetch_tracker_tasks_with_services(
+    project_id: &str,
+    services: &Arc<DesktopServices>,
+) -> Result<FetchTasksResponse, AppError> {
+    let ctx = services.resolve_workflow_context(project_id).await?;
+    let res = tracker::fetch_tracker_tasks(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+    )
+    .await?;
+    services.update_cached_tasks(project_id, res.tasks.clone());
+    Ok(res)
+}
+
+/// Resolves the external task URL for a Git branch via `getTaskUrlForBranch`.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_tracker_task_url(
+    request: GetTaskUrlRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TaskUrlResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::get_tracker_task_url(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
+}
+
+/// Loads full inline task card details via optional `getTaskDetails`.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_tracker_task_details(
+    request: GetTaskDetailsRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TaskDetailsResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::get_tracker_task_details(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
+}
+
+/// Loads available workflow transitions and dynamic field descriptors via optional `getTransitions`.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_tracker_transitions(
+    request: GetTaskTransitionsRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TaskTransitionsResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::get_tracker_transitions(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
+}
+
+/// Executes a task workflow status transition via optional `transitionTask`.
+#[tauri::command]
+#[specta::specta]
+pub async fn transition_tracker_task(
+    request: TransitionTaskRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TransitionTaskResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::transition_tracker_task(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
+}
+
+/// Posts a comment to a tracker task via optional `addComment`.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_tracker_comment(
+    request: AddTaskCommentRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<AddTaskCommentResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::add_tracker_comment(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
+}
+
+/// Resolves a provider-suggested branch name for a task via optional `getBranchNameForTask`.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_tracker_branch_name(
+    request: GetTaskBranchNameRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TaskBranchNameSuggestion, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::get_tracker_branch_name(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
+}
+
+/// Resolves a provider-suggested commit prefix via optional `getCommitPrefix`.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_tracker_commit_prefix(
+    mut request: GetTrackerCommitPrefixRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TrackerCommitPrefixResponse, AppError> {
+    if request.task.is_none() {
+        request.task =
+            services.find_cached_task_for_branch(&request.project_id, &request.branch_name, None);
+    }
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::get_tracker_commit_prefix(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
+}
+
+/// Lists custom provider actions for a task via optional `getActions`.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_tracker_actions(
+    request: GetTaskActionsRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<TaskActionsResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::get_tracker_actions(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
+}
+
+/// Runs a custom provider action via optional `runAction`.
+#[tauri::command]
+#[specta::specta]
+pub async fn run_tracker_action(
+    request: RunTaskActionRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<RunTaskActionResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    tracker::run_tracker_action(
+        &ctx,
+        &services.config_paths,
+        Arc::clone(&services.secret_store),
+        &request,
+    )
+    .await
 }
 
 #[cfg(test)]

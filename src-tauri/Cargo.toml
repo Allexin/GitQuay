@@ -19,12 +19,16 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 async-trait = "0.1"
+base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 notify = "8"
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "socks", "gzip", "deflate", "charset", "http2"] }
+rquickjs = { version = "0.15", features = ["array-buffer"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 specta = { version = "=2.0.0-rc.22", features = ["derive", "function"] }
 specta-typescript = "0.0.9"
 sysinfo = "0.33"

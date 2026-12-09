@@ -12,6 +12,7 @@ pub mod migration;
 pub mod platform;
 pub mod project;
 pub mod scripts;
+pub mod tracker;
 pub mod tx;
 pub mod ue_plugin;
 pub mod workflows;
@@ -33,6 +34,7 @@ use crate::error::AppError;
 use crate::git::GitRunner;
 use crate::platform::keyring::{OsKeyringStore, SecretStore};
 use crate::project::{ProjectEvent, ProjectHandle, ProjectManager};
+use crate::tracker::{find_matched_task_for_branch, TaskItem};
 use crate::ue_plugin::{UePluginService, UePluginServiceConfig};
 use crate::workflows::{
     load_trusted_directories, CloneManager, CloneProgressSink, CloneRepositoryRequest,
@@ -54,6 +56,7 @@ pub struct DesktopServices {
     pub operation_registry: Arc<OperationCancelRegistry>,
     pub trusted_directories: Arc<RwLock<Vec<String>>>,
     pub secret_store: Arc<dyn SecretStore>,
+    pub cached_tasks: Arc<RwLock<BTreeMap<String, Vec<TaskItem>>>>,
     project_update_sink: RwLock<Option<ProjectUpdateSink>>,
     project_open_lock: AsyncMutex<()>,
 }
@@ -91,11 +94,18 @@ impl DesktopServices {
             operation_registry,
             trusted_directories,
             secret_store: Arc::new(OsKeyringStore),
+            cached_tasks: Arc::new(RwLock::new(BTreeMap::new())),
             project_update_sink: RwLock::new(None),
             project_open_lock: AsyncMutex::new(()),
         };
         let _ = services.open_registered_projects().await;
         Ok(services)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_secret_store(mut self, secret_store: Arc<dyn SecretStore>) -> Self {
+        self.secret_store = secret_store;
+        self
     }
 
     /// Installs a sink forwarded live [`ProjectUpdateEvent`]s from opened project actors
@@ -468,6 +478,26 @@ impl DesktopServices {
         }
 
         Ok(project_id)
+    }
+
+    /// Updates the in-memory cached task list for `project_id` so preview and commit workflows
+    /// can pass full matched task metadata into `getCommitPrefix(branchName, task, ctx)`.
+    pub fn update_cached_tasks(&self, project_id: &str, tasks: Vec<TaskItem>) {
+        if let Ok(mut guard) = self.cached_tasks.write() {
+            guard.insert(project_id.to_string(), tasks);
+        }
+    }
+
+    /// Finds the cached [`TaskItem`] matching `branch_name` or `explicit_task_key` for `project_id`.
+    pub fn find_cached_task_for_branch(
+        &self,
+        project_id: &str,
+        branch_name: &str,
+        explicit_task_key: Option<&str>,
+    ) -> Option<TaskItem> {
+        let guard = self.cached_tasks.read().ok()?;
+        let tasks = guard.get(project_id)?;
+        find_matched_task_for_branch(tasks, branch_name, explicit_task_key)
     }
 
     /// Gracefully shuts down all active clone/pull operations, open project actors, and the shared

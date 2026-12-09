@@ -18,7 +18,11 @@ use crate::config::{
 };
 use crate::error::AppError;
 use crate::platform::keyring::{SecretManager, SecretStore, DEFAULT_KEYRING_SERVICE};
-use crate::project::{BackgroundOperation, MutationContentionPolicy, MutationOperation};
+use crate::project::BackgroundOperation;
+use crate::tracker::{
+    collect_allowed_origins, compute_trust_fingerprint, describe_trust_mismatch,
+    has_saved_tracker_secrets, resolve_provider_script, ProviderScriptSource,
+};
 use crate::workflows::commit_revert::WorkflowContext;
 
 /// Single user-configurable task tracker setting field declared by the repository config.
@@ -62,6 +66,27 @@ pub struct TaskTrackerSettingsResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyConfig>,
     pub has_proxy_password: bool,
+    /// `true` when the active provider script & destination are currently approved for credentials/execution.
+    #[serde(default)]
+    pub trust_approved: bool,
+    /// `true` when explicit user approval is required (repo-local script or saved Keyring secrets).
+    #[serde(default)]
+    pub trust_requires_approval: bool,
+    /// User-facing explanation when approval is missing or was invalidated by a script/destination change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_reason: Option<String>,
+    /// Resolved provider script provenance (`REPO_LOCAL`, `APP_DIR`, `BUNDLED`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_script_source: Option<ProviderScriptSource>,
+    /// SHA-256 hex digest of the currently resolved provider script on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_script_sha256: Option<String>,
+    /// Primary normalized destination origin extracted from `gitquay.json` / `dgs.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_destination_origin: Option<String>,
+    /// Complete sorted list of normalized HTTP/HTTPS origins that will be approved for outbound requests.
+    #[serde(default)]
+    pub resolved_allowed_origins: Vec<String>,
 }
 
 /// Request payload for persisting per-repository task tracker user settings and secrets.
@@ -119,6 +144,7 @@ fn read_tracker_settings_snapshot<S: SecretStore + ?Sized>(
     repo_root: &std::path::Path,
     git_dir: &std::path::Path,
     secret_store: &S,
+    app_dir: Option<&std::path::Path>,
 ) -> Result<TaskTrackerSettingsResponse, AppError> {
     let loaded_config = load_repo_config(repo_root, git_dir)?;
     let state = load_repo_state(git_dir)?;
@@ -197,6 +223,55 @@ fn read_tracker_settings_snapshot<S: SecretStore + ?Sized>(
         .get_secret(DEFAULT_KEYRING_SERVICE, &proxy_account)?
         .is_some();
 
+    let mut trust_approved = true;
+    let mut trust_requires_approval = false;
+    let mut trust_reason = None;
+    let mut resolved_script_source = None;
+    let mut resolved_script_sha256 = None;
+    let mut resolved_destination_origin = None;
+    let mut resolved_allowed_origins = Vec::new();
+
+    if let (Some(cfg), Some(dir)) = (tracker, app_dir) {
+        if let Some(raw_type) = cfg
+            .provider_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(resolved) = resolve_provider_script(raw_type, repo_root, dir) {
+                let current = compute_trust_fingerprint(&resolved, cfg);
+                let current_origins = collect_allowed_origins(&current);
+                resolved_script_source = Some(resolved.source);
+                resolved_script_sha256 = Some(current.script_sha256.clone());
+                resolved_destination_origin = current.destination_origin.clone();
+                resolved_allowed_origins = current_origins.clone();
+                let has_secrets = has_saved_tracker_secrets(project_id, cfg, &state, secret_store)?;
+                let needs_approval =
+                    resolved.source == ProviderScriptSource::RepoLocal || has_secrets;
+                if needs_approval {
+                    trust_requires_approval = true;
+                    if has_secrets && current_origins.is_empty() {
+                        trust_approved = false;
+                        trust_reason = Some(describe_trust_mismatch(
+                            state.task_tracker_trust.as_ref(),
+                            &current,
+                            has_secrets,
+                        ));
+                    } else if state.task_tracker_trust.as_ref() == Some(&current) {
+                        trust_approved = true;
+                    } else {
+                        trust_approved = false;
+                        trust_reason = Some(describe_trust_mismatch(
+                            state.task_tracker_trust.as_ref(),
+                            &current,
+                            has_secrets,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     Ok(TaskTrackerSettingsResponse {
         project_id: project_id.to_string(),
         config_source: loaded_config.source,
@@ -205,6 +280,13 @@ fn read_tracker_settings_snapshot<S: SecretStore + ?Sized>(
         fields,
         proxy: state.task_tracker_proxy,
         has_proxy_password,
+        trust_approved,
+        trust_requires_approval,
+        trust_reason,
+        resolved_script_source,
+        resolved_script_sha256,
+        resolved_destination_origin,
+        resolved_allowed_origins,
     })
 }
 
@@ -214,13 +296,29 @@ pub async fn get_task_tracker_settings(
     ctx: &WorkflowContext,
     secret_store: std::sync::Arc<dyn SecretStore>,
 ) -> Result<TaskTrackerSettingsResponse, AppError> {
+    get_task_tracker_settings_with_app_dir(ctx, secret_store, None).await
+}
+
+/// Loads the repository's Task Tracker settings along with resolved script trust state.
+pub async fn get_task_tracker_settings_with_app_dir(
+    ctx: &WorkflowContext,
+    secret_store: std::sync::Arc<dyn SecretStore>,
+    app_dir: Option<&std::path::Path>,
+) -> Result<TaskTrackerSettingsResponse, AppError> {
     let project_id = ctx.handle.project_id().to_string();
     let repo_root = ctx.handle.repo_path().to_path_buf();
     let git_dir = ctx.handle.git_dir().to_path_buf();
+    let app_dir_owned = app_dir.map(std::path::Path::to_path_buf);
 
     ctx.handle
         .run_background(BackgroundOperation::Status, move |_cancel| async move {
-            read_tracker_settings_snapshot(&project_id, &repo_root, &git_dir, secret_store.as_ref())
+            read_tracker_settings_snapshot(
+                &project_id,
+                &repo_root,
+                &git_dir,
+                secret_store.as_ref(),
+                app_dir_owned.as_deref(),
+            )
         })
         .await
 }
@@ -235,16 +333,28 @@ pub async fn save_task_tracker_settings(
     request: &SaveTaskTrackerSettingsRequest,
     secret_store: std::sync::Arc<dyn SecretStore>,
 ) -> Result<TaskTrackerSettingsResponse, AppError> {
+    save_task_tracker_settings_with_app_dir(ctx, request, secret_store, None).await
+}
+
+/// Persists task tracker settings and secrets without recording trust approval.
+///
+/// Explicit provider & destination approval is kept separate (`approve_task_tracker_trust`) so
+/// saving a first credential always surfaces the complete script fingerprint and allowed origins
+/// for user review before credentials are released to any provider script.
+pub async fn save_task_tracker_settings_with_app_dir(
+    ctx: &WorkflowContext,
+    request: &SaveTaskTrackerSettingsRequest,
+    secret_store: std::sync::Arc<dyn SecretStore>,
+    app_dir: Option<&std::path::Path>,
+) -> Result<TaskTrackerSettingsResponse, AppError> {
     let project_id = ctx.handle.project_id().to_string();
     let repo_root = ctx.handle.repo_path().to_path_buf();
     let git_dir = ctx.handle.git_dir().to_path_buf();
+    let app_dir_owned = app_dir.map(std::path::Path::to_path_buf);
     let req = request.clone();
 
     ctx.handle
-        .run_mutation(
-            MutationOperation::UpdateFavorites,
-            MutationContentionPolicy::Serialize,
-            move || async move {
+        .with_repo_state_lock(move || async move {
                 let loaded_config = load_repo_config(&repo_root, &git_dir)?;
                 let original_state = load_repo_state(&git_dir)?;
                 let mut new_state = original_state.clone();
@@ -413,12 +523,12 @@ pub async fn save_task_tracker_settings(
                     &repo_root,
                     &git_dir,
                     secret_store.as_ref(),
+                    app_dir_owned.as_deref(),
                 ) {
                     Ok(snapshot) => Ok(snapshot),
                     Err(err) => Err(rollback_all(err, true, &applied_keyring)),
                 }
-            },
-        )
+        })
         .await
 }
 

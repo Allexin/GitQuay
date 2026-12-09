@@ -855,6 +855,60 @@ export interface Messages {
   settingsChannelQaTitle: string;
   settingsChannelQaDescription: string;
   settingsUpdatesSignatureNote: string;
+
+  trackerRefreshTasks: string;
+  trackerLoadingTasks: string;
+  trackerLoadError: string;
+  trackerOpenSettings: string;
+  trackerViewDetails: string;
+  trackerTransitionAction: string;
+  trackerCardLoading: string;
+  trackerCardDescriptionTitle: string;
+  trackerCardNoDescription: string;
+  trackerCardAssigneeLabel: string;
+  trackerCardReporterLabel: string;
+  trackerCardPriorityLabel: string;
+  trackerCardTypeLabel: string;
+  trackerCardLabelsTitle: string;
+  trackerCardChecklistTitle: string;
+  trackerCardLinksTitle: string;
+  trackerCardCommentsTitle: string;
+  trackerCardCommentsEmpty: string;
+  trackerCardCommentPlaceholder: string;
+  trackerCardAddCommentBtn: string;
+  trackerCardAddingComment: string;
+  trackerCardCommentAdded: string;
+  trackerCardActionsTitle: string;
+  trackerCardActionRunning: string;
+  trackerCardActionConfirm: string;
+  trackerCardOpenInBrowser: string;
+  trackerCardSwitchBranch: string;
+  trackerTransitionDialogTitle: string;
+  trackerTransitionDialogSubtitle: string;
+  trackerTransitionLoading: string;
+  trackerTransitionEmpty: string;
+  trackerTransitionSelectLabel: string;
+  trackerTransitionFieldsTitle: string;
+  trackerTransitionRequiredCount: string;
+  trackerTransitionRequiredError: string;
+  trackerTransitionInvalidNumberError: string;
+  trackerTransitionSelectPlaceholder: string;
+  trackerTransitionSubmit: string;
+  trackerTransitionSubmitting: string;
+  trackerTransitionSuccess: string;
+  trackerTransitionBrowserFallbackHint: string;
+  trackerTransitionOpenInBrowser: string;
+  branchesOpenTaskNoMatch: string;
+  settingsTrackerTrustRequiredTitle: string;
+  settingsTrackerTrustApprovedBadge: string;
+  settingsTrackerTrustApproveBtn: string;
+  settingsTrackerTrustApproving: string;
+  settingsTrackerTrustSourceLabel: string;
+  settingsTrackerTrustShaLabel: string;
+  settingsTrackerTrustOriginsLabel: string;
+  settingsTrackerTrustNoOrigins: string;
+  createBranchTrackerSuggestionLabel: string;
+  createBranchUseTrackerSuggestion: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -1767,6 +1821,62 @@ export const MESSAGES: Record<Locale, Messages> = {
       "Pre-release builds for testing upcoming features and fixes before stable rollout.",
     settingsUpdatesSignatureNote:
       "All GitQuay updates are verified with Ed25519 signatures before installation.",
+
+    trackerRefreshTasks: "Refresh Tasks",
+    trackerLoadingTasks: "Loading tasks...",
+    trackerLoadError: "Failed to load tasks",
+    trackerOpenSettings: "Tracker Settings",
+    trackerViewDetails: "Details",
+    trackerTransitionAction: "Transition...",
+    trackerCardLoading: "Loading task details...",
+    trackerCardDescriptionTitle: "Description",
+    trackerCardNoDescription: "No description provided.",
+    trackerCardAssigneeLabel: "Assignee",
+    trackerCardReporterLabel: "Reporter",
+    trackerCardPriorityLabel: "Priority",
+    trackerCardTypeLabel: "Type",
+    trackerCardLabelsTitle: "Labels",
+    trackerCardChecklistTitle: "Checklist ({done}/{total})",
+    trackerCardLinksTitle: "Links",
+    trackerCardCommentsTitle: "Comments",
+    trackerCardCommentsEmpty: "No comments yet.",
+    trackerCardCommentPlaceholder: "Write a comment for {key}...",
+    trackerCardAddCommentBtn: "Post Comment",
+    trackerCardAddingComment: "Posting...",
+    trackerCardCommentAdded: "Comment posted to {key}.",
+    trackerCardActionsTitle: "Provider Actions",
+    trackerCardActionRunning: "Running...",
+    trackerCardActionConfirm: "Run '{action}' on {key}?",
+    trackerCardOpenInBrowser: "Open in Browser",
+    trackerCardSwitchBranch: "Switch to {branch}",
+    trackerTransitionDialogTitle: "Transition Task {key}",
+    trackerTransitionDialogSubtitle: "Select a workflow transition and fill any required fields.",
+    trackerTransitionLoading: "Loading available transitions...",
+    trackerTransitionEmpty: "No workflow transitions are currently available for this task.",
+    trackerTransitionSelectLabel: "Target Transition",
+    trackerTransitionFieldsTitle: "Transition Fields",
+    trackerTransitionRequiredCount: "{count} required field(s)",
+    trackerTransitionRequiredError: "{field} is required.",
+    trackerTransitionInvalidNumberError: "{field} must be a valid number.",
+    trackerTransitionSelectPlaceholder: "Select an option...",
+    trackerTransitionSubmit: "Apply Transition",
+    trackerTransitionSubmitting: "Transitioning...",
+    trackerTransitionSuccess: "Transitioned {key} successfully.",
+    trackerTransitionBrowserFallbackHint:
+      "Need custom tracker widgets or fields not shown here? Complete the transition directly in your browser.",
+    trackerTransitionOpenInBrowser: "Open in Browser",
+    branchesOpenTaskNoMatch: "No linked task URL was found for branch '{branch}'.",
+    settingsTrackerTrustRequiredTitle: "Provider & Destination Approval Required",
+    settingsTrackerTrustApprovedBadge: "Approved",
+    settingsTrackerTrustApproveBtn: "Approve Provider & Destination",
+    settingsTrackerTrustApproving: "Approving...",
+    settingsTrackerTrustSourceLabel: "Script Source",
+    settingsTrackerTrustShaLabel: "Script SHA-256",
+    settingsTrackerTrustOriginsLabel: "Approved Origins",
+    settingsTrackerTrustNoOrigins:
+      "No HTTP/HTTPS origins configured — declare baseUrl or allowedOrigins in gitquay.json before approving credentials.",
+    createBranchTrackerSuggestionLabel: "Tracker suggestion",
+    createBranchUseTrackerSuggestion: "Use {branch}",
   },
   ru: {
     appName: "GitQuay",
@@ -2684,5 +2794,61 @@ export const MESSAGES: Record<Locale, Messages> = {
       "Предварительные сборки для проверки новых возможностей и исправлений до стабильного релиза.",
     settingsUpdatesSignatureNote:
       "Все обновления GitQuay проверяются криптографической подписью Ed25519 перед установкой.",
+
+    trackerRefreshTasks: "Обновить задачи",
+    trackerLoadingTasks: "Загрузка задач...",
+    trackerLoadError: "Не удалось загрузить задачи",
+    trackerOpenSettings: "Настройки трекера",
+    trackerViewDetails: "Подробнее",
+    trackerTransitionAction: "Сменить статус...",
+    trackerCardLoading: "Загрузка карточки задачи...",
+    trackerCardDescriptionTitle: "Описание",
+    trackerCardNoDescription: "Описание отсутствует.",
+    trackerCardAssigneeLabel: "Исполнитель",
+    trackerCardReporterLabel: "Автор",
+    trackerCardPriorityLabel: "Приоритет",
+    trackerCardTypeLabel: "Тип",
+    trackerCardLabelsTitle: "Метки",
+    trackerCardChecklistTitle: "Чек-лист ({done}/{total})",
+    trackerCardLinksTitle: "Ссылки",
+    trackerCardCommentsTitle: "Комментарии",
+    trackerCardCommentsEmpty: "Комментариев пока нет.",
+    trackerCardCommentPlaceholder: "Напишите комментарий к {key}...",
+    trackerCardAddCommentBtn: "Отправить комментарий",
+    trackerCardAddingComment: "Отправка...",
+    trackerCardCommentAdded: "Комментарий добавлен в {key}.",
+    trackerCardActionsTitle: "Действия провайдера",
+    trackerCardActionRunning: "Выполнение...",
+    trackerCardActionConfirm: "Выполнить «{action}» для {key}?",
+    trackerCardOpenInBrowser: "Открыть в браузере",
+    trackerCardSwitchBranch: "Переключиться на {branch}",
+    trackerTransitionDialogTitle: "Смена статуса {key}",
+    trackerTransitionDialogSubtitle: "Выберите переход и заполните обязательные поля.",
+    trackerTransitionLoading: "Загрузка доступных переходов...",
+    trackerTransitionEmpty: "Для этой задачи сейчас нет доступных переходов.",
+    trackerTransitionSelectLabel: "Переход",
+    trackerTransitionFieldsTitle: "Поля перехода",
+    trackerTransitionRequiredCount: "Обязательных полей: {count}",
+    trackerTransitionRequiredError: "Поле «{field}» обязательно для заполнения.",
+    trackerTransitionInvalidNumberError: "Поле «{field}» должно быть числом.",
+    trackerTransitionSelectPlaceholder: "Выберите значение...",
+    trackerTransitionSubmit: "Выполнить переход",
+    trackerTransitionSubmitting: "Выполнение...",
+    trackerTransitionSuccess: "Статус задачи {key} обновлён.",
+    trackerTransitionBrowserFallbackHint:
+      "Нужны нестандартные виджеты или поля трекера? Завершите переход напрямую в браузере.",
+    trackerTransitionOpenInBrowser: "Открыть в браузере",
+    branchesOpenTaskNoMatch: "Для ветки «{branch}» не найдена ссылка на задачу.",
+    settingsTrackerTrustRequiredTitle: "Требуется подтверждение провайдера и адреса",
+    settingsTrackerTrustApprovedBadge: "Подтверждено",
+    settingsTrackerTrustApproveBtn: "Подтвердить провайдер и адрес",
+    settingsTrackerTrustApproving: "Подтверждение...",
+    settingsTrackerTrustSourceLabel: "Источник скрипта",
+    settingsTrackerTrustShaLabel: "SHA-256 скрипта",
+    settingsTrackerTrustOriginsLabel: "Разрешённые адреса",
+    settingsTrackerTrustNoOrigins:
+      "HTTP/HTTPS адреса не настроены — укажите baseUrl или allowedOrigins в gitquay.json перед подтверждением учётных данных.",
+    createBranchTrackerSuggestionLabel: "Предложение трекера",
+    createBranchUseTrackerSuggestion: "Использовать {branch}",
   },
 };

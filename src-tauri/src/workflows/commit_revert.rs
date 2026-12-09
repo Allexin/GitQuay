@@ -1723,13 +1723,29 @@ pub async fn commit_only(
     ctx: &WorkflowContext,
     request: &CommitRequest,
 ) -> Result<CommitResult, AppError> {
+    commit_only_with_prefix_resolver(ctx, request, |_, _| async { None }).await
+}
+
+/// Variant of [`commit_only`] that invokes `resolve_prefix` **inside** the Exclusive Mutation Lane
+/// using the authoritative checked-out branch (`status.branch.head`) so a concurrent branch switch
+/// can never attach an old branch's prefix to the recorded commit.
+pub async fn commit_only_with_prefix_resolver<F, Fut>(
+    ctx: &WorkflowContext,
+    request: &CommitRequest,
+    resolve_prefix: F,
+) -> Result<CommitResult, AppError>
+where
+    F: FnOnce(Option<String>, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
     let req = request.clone();
     ctx.handle
         .run_mutation(
             MutationOperation::Commit,
             MutationContentionPolicy::Reject,
             || async move {
-                let (result, _) = perform_commit_unlocked(ctx, &req, true).await?;
+                let (result, _) =
+                    perform_commit_unlocked(ctx, &req, true, Some(resolve_prefix)).await?;
                 Ok(result)
             },
         )
@@ -1773,6 +1789,20 @@ pub async fn commit_and_push(
     ctx: &WorkflowContext,
     request: &CommitAndPushRequest,
 ) -> Result<CommitAndPushResult, AppError> {
+    commit_and_push_with_prefix_resolver(ctx, request, |_, _| async { None }).await
+}
+
+/// Variant of [`commit_and_push`] that invokes `resolve_prefix` **inside** the Exclusive Mutation
+/// Lane using the authoritative checked-out branch (`status.branch.head`).
+pub async fn commit_and_push_with_prefix_resolver<F, Fut>(
+    ctx: &WorkflowContext,
+    request: &CommitAndPushRequest,
+    resolve_prefix: F,
+) -> Result<CommitAndPushResult, AppError>
+where
+    F: FnOnce(Option<String>, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
     let commit_req = CommitRequest {
         project_id: request.project_id.clone(),
         message: request.message.clone(),
@@ -1796,7 +1826,7 @@ pub async fn commit_and_push(
                     .await?;
 
                 let (mut commit, affected_paths) =
-                    perform_commit_unlocked(ctx, &commit_req, false).await?;
+                    perform_commit_unlocked(ctx, &commit_req, false, Some(resolve_prefix)).await?;
                 let push = perform_push_unlocked(
                     ctx,
                     remote.as_deref(),
@@ -1849,11 +1879,16 @@ pub async fn commit_and_push(
         .await
 }
 
-async fn perform_commit_unlocked(
+async fn perform_commit_unlocked<F, Fut>(
     ctx: &WorkflowContext,
     request: &CommitRequest,
     run_auto_unlock: bool,
-) -> Result<(CommitResult, Vec<String>), AppError> {
+    resolve_prefix: Option<F>,
+) -> Result<(CommitResult, Vec<String>), AppError>
+where
+    F: FnOnce(Option<String>, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
     if request.message.trim().is_empty() {
         return Err(AppError::invalid_input(
             "commit.validate",
@@ -1883,20 +1918,34 @@ async fn perform_commit_unlocked(
         &local_ignore,
     )?;
 
-    // Determine and apply optional commit message auto-prefix.
+    // Determine and apply optional commit message auto-prefix using the authoritative checked-out
+    // branch inside the Exclusive Mutation Lane.
     let auto_prefix_enabled = request
         .auto_prefix
         .unwrap_or(ctx.project.settings.auto_prefix_commit_message);
     let resolved_prefix = if auto_prefix_enabled {
-        request
+        let explicit_prefix = request
             .commit_prefix
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
+            .map(ToOwned::to_owned);
+        if explicit_prefix.is_some() {
+            explicit_prefix
+        } else {
+            let provider_prefix = match resolve_prefix {
+                Some(resolver) => resolver(status.branch.head.clone(), request.task_key.clone())
+                    .await
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+                None => None,
+            };
+            provider_prefix.or_else(|| {
                 derive_commit_prefix(status.branch.head.as_deref(), request.task_key.as_deref())
             })
+        }
     } else {
         None
     };

@@ -40,6 +40,23 @@ pub struct ProxyConfig {
     pub username: Option<String>,
 }
 
+/// User-approved trust binding for a repository's task tracker provider script and destination.
+///
+/// Stored locally inside `.git/gitquay/state.json` (never modified by `git checkout` or `git pull`).
+/// Invalidated automatically if the resolved provider script (source or SHA-256) or the configured
+/// destination origin changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackerTrustApproval {
+    pub provider_type: String,
+    pub script_source: String,
+    pub script_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_origins: Vec<String>,
+}
+
 /// Per-repository local user state stored in `<git_dir>/gitquay/state.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", default)]
@@ -55,6 +72,10 @@ pub struct RepoLocalState {
     /// Non-secret per-repo task tracker user settings (e.g., username or email).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub task_tracker_settings: BTreeMap<String, String>,
+    /// User-approved trust fingerprint binding OS Keyring credentials & repo-local scripts to a
+    /// verified provider script SHA-256 and tracker destination origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_tracker_trust: Option<TrackerTrustApproval>,
 }
 
 impl Default for RepoLocalState {
@@ -64,6 +85,7 @@ impl Default for RepoLocalState {
             favorite_branches: Vec::new(),
             task_tracker_proxy: None,
             task_tracker_settings: BTreeMap::new(),
+            task_tracker_trust: None,
         }
     }
 }

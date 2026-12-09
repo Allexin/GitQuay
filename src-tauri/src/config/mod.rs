@@ -33,7 +33,7 @@ pub use repo_state::{
     load_local_ignore, load_repo_state, normalize_ignore_path, parse_ignore_lines,
     repo_ignore_path, repo_state_path, save_local_ignore, save_repo_state,
     validate_and_normalize_ignore_path, validate_proxy_url, ProxyConfig, RepoLocalState,
-    REPO_IGNORE_FILENAME, REPO_STATE_FILENAME, REPO_STATE_VERSION,
+    TrackerTrustApproval, REPO_IGNORE_FILENAME, REPO_STATE_FILENAME, REPO_STATE_VERSION,
 };
 pub use settings::{
     app_settings_path, load_app_settings, save_app_settings, AppSettings, ExternalToolsConfig,
@@ -102,6 +102,11 @@ impl ConfigPaths {
     /// Returns `<config_dir>/GitQuay/scripts` (global custom scripts directory).
     pub fn scripts_dir(&self) -> PathBuf {
         self.app_config_dir.join("scripts")
+    }
+
+    /// Returns `<config_dir>/GitQuay/providers` (app-level external task tracker providers).
+    pub fn providers_dir(&self) -> PathBuf {
+        self.app_config_dir.join("providers")
     }
 
     /// Returns `<config_dir>/GitQuay/ipc.json` (localhost IPC server connection metadata).

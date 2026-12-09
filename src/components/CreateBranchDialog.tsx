@@ -8,7 +8,7 @@ import {
   type CreateBranchResult,
 } from "../bindings";
 import { useI18n, type Messages } from "../i18n";
-import { inspectTemplatePlaceholders } from "../lib/branches";
+import { inspectTemplatePlaceholders, type TaskTrackerBranchItem } from "../lib/branches";
 import { normalizeIpcError } from "../lib/errors";
 import { useWorkspace, type StructuredErrorEntry } from "../store/workspaceStore";
 import { StructuredErrorCard } from "./StructuredErrorBanner";
@@ -20,6 +20,7 @@ export interface CreateBranchDialogProps {
   availableStartPoints: BranchItem[];
   initialTaskKey?: string | null;
   initialTaskType?: string | null;
+  initialTask?: TaskTrackerBranchItem | null;
   onClose: () => void;
   onCreated: (result: CreateBranchResult) => Promise<void> | void;
 }
@@ -72,6 +73,7 @@ export function CreateBranchDialog({
   availableStartPoints,
   initialTaskKey = null,
   initialTaskType = null,
+  initialTask = null,
   onClose,
   onCreated,
 }: CreateBranchDialogProps) {
@@ -96,9 +98,11 @@ export function CreateBranchDialog({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<StructuredErrorEntry | null>(null);
+  const [trackerBranchSuggestion, setTrackerBranchSuggestion] = useState<string | null>(null);
 
   const rulesReqSeqRef = useRef(0);
   const previewReqSeqRef = useRef(0);
+  const trackerBranchSeqRef = useRef(0);
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
 
@@ -128,6 +132,7 @@ export function CreateBranchDialog({
     setPreview(null);
     setSubmitting(false);
     setSubmitError(null);
+    setTrackerBranchSuggestion(null);
 
     if (!isTauri()) {
       setRules(null);
@@ -135,11 +140,52 @@ export function CreateBranchDialog({
       setMode("custom");
       setTemplateKey("");
       setUserInput("");
+      if (initialTask?.branchHint) {
+        setCustomBranchName(initialTask.branchHint);
+        setTrackerBranchSuggestion(initialTask.branchHint);
+      }
       return;
     }
 
     const originProjectId = projectId;
     const seq = ++rulesReqSeqRef.current;
+    const trackerSeq = ++trackerBranchSeqRef.current;
+    let hasTemplatesLoaded = false;
+
+    if (initialTask) {
+      void commands
+        .getTrackerBranchName({
+          projectId: originProjectId,
+          task: {
+            key: initialTask.key,
+            title: initialTask.title ?? null,
+            taskType: initialTask.taskType ?? null,
+            branchHint: initialTask.branchHint ?? null,
+            statusLabel: initialTask.statusLabel,
+            statusCategory: initialTask.statusCategory,
+            priority: initialTask.priority ?? null,
+            url: initialTask.url ?? null,
+          },
+        })
+        .then((res) => {
+          if (
+            trackerBranchSeqRef.current !== trackerSeq ||
+            projectIdRef.current !== originProjectId
+          ) {
+            return;
+          }
+          if (res.status === "ok" && res.data?.branchName) {
+            setTrackerBranchSuggestion(res.data.branchName);
+            if (!hasTemplatesLoaded) {
+              setCustomBranchName((prev) => (prev.trim() ? prev : res.data.branchName!));
+            }
+          }
+        })
+        .catch(() => {
+          // Non-fatal fallback
+        });
+    }
+
     setRulesLoading(true);
     void commands
       .getBranchNamingRules(originProjectId)
@@ -151,6 +197,7 @@ export function CreateBranchDialog({
           setUserInput(loaded.resolvedUserHandle ?? "");
           const templates = loaded.availableTemplates ?? [];
           if (loaded.isConfigured && templates.length > 0) {
+            hasTemplatesLoaded = true;
             setMode("template");
             if (initialTaskType) {
               const typeLower = initialTaskType.trim().toLowerCase();
@@ -204,7 +251,7 @@ export function CreateBranchDialog({
           setRulesLoading(false);
         }
       });
-  }, [open, projectId, initialStartPoint, initialTaskKey, initialTaskType, pushError]);
+  }, [open, projectId, initialStartPoint, initialTaskKey, initialTaskType, initialTask, pushError]);
 
   const availableTemplates = useMemo(() => rules?.availableTemplates ?? [], [rules]);
   const hasTemplates = Boolean(rules?.isConfigured && availableTemplates.length > 0);
@@ -461,6 +508,32 @@ export function CreateBranchDialog({
                   }
                 }}
               />
+            </div>
+          )}
+
+          {/* Tracker provider branch name suggestion */}
+          {trackerBranchSuggestion && (
+            <div
+              data-testid="create-branch-tracker-suggestion"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-3 py-2"
+            >
+              <span className="text-[11px] text-[var(--gq-text-muted)]">
+                {t.createBranchTrackerSuggestionLabel}:{" "}
+                <strong className="font-mono text-[var(--gq-text)]">
+                  {trackerBranchSuggestion}
+                </strong>
+              </span>
+              <button
+                type="button"
+                data-testid="create-branch-use-tracker-suggestion-btn"
+                onClick={() => {
+                  setMode("custom");
+                  setCustomBranchName(trackerBranchSuggestion);
+                }}
+                className="rounded border border-[var(--gq-border-strong)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--gq-accent-text)] cursor-pointer"
+              >
+                {t.createBranchUseTrackerSuggestion.replace("{branch}", trackerBranchSuggestion)}
+              </button>
             </div>
           )}
 

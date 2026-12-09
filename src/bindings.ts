@@ -792,7 +792,8 @@ async unlockLfsFiles(request: LfsUnlockFilesRequest) : Promise<Result<LfsUnlockF
 },
 /**
  * Loads the repository's Task Tracker provider configuration (`gitquay.json` / `dgs.json`),
- * non-secret user settings (`.git/gitquay/state.json`), and OS Keyring secret presence flags.
+ * non-secret user settings (`.git/gitquay/state.json`), OS Keyring secret presence flags, and
+ * provider/destination trust approval status.
  */
 async getTaskTrackerSettings(projectId: string) : Promise<Result<TaskTrackerSettingsResponse, AppError>> {
     try {
@@ -804,11 +805,135 @@ async getTaskTrackerSettings(projectId: string) : Promise<Result<TaskTrackerSett
 },
 /**
  * Persists non-secret per-repository Task Tracker user settings & proxy config in
- * `.git/gitquay/state.json` and stores secret fields & proxy passwords strictly in the OS Keyring.
+ * `.git/gitquay/state.json`, binds trust approval to the current provider script & destination,
+ * and stores secret fields & proxy passwords strictly in the OS Keyring.
  */
 async saveTaskTrackerSettings(request: SaveTaskTrackerSettingsRequest) : Promise<Result<TaskTrackerSettingsResponse, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("save_task_tracker_settings", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Explicitly approves the repository's user-reviewed task tracker provider script (source +
+ * SHA-256) and configured destination origin(s) so saved Keyring secrets or repo-local scripts
+ * may run. Rejects stale approvals if disk state changed since Settings loaded.
+ */
+async approveTaskTrackerTrust(request: ApproveTaskTrackerTrustRequest) : Promise<Result<TaskTrackerSettingsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("approve_task_tracker_trust", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Fetches assigned tasks and detected capabilities from the repository's configured Task Tracker.
+ */
+async fetchTrackerTasks(projectId: string) : Promise<Result<FetchTasksResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("fetch_tracker_tasks", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resolves the external task URL for a Git branch via `getTaskUrlForBranch`.
+ */
+async getTrackerTaskUrl(request: GetTaskUrlRequest) : Promise<Result<TaskUrlResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_tracker_task_url", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Loads full inline task card details via optional `getTaskDetails`.
+ */
+async getTrackerTaskDetails(request: GetTaskDetailsRequest) : Promise<Result<TaskDetailsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_tracker_task_details", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Loads available workflow transitions and dynamic field descriptors via optional `getTransitions`.
+ */
+async getTrackerTransitions(request: GetTaskTransitionsRequest) : Promise<Result<TaskTransitionsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_tracker_transitions", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Executes a task workflow status transition via optional `transitionTask`.
+ */
+async transitionTrackerTask(request: TransitionTaskRequest) : Promise<Result<TransitionTaskResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("transition_tracker_task", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Posts a comment to a tracker task via optional `addComment`.
+ */
+async addTrackerComment(request: AddTaskCommentRequest) : Promise<Result<AddTaskCommentResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("add_tracker_comment", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resolves a provider-suggested branch name for a task via optional `getBranchNameForTask`.
+ */
+async getTrackerBranchName(request: GetTaskBranchNameRequest) : Promise<Result<TaskBranchNameSuggestion, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_tracker_branch_name", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Resolves a provider-suggested commit prefix via optional `getCommitPrefix`.
+ */
+async getTrackerCommitPrefix(request: GetTrackerCommitPrefixRequest) : Promise<Result<TrackerCommitPrefixResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_tracker_commit_prefix", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists custom provider actions for a task via optional `getActions`.
+ */
+async getTrackerActions(request: GetTaskActionsRequest) : Promise<Result<TaskActionsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_tracker_actions", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Runs a custom provider action via optional `runAction`.
+ */
+async runTrackerAction(request: RunTaskActionRequest) : Promise<Result<RunTaskActionResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("run_tracker_action", { request }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -835,6 +960,14 @@ projectUpdateEvent: "project-update-event"
 
 /** user-defined types **/
 
+/**
+ * Request payload for `add_tracker_comment`.
+ */
+export type AddTaskCommentRequest = { projectId: string; taskKey: string; text: string }
+/**
+ * Outcome of executing `addComment(key, text, ctx)`.
+ */
+export type AddTaskCommentResult = { taskKey: string; commentId?: string | null; message?: string | null }
 /**
  * Ahead/behind commit counts relative to upstream.
  */
@@ -890,6 +1023,10 @@ lfsAutoUnlockOnRevert?: boolean; tray?: TraySettings; updateChannel?: UpdateChan
  * Request payload for applying/finalizing a transaction in `READY_TO_REVIEW`.
  */
 export type ApplyTransactionRequest = { projectId: string; transactionId: string }
+/**
+ * Request payload for `approve_task_tracker_trust`.
+ */
+export type ApproveTaskTrackerTrustRequest = { projectId: string; expected: TrackerTrustFingerprint }
 /**
  * Single changed file entry returned by [`diff_with_branch`].
  */
@@ -1463,6 +1600,10 @@ export type ExternalGitStateKind = "MERGE" | "REBASE" | "CHERRY_PICK" | "REVERT"
  */
 export type ExternalToolsConfig = { diffTool: string | null; mergeTool: string | null; textEditor: string | null }
 /**
+ * Aggregated response returned by `fetch_tracker_tasks`.
+ */
+export type FetchTasksResponse = { projectId: string; configured: boolean; providerType?: string | null; scriptSource?: ProviderScriptSource | null; capabilities: TaskTrackerCapabilities; tasks: TaskItem[] }
+/**
  * Request payload for retrieving an inline text diff for a single repository file.
  */
 export type FileDiffRequest = { projectId: string; path: string; scope?: FileDiffScope }
@@ -1526,6 +1667,30 @@ configureHost?: string | null; port?: number | null; user?: string | null }
  * Result returned after generating an `ed25519` SSH keypair.
  */
 export type GenerateSshKeyResult = { key: SshKeyInfo; sshConfigUpdated: boolean; sshConfigPath?: string | null; hostEntryStatus?: SshConfigUpdateStatus | null }
+/**
+ * Request payload for `get_tracker_actions`.
+ */
+export type GetTaskActionsRequest = { projectId: string; task: TaskItem }
+/**
+ * Request payload for `get_tracker_branch_name`.
+ */
+export type GetTaskBranchNameRequest = { projectId: string; task: TaskItem }
+/**
+ * Request payload for `get_tracker_task_details`.
+ */
+export type GetTaskDetailsRequest = { projectId: string; taskKey: string }
+/**
+ * Request payload for `get_tracker_transitions`.
+ */
+export type GetTaskTransitionsRequest = { projectId: string; taskKey: string }
+/**
+ * Request payload for `get_tracker_task_url`.
+ */
+export type GetTaskUrlRequest = { projectId: string; branchName: string }
+/**
+ * Request payload for `get_tracker_commit_prefix`.
+ */
+export type GetTrackerCommitPrefixRequest = { projectId: string; branchName: string; task?: TaskItem | null }
 /**
  * Recognized Git hosting provider for SSH settings deep links.
  */
@@ -1959,6 +2124,10 @@ export type ProjectUpdateKind = "FS_CHANGED" | "REMOTE_POLLED" | "REMOTE_UPDATED
  */
 export type ProjectsRegistry = { version?: number; projects?: ProjectEntry[] }
 /**
+ * Where the active provider script was resolved from.
+ */
+export type ProviderScriptSource = "REPO_LOCAL" | "APP_DIR" | "BUNDLED"
+/**
  * Non-secret proxy configuration for a repository's task tracker.
  *
  * Proxy passwords are NEVER stored in `state.json`; they live in the OS Keyring under
@@ -2253,6 +2422,14 @@ autoUnlockLfs?: boolean | null }
  */
 export type RevertLocalChangesResult = { projectId: string; revertedTrackedPaths: string[]; deletedUntrackedPaths: string[]; unlockedLfsPaths?: string[]; lfsUnlockWarnings?: AppError[] }
 /**
+ * Request payload for `run_tracker_action`.
+ */
+export type RunTaskActionRequest = { projectId: string; actionId: string; task: TaskItem }
+/**
+ * Outcome of executing `runAction(actionId, task, ctx)`.
+ */
+export type RunTaskActionResult = { actionId: string; taskKey: string; success: boolean; message?: string | null; openUrl?: string | null }
+/**
  * Request payload for persisting per-repository task tracker user settings and secrets.
  */
 export type SaveTaskTrackerSettingsRequest = { projectId: string;
@@ -2386,6 +2563,54 @@ allowWhileEditorRunning?: boolean }
  */
 export type SwitchBranchResult = { projectId: string; targetBranch: string; resolvedBranch: string; createdTrackingBranch: boolean; finalized: boolean; step: TransactionStepResult; finalizedResult?: FinalizedTransaction | null }
 /**
+ * Custom team action descriptor returned by `getActions(task, ctx)`.
+ */
+export type TaskActionDescriptor = { id: string; label: string; description?: string | null; requiresConfirmation?: boolean }
+/**
+ * Response payload for `get_tracker_actions`.
+ */
+export type TaskActionsResponse = { projectId: string; taskKey: string; actions: TaskActionDescriptor[] }
+/**
+ * Response payload for `get_tracker_branch_name`.
+ */
+export type TaskBranchNameSuggestion = { projectId: string; taskKey: string; branchName?: string | null; fromProvider: boolean }
+/**
+ * Checklist entry inside a full [`TaskDetails`] card.
+ */
+export type TaskChecklistItem = { label: string; completed?: boolean }
+/**
+ * Comment item inside a [`TaskDetails`] card.
+ */
+export type TaskCommentItem = { id?: string | null; author?: string | null; body: string; createdAt?: string | null }
+/**
+ * Full task card details returned by `getTaskDetails(key, ctx)`.
+ */
+export type TaskDetails = { key: string; title?: string | null; description?: string | null; statusLabel?: string | null; statusCategory?: TaskStatusCategory; taskType?: string | null; assignee?: string | null; reporter?: string | null; priority?: string | null; url?: string | null; labels?: string[]; checklist?: TaskChecklistItem[]; links?: TaskLinkItem[]; comments?: TaskCommentItem[] }
+/**
+ * Response payload for `get_tracker_task_details`.
+ */
+export type TaskDetailsResponse = { projectId: string; details: TaskDetails }
+/**
+ * Task summary item returned by `fetchTasks(ctx)`.
+ */
+export type TaskItem = { key: string; title?: string | null; taskType?: string | null; branchHint?: string | null; statusLabel: string; statusCategory?: TaskStatusCategory; priority?: string | null; url?: string | null }
+/**
+ * External or related-issue link inside a [`TaskDetails`] card.
+ */
+export type TaskLinkItem = { label: string; url: string; kind?: string | null }
+/**
+ * Normalized workflow status category (`docs/SPECIFICATION.md` §2.4).
+ */
+export type TaskStatusCategory = "todo" | "in_progress" | "review" | "testing" | "ready" | "blocked" | "custom"
+/**
+ * Automatically detected capabilities exposed by a task tracker provider script.
+ */
+export type TaskTrackerCapabilities = { contractVersion: TaskTrackerContractVersion; fetchTasks: boolean; getTaskUrlForBranch: boolean; getTaskDetails: boolean; getTransitions: boolean; transitionTask: boolean; addComment: boolean; getBranchNameForTask: boolean; getCommitPrefix: boolean; getActions: boolean; runAction: boolean }
+/**
+ * Which provider contract version was detected for the loaded script.
+ */
+export type TaskTrackerContractVersion = "V2" | "V1_SHIM"
+/**
  * Read-only provider metadata loaded from `<Repo>/gitquay.json` (or `dgs.json`).
  */
 export type TaskTrackerProviderInfo = { providerType?: string | null; helpUrl?: string | null; configSummary?: Partial<{ [key in string]: string }> }
@@ -2404,7 +2629,47 @@ hasSecret: boolean }
 /**
  * Aggregated repository task tracker configuration and persisted user settings.
  */
-export type TaskTrackerSettingsResponse = { projectId: string; configSource: RepoConfigSource; isConfigured: boolean; provider: TaskTrackerProviderInfo; fields: TaskTrackerSettingField[]; proxy?: ProxyConfig | null; hasProxyPassword: boolean }
+export type TaskTrackerSettingsResponse = { projectId: string; configSource: RepoConfigSource; isConfigured: boolean; provider: TaskTrackerProviderInfo; fields: TaskTrackerSettingField[]; proxy?: ProxyConfig | null; hasProxyPassword: boolean;
+/**
+ * `true` when the active provider script & destination are currently approved for credentials/execution.
+ */
+trustApproved?: boolean;
+/**
+ * `true` when explicit user approval is required (repo-local script or saved Keyring secrets).
+ */
+trustRequiresApproval?: boolean;
+/**
+ * User-facing explanation when approval is missing or was invalidated by a script/destination change.
+ */
+trustReason?: string | null;
+/**
+ * Resolved provider script provenance (`REPO_LOCAL`, `APP_DIR`, `BUNDLED`).
+ */
+resolvedScriptSource?: ProviderScriptSource | null;
+/**
+ * SHA-256 hex digest of the currently resolved provider script on disk.
+ */
+resolvedScriptSha256?: string | null;
+/**
+ * Primary normalized destination origin extracted from `gitquay.json` / `dgs.json`.
+ */
+resolvedDestinationOrigin?: string | null;
+/**
+ * Complete sorted list of normalized HTTP/HTTPS origins that will be approved for outbound requests.
+ */
+resolvedAllowedOrigins?: string[] }
+/**
+ * Workflow transition descriptor returned by `getTransitions(key, ctx)`.
+ */
+export type TaskTransition = { id: string; name: string; targetStatus?: string | null; targetCategory?: TaskStatusCategory; fields?: TransitionFieldDescriptor[] }
+/**
+ * Response payload for `get_tracker_transitions`.
+ */
+export type TaskTransitionsResponse = { projectId: string; taskKey: string; transitions: TaskTransition[] }
+/**
+ * Response payload for `get_tracker_task_url`.
+ */
+export type TaskUrlResponse = { projectId: string; branchName: string; url?: string | null }
 /**
  * Sanitized technical diagnostics attached to an [`AppError`].
  *
@@ -2438,6 +2703,14 @@ favorite?: boolean | null }
  * Outcome returned by [`toggle_favorite_branch`].
  */
 export type ToggleFavoriteBranchResult = { projectId: string; branchName: string; isFavorite: boolean; favoriteBranches: string[] }
+/**
+ * Response payload for `get_tracker_commit_prefix`.
+ */
+export type TrackerCommitPrefixResponse = { projectId: string; branchName: string; prefix?: string | null; fromProvider: boolean }
+/**
+ * User-reviewed provider & destination fingerprint submitted when approving tracker trust.
+ */
+export type TrackerTrustFingerprint = { providerType: string; scriptSource: ProviderScriptSource; scriptSha256: string; allowedOrigins?: string[] }
 /**
  * Categorized update summary bucket for the Conflict & Update Review view
  * (`docs/SPECIFICATION.md` §2.1 & §9.2).
@@ -2580,6 +2853,30 @@ export type TransactionStepResult = { journal: TransactionJournal;
  * Currently unmerged files (non-empty when `journal.state` is `MERGE_CONFLICTS` or `LOCAL_CONFLICTS`).
  */
 conflicts: ConflictEntry[] }
+/**
+ * Transition screen field descriptor (`{ id, label, type, required, options?, defaultValue? }`).
+ */
+export type TransitionFieldDescriptor = { id: string; label: string; type?: TransitionFieldType; required?: boolean; options?: TransitionFieldOption[]; defaultValue?: string | null }
+/**
+ * Selectable option for `select` / `multi_select` transition fields.
+ */
+export type TransitionFieldOption = { value: string; label: string }
+/**
+ * Input control type for a dynamic transition screen field.
+ */
+export type TransitionFieldType = "text" | "textarea" | "select" | "multi_select" | "number" | "boolean" | "date" | "user"
+/**
+ * Typed value submitted for a dynamic transition screen field.
+ */
+export type TransitionFieldValue = { kind: "text"; value: string } | { kind: "number"; value: number } | { kind: "boolean"; value: boolean } | { kind: "string_list"; value: string[] }
+/**
+ * Request payload for `transition_tracker_task`.
+ */
+export type TransitionTaskRequest = { projectId: string; taskKey: string; transitionId: string; fields?: Partial<{ [key in string]: TransitionFieldValue }> }
+/**
+ * Outcome of executing `transitionTask(key, transitionId, fields?, ctx)`.
+ */
+export type TransitionTaskResult = { taskKey: string; transitionId: string; success: boolean; newStatusLabel?: string | null; newStatusCategory?: TaskStatusCategory | null; message?: string | null; fieldErrors?: Partial<{ [key in string]: string }>; taskUrl?: string | null }
 /**
  * System tray and autostart preferences.
  */

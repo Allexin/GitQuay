@@ -8,6 +8,7 @@ import {
   type SshKeyInfo,
   type TaskTrackerSettingsResponse,
   type ThemeMode,
+  type TrackerTrustFingerprint,
   type UiLayout,
   type UpdateChannel,
 } from "../bindings";
@@ -63,6 +64,36 @@ function formatSshHostStatus(status: SshConfigUpdateStatus, path: string, t: Mes
   }
 }
 
+function getDisplayedApprovedOrigins(settings: TaskTrackerSettingsResponse | null): string[] {
+  if (!settings) return [];
+  if (settings.resolvedAllowedOrigins && settings.resolvedAllowedOrigins.length > 0) {
+    return settings.resolvedAllowedOrigins;
+  }
+  if (settings.resolvedDestinationOrigin) {
+    return [settings.resolvedDestinationOrigin];
+  }
+  return [];
+}
+
+function buildExpectedTrackerTrust(
+  settings: TaskTrackerSettingsResponse | null,
+): TrackerTrustFingerprint | null {
+  if (
+    !settings ||
+    !settings.provider.providerType ||
+    !settings.resolvedScriptSource ||
+    !settings.resolvedScriptSha256
+  ) {
+    return null;
+  }
+  return {
+    providerType: settings.provider.providerType,
+    scriptSource: settings.resolvedScriptSource,
+    scriptSha256: settings.resolvedScriptSha256,
+    allowedOrigins: getDisplayedApprovedOrigins(settings),
+  };
+}
+
 export function SettingsView() {
   const { t, locale } = useI18n();
   const {
@@ -80,6 +111,7 @@ export function SettingsView() {
     setThemeMode,
     setLocale,
     pushError,
+    refreshTasks,
   } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(() =>
@@ -97,11 +129,15 @@ export function SettingsView() {
   const [savedToastVisible, setSavedToastVisible] = useState(false);
   const [saving, setSaving] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedKeyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
+      }
+      if (copiedKeyTimerRef.current) {
+        clearTimeout(copiedKeyTimerRef.current);
       }
     };
   }, []);
@@ -116,36 +152,61 @@ export function SettingsView() {
     }, 2200);
   }, []);
 
-  // Draft inputs synced with persisted settings
-  const [pollIntervalDraft, setPollIntervalDraft] = useState<string>(() =>
-    String(settings.remotePollIntervalSecs ?? 60),
-  );
-  const [gitPathDraft, setGitPathDraft] = useState<string>(() => settings.gitPathOverride ?? "");
-  const [diffToolDraft, setDiffToolDraft] = useState<string>(
-    () => settings.externalTools?.diffTool ?? "",
-  );
-  const [mergeToolDraft, setMergeToolDraft] = useState<string>(
-    () => settings.externalTools?.mergeTool ?? "",
-  );
-  const [textEditorDraft, setTextEditorDraft] = useState<string>(
-    () => settings.externalTools?.textEditor ?? "",
-  );
-  const [branchHandleDraft, setBranchHandleDraft] = useState<string>(
-    () => settings.branchUserHandle ?? "",
-  );
+  // Draft inputs synced with persisted settings. Guarded with last-synced refs so the initial
+  // mount passive effect (or an unrelated re-render) never clobbers a user edit in flight.
+  const initialPollVal = String(settings.remotePollIntervalSecs ?? 60);
+  const initialGitPathVal = settings.gitPathOverride ?? "";
+  const initialDiffToolVal = settings.externalTools?.diffTool ?? "";
+  const initialMergeToolVal = settings.externalTools?.mergeTool ?? "";
+  const initialTextEditorVal = settings.externalTools?.textEditor ?? "";
+  const initialBranchHandleVal = settings.branchUserHandle ?? "";
+
+  const [pollIntervalDraft, setPollIntervalDraft] = useState<string>(initialPollVal);
+  const [gitPathDraft, setGitPathDraft] = useState<string>(initialGitPathVal);
+  const [diffToolDraft, setDiffToolDraft] = useState<string>(initialDiffToolVal);
+  const [mergeToolDraft, setMergeToolDraft] = useState<string>(initialMergeToolVal);
+  const [textEditorDraft, setTextEditorDraft] = useState<string>(initialTextEditorVal);
+  const [branchHandleDraft, setBranchHandleDraft] = useState<string>(initialBranchHandleVal);
+
+  const lastSyncedPollRef = useRef<string>(initialPollVal);
+  const lastSyncedGitPathRef = useRef<string>(initialGitPathVal);
+  const lastSyncedToolsRef = useRef<{ diff: string; merge: string; editor: string }>({
+    diff: initialDiffToolVal,
+    merge: initialMergeToolVal,
+    editor: initialTextEditorVal,
+  });
+  const lastSyncedBranchHandleRef = useRef<string>(initialBranchHandleVal);
 
   useEffect(() => {
-    setPollIntervalDraft(String(settings.remotePollIntervalSecs ?? 60));
+    const next = String(settings.remotePollIntervalSecs ?? 60);
+    if (lastSyncedPollRef.current !== next) {
+      lastSyncedPollRef.current = next;
+      setPollIntervalDraft(next);
+    }
   }, [settings.remotePollIntervalSecs]);
 
   useEffect(() => {
-    setGitPathDraft(settings.gitPathOverride ?? "");
+    const next = settings.gitPathOverride ?? "";
+    if (lastSyncedGitPathRef.current !== next) {
+      lastSyncedGitPathRef.current = next;
+      setGitPathDraft(next);
+    }
   }, [settings.gitPathOverride]);
 
   useEffect(() => {
-    setDiffToolDraft(settings.externalTools?.diffTool ?? "");
-    setMergeToolDraft(settings.externalTools?.mergeTool ?? "");
-    setTextEditorDraft(settings.externalTools?.textEditor ?? "");
+    const nextDiff = settings.externalTools?.diffTool ?? "";
+    const nextMerge = settings.externalTools?.mergeTool ?? "";
+    const nextEditor = settings.externalTools?.textEditor ?? "";
+    if (
+      lastSyncedToolsRef.current.diff !== nextDiff ||
+      lastSyncedToolsRef.current.merge !== nextMerge ||
+      lastSyncedToolsRef.current.editor !== nextEditor
+    ) {
+      lastSyncedToolsRef.current = { diff: nextDiff, merge: nextMerge, editor: nextEditor };
+      setDiffToolDraft(nextDiff);
+      setMergeToolDraft(nextMerge);
+      setTextEditorDraft(nextEditor);
+    }
   }, [
     settings.externalTools?.diffTool,
     settings.externalTools?.mergeTool,
@@ -153,7 +214,11 @@ export function SettingsView() {
   ]);
 
   useEffect(() => {
-    setBranchHandleDraft(settings.branchUserHandle ?? "");
+    const next = settings.branchUserHandle ?? "";
+    if (lastSyncedBranchHandleRef.current !== next) {
+      lastSyncedBranchHandleRef.current = next;
+      setBranchHandleDraft(next);
+    }
   }, [settings.branchUserHandle]);
 
   // SSH Key Manager state
@@ -176,6 +241,7 @@ export function SettingsView() {
   const [trackerSettings, setTrackerSettings] = useState<TaskTrackerSettingsResponse | null>(null);
   const [trackerLoading, setTrackerLoading] = useState(false);
   const [trackerSavingProjectId, setTrackerSavingProjectId] = useState<string | null>(null);
+  const [trackerApprovingProjectId, setTrackerApprovingProjectId] = useState<string | null>(null);
   const [trackerValuesDraft, setTrackerValuesDraft] = useState<Record<string, string>>({});
   const [trackerSecretsDraft, setTrackerSecretsDraft] = useState<Record<string, string>>({});
   const [trackerSecretsCleared, setTrackerSecretsCleared] = useState<Record<string, boolean>>({});
@@ -396,6 +462,9 @@ export function SettingsView() {
         proxyPassword = "";
       }
 
+      // Keep ordinary tracker settings saves strictly separate from explicit trust approval.
+      // When a first credential is saved, the backend returns `trustRequiresApproval: true,
+      // trustApproved: false` so the user reviews the full fingerprint and origins before approving.
       const res = await commands.saveTaskTrackerSettings({
         projectId: originProjectId,
         values: { ...trackerValuesDraft },
@@ -416,6 +485,9 @@ export function SettingsView() {
           setTrackerSettings(res.data);
           hydrateTrackerDrafts(res.data);
           flashSavedToast();
+          if (!res.data.trustRequiresApproval || res.data.trustApproved) {
+            void refreshTasks(originProjectId, { force: true });
+          }
         }
       } else {
         const normalized = normalizeIpcError(
@@ -447,6 +519,57 @@ export function SettingsView() {
       }
     } finally {
       setTrackerSavingProjectId((curr) => (curr === originProjectId ? null : curr));
+    }
+  };
+
+  const handleApproveTrackerTrust = async () => {
+    const originProjectId = activeProjectId;
+    if (!originProjectId || !isTauri() || trackerSettings?.projectId !== originProjectId) {
+      return;
+    }
+    const expected = buildExpectedTrackerTrust(trackerSettings);
+    if (!expected) {
+      void loadRepoTrackerConfig(originProjectId);
+      return;
+    }
+    setTrackerApprovingProjectId(originProjectId);
+    try {
+      const res = await commands.approveTaskTrackerTrust({
+        projectId: originProjectId,
+        expected,
+      });
+      if (activeProjectIdRef.current !== originProjectId) return;
+      if (res.status === "ok") {
+        setTrackerSettings(res.data);
+        flashSavedToast();
+        void refreshTasks(originProjectId, { force: true });
+      } else {
+        const normalized = normalizeIpcError(
+          res.error,
+          "settings.tracker.approve",
+          "approve_task_tracker_trust",
+        );
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId: originProjectId,
+        });
+        // Reload current on-disk fingerprint & origins if approval was rejected (e.g. stale).
+        void loadRepoTrackerConfig(originProjectId);
+      }
+    } catch (err: unknown) {
+      if (activeProjectIdRef.current !== originProjectId) return;
+      const normalized = normalizeIpcError(
+        err,
+        "settings.tracker.approve",
+        "approve_task_tracker_trust",
+      );
+      pushError(normalized.error, {
+        isFallback: normalized.isFallback,
+        projectId: originProjectId,
+      });
+      void loadRepoTrackerConfig(originProjectId);
+    } finally {
+      setTrackerApprovingProjectId((curr) => (curr === originProjectId ? null : curr));
     }
   };
 
@@ -519,7 +642,11 @@ export function SettingsView() {
     const ok = await copyTextToClipboard(key.publicKeyText);
     if (ok) {
       setCopiedKeyName(key.name);
-      setTimeout(() => {
+      if (copiedKeyTimerRef.current) {
+        clearTimeout(copiedKeyTimerRef.current);
+      }
+      copiedKeyTimerRef.current = setTimeout(() => {
+        copiedKeyTimerRef.current = null;
         setCopiedKeyName((curr) => (curr === key.name ? null : curr));
       }, 2000);
     }
@@ -559,6 +686,7 @@ export function SettingsView() {
   const scopedRepoRules =
     activeProjectId && repoRules?.projectId === activeProjectId ? repoRules : null;
   const trackerSaving = Boolean(activeProjectId && trackerSavingProjectId === activeProjectId);
+  const trackerApproving = Boolean(activeProjectId && trackerApprovingProjectId === activeProjectId);
 
   return (
     <div data-testid="settings-view" className="max-w-3xl space-y-5">
@@ -1343,6 +1471,135 @@ export function SettingsView() {
                       ))}
                     </dl>
                   )}
+
+                {/* Provider & Destination Trust Approval Banner */}
+                {scopedTrackerSettings &&
+                  scopedTrackerSettings.isConfigured &&
+                  scopedTrackerSettings.trustRequiresApproval &&
+                  !scopedTrackerSettings.trustApproved && (() => {
+                    const displayOrigins = getDisplayedApprovedOrigins(scopedTrackerSettings);
+                    const hasReviewedFingerprint = Boolean(
+                      buildExpectedTrackerTrust(scopedTrackerSettings),
+                    );
+                    return (
+                      <div
+                        data-testid="settings-tracker-trust-banner"
+                        className="rounded-lg border border-amber-500/40 bg-[var(--gq-warning-soft)] p-3.5 space-y-2.5 text-xs"
+                      >
+                        <p className="font-semibold text-[var(--gq-warning)]">
+                          {t.settingsTrackerTrustRequiredTitle}
+                        </p>
+                        {scopedTrackerSettings.trustReason && (
+                          <p className="text-[var(--gq-text)]">
+                            {scopedTrackerSettings.trustReason}
+                          </p>
+                        )}
+                        <dl className="space-y-1.5 text-[11px] font-mono text-[var(--gq-text-muted)]">
+                          {scopedTrackerSettings.resolvedScriptSource && (
+                            <div className="flex flex-wrap gap-1.5">
+                              <dt className="font-semibold text-[var(--gq-text-subtle)]">
+                                {t.settingsTrackerTrustSourceLabel}:
+                              </dt>
+                              <dd data-testid="settings-tracker-trust-source">
+                                {scopedTrackerSettings.resolvedScriptSource}
+                              </dd>
+                            </div>
+                          )}
+                          {scopedTrackerSettings.resolvedScriptSha256 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              <dt className="font-semibold text-[var(--gq-text-subtle)]">
+                                {t.settingsTrackerTrustShaLabel}:
+                              </dt>
+                              <dd
+                                data-testid="settings-tracker-trust-sha"
+                                className="break-all"
+                              >
+                                {scopedTrackerSettings.resolvedScriptSha256}
+                              </dd>
+                            </div>
+                          )}
+                          <div>
+                            <dt className="font-semibold text-[var(--gq-text-subtle)]">
+                              {t.settingsTrackerTrustOriginsLabel}:
+                            </dt>
+                            {displayOrigins.length > 0 ? (
+                              <dd>
+                                <ul
+                                  data-testid="settings-tracker-trust-origins"
+                                  className="mt-1 list-disc list-inside space-y-0.5"
+                                >
+                                  {displayOrigins.map((origin) => (
+                                    <li key={origin} className="break-all">
+                                      {origin}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </dd>
+                            ) : (
+                              <dd
+                                data-testid="settings-tracker-trust-no-origins"
+                                className="mt-0.5 font-sans text-rose-600 dark:text-rose-300"
+                              >
+                                {t.settingsTrackerTrustNoOrigins}
+                              </dd>
+                            )}
+                          </div>
+                        </dl>
+                        <button
+                          type="button"
+                          data-testid="settings-tracker-approve-btn"
+                          disabled={trackerApproving || !hasReviewedFingerprint}
+                          onClick={() => void handleApproveTrackerTrust()}
+                          className="rounded-lg bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] disabled:opacity-50 px-3.5 py-1.5 text-xs font-semibold text-white dark:text-slate-950 cursor-pointer"
+                        >
+                          {trackerApproving
+                            ? t.settingsTrackerTrustApproving
+                            : t.settingsTrackerTrustApproveBtn}
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                {/* Already-approved Trust Audit Summary */}
+                {scopedTrackerSettings &&
+                  scopedTrackerSettings.isConfigured &&
+                  scopedTrackerSettings.trustRequiresApproval &&
+                  scopedTrackerSettings.trustApproved && (() => {
+                    const displayOrigins = getDisplayedApprovedOrigins(scopedTrackerSettings);
+                    return (
+                      <div
+                        data-testid="settings-tracker-trust-approved"
+                        className="rounded-lg border border-emerald-500/30 bg-[var(--gq-success-soft)] px-3 py-2 text-[11px] space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-[var(--gq-success)]">
+                            {t.settingsTrackerTrustApprovedBadge}
+                          </span>
+                          {scopedTrackerSettings.resolvedScriptSource && (
+                            <span className="font-mono text-[var(--gq-text-muted)]">
+                              {scopedTrackerSettings.resolvedScriptSource}
+                            </span>
+                          )}
+                          {scopedTrackerSettings.resolvedScriptSha256 && (
+                            <span
+                              data-testid="settings-tracker-approved-sha"
+                              className="font-mono text-[var(--gq-text-subtle)] break-all"
+                            >
+                              {scopedTrackerSettings.resolvedScriptSha256.slice(0, 16)}…
+                            </span>
+                          )}
+                        </div>
+                        {displayOrigins.length > 0 && (
+                          <div
+                            data-testid="settings-tracker-approved-origins"
+                            className="font-mono text-[var(--gq-text-muted)] break-all"
+                          >
+                            {t.settingsTrackerTrustOriginsLabel}: {displayOrigins.join(", ")}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                 {/* Editable per-repo user settings & OS Keyring secrets */}
                 {scopedTrackerSettings && scopedTrackerSettings.isConfigured ? (

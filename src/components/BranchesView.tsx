@@ -31,6 +31,8 @@ import { normalizeIpcError } from "../lib/errors";
 import { useWorkspace } from "../store/workspaceStore";
 import { CreateBranchDialog } from "./CreateBranchDialog";
 import { InlineDiffViewer } from "./InlineDiffViewer";
+import { TaskCard } from "./TaskCard";
+import { TaskTransitionDialog } from "./TaskTransitionDialog";
 
 export interface BranchesViewProps {
   /** Compact sidebar mode used in Classic Layout's right-split branch tree pane. */
@@ -48,6 +50,13 @@ interface CreateDialogState {
   startPoint: string | null;
   taskKey: string | null;
   taskType: string | null;
+  task: TaskTrackerBranchItem | null;
+}
+
+interface TransitionDialogState {
+  projectId: string;
+  task: TaskTrackerBranchItem;
+  taskUrl: string | null;
 }
 
 interface SwitchPreflightModalState {
@@ -80,6 +89,11 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     dashboard,
     branchTree: storeBranchTree,
     myTasks,
+    trackerCapabilities,
+    trackerConfigured,
+    trackerLoading,
+    trackerError,
+    refreshTasks,
     projectDataVersion,
     branchDiffTarget,
     openBranchDiff,
@@ -89,6 +103,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     toggleFavoriteBranch,
     markLiveTransaction,
     setActiveView,
+    setSettingsSection,
     pushError,
   } = useWorkspace();
 
@@ -100,6 +115,9 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
   const [filterQuery, setFilterQuery] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [selectedRefname, setSelectedRefname] = useState<string | null>(null);
+  const [selectedTaskKey, setSelectedTaskKey] = useState<string | null>(null);
+  const [taskDetailsRefreshSeq, setTaskDetailsRefreshSeq] = useState(0);
+  const [transitionDialog, setTransitionDialog] = useState<TransitionDialogState | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   // Context menu
@@ -111,6 +129,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     startPoint: null,
     taskKey: null,
     taskType: null,
+    task: null,
   });
   const [deleteTarget, setDeleteTarget] = useState<DeleteBranchModalState | null>(null);
   const [deleteForce, setDeleteForce] = useState(false);
@@ -186,6 +205,8 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     integratePreflightSeqRef.current += 1;
     setLocalBranchTree(null);
     setSelectedRefname(null);
+    setSelectedTaskKey(null);
+    setTransitionDialog(null);
     setContextMenu(null);
     setStatusBanner(null);
     setDiffTargetRef(null);
@@ -202,7 +223,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     setIntegrateIntoBusy(false);
     setIntegrateCurrentTarget(null);
     setIntegrateCurrentBusy(false);
-    setCreateDialog({ open: false, startPoint: null, taskKey: null, taskType: null });
+    setCreateDialog({ open: false, startPoint: null, taskKey: null, taskType: null, task: null });
   }, [activeProjectId]);
 
   const loadBranchTree = useCallback(
@@ -310,6 +331,11 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     if (!selectedRefname) return null;
     return allBranches.find((b) => b.refname === selectedRefname) ?? null;
   }, [allBranches, selectedRefname]);
+
+  const selectedTask = useMemo(() => {
+    if (!selectedTaskKey) return null;
+    return myTasks.find((task) => task.key === selectedTaskKey) ?? null;
+  }, [myTasks, selectedTaskKey]);
 
   const filteredFavorites = useMemo(
     () => filterBranchItems(effectiveTree?.favorites ?? [], filterQuery),
@@ -914,6 +940,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
   };
 
   const selectBranchRow = (refname: string) => {
+    setSelectedTaskKey(null);
     setSelectedRefname(refname);
     if (diffTargetRef && diffTargetRef !== refname) {
       branchDiffReqSeqRef.current += 1;
@@ -924,6 +951,59 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
       setFileDiffResponse(null);
       setFileDiffError(null);
       setLaunchFeedback(null);
+    }
+  };
+
+  const selectTaskRow = (task: TaskTrackerBranchItem) => {
+    setSelectedRefname(null);
+    setSelectedTaskKey(task.key);
+    if (compact) {
+      setActiveView("branches");
+    }
+  };
+
+  const handleOpenTaskForBranch = async (
+    branch: BranchItem,
+    linkedTask: TaskTrackerBranchItem | null,
+  ) => {
+    if (isSafeHttpUrl(linkedTask?.url)) {
+      openSafeExternalUrl(linkedTask.url);
+      return;
+    }
+    const originProjectId = activeProjectIdRef.current;
+    if (!originProjectId || !isTauri() || !trackerCapabilities?.getTaskUrlForBranch) {
+      return;
+    }
+    try {
+      const res = await commands.getTrackerTaskUrl({
+        projectId: originProjectId,
+        branchName: branch.branchName,
+      });
+      if (activeProjectIdRef.current !== originProjectId) return;
+      if (res.status === "ok") {
+        if (isSafeHttpUrl(res.data.url)) {
+          openSafeExternalUrl(res.data.url);
+        } else {
+          setStatusBanner(t.branchesOpenTaskNoMatch.replace("{branch}", branch.branchName));
+        }
+      } else {
+        const normalized = normalizeIpcError(
+          res.error,
+          "tracker.task_url",
+          "get_tracker_task_url",
+        );
+        pushError(normalized.error, {
+          isFallback: normalized.isFallback,
+          projectId: originProjectId,
+        });
+      }
+    } catch (err: unknown) {
+      if (activeProjectIdRef.current !== originProjectId) return;
+      const normalized = normalizeIpcError(err, "tracker.task_url", "get_tracker_task_url");
+      pushError(normalized.error, {
+        isFallback: normalized.isFallback,
+        projectId: originProjectId,
+      });
     }
   };
 
@@ -1082,32 +1162,50 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
   const renderTaskRow = (task: TaskTrackerBranchItem) => {
     const matchedBranch = findMatchingBranchForTask(task, effectiveTree);
     const hasUrl = isSafeHttpUrl(task.url);
+    const isSelected = selectedTaskKey === task.key;
+    const canTransition = Boolean(
+      trackerCapabilities?.getTransitions && trackerCapabilities?.transitionTask,
+    );
     return (
       <li
         key={`task-${task.key}`}
         data-testid={`branch-task-row-${task.key}`}
-        className="rounded-lg border border-[var(--gq-border)]/70 bg-[var(--gq-surface-elevated)] px-2.5 py-2 space-y-1.5"
+        className={`rounded-lg border px-2.5 py-2 space-y-1.5 transition-colors ${
+          isSelected
+            ? "border-[var(--gq-accent)] bg-[var(--gq-accent-soft)]/40"
+            : "border-[var(--gq-border)]/70 bg-[var(--gq-surface-elevated)] hover:border-[var(--gq-border-strong)]"
+        }`}
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-mono text-xs font-semibold text-[var(--gq-text)]">
-                {task.key}
-              </span>
-              <span
-                data-testid={`task-status-badge-${task.key}`}
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${getTaskStatusBadgeClass(task.statusCategory)}`}
-              >
-                {task.statusLabel}
-              </span>
+        <button
+          type="button"
+          data-testid={`branch-task-select-${task.key}`}
+          onClick={() => selectTaskRow(task)}
+          className="w-full text-left cursor-pointer"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono text-xs font-semibold text-[var(--gq-text)]">
+                  {task.key}
+                </span>
+                <span
+                  data-testid={`task-status-badge-${task.key}`}
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${getTaskStatusBadgeClass(task.statusCategory)}`}
+                >
+                  {task.statusLabel}
+                </span>
+              </div>
+              {task.title && (
+                <p
+                  className="text-[11px] text-[var(--gq-text-muted)] truncate mt-0.5"
+                  title={task.title}
+                >
+                  {task.title}
+                </p>
+              )}
             </div>
-            {task.title && (
-              <p className="text-[11px] text-[var(--gq-text-muted)] truncate mt-0.5" title={task.title}>
-                {task.title}
-              </p>
-            )}
           </div>
-        </div>
+        </button>
 
         <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
           {matchedBranch ? (
@@ -1122,7 +1220,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
             <span className="text-[var(--gq-text-subtle)]">{t.branchesMyTasksNoBranch}</span>
           )}
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {!matchedBranch && (
               <button
                 type="button"
@@ -1132,11 +1230,28 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
                     startPoint: null,
                     taskKey: task.key,
                     taskType: task.taskType ?? null,
+                    task,
                   })
                 }
                 className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text)] cursor-pointer"
               >
                 {t.branchesMyTasksCreateBranch}
+              </button>
+            )}
+            {canTransition && activeProjectId && (
+              <button
+                type="button"
+                data-testid={`branch-task-transition-${task.key}`}
+                onClick={() =>
+                  setTransitionDialog({
+                    projectId: activeProjectId,
+                    task,
+                    taskUrl: task.url ?? null,
+                  })
+                }
+                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gq-text)] cursor-pointer"
+              >
+                {t.trackerTransitionAction}
               </button>
             )}
             {hasUrl && (
@@ -1183,18 +1298,63 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
 
       {/* My Tasks */}
       <section data-testid="branch-section-my-tasks" className="space-y-1.5">
-        <button
-          type="button"
-          onClick={() => toggleSection("myTasks")}
-          className="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
-        >
-          <span>
-            {collapsedSections.myTasks ? "▸" : "▾"} {t.branchSectionMyTasks}
-          </span>
-          <span className="font-mono tabular-nums">{filteredTasks.length}</span>
-        </button>
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => toggleSection("myTasks")}
+            className="flex-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
+          >
+            <span>
+              {collapsedSections.myTasks ? "▸" : "▾"} {t.branchSectionMyTasks}
+            </span>
+            <span className="font-mono tabular-nums">{filteredTasks.length}</span>
+          </button>
+          {trackerConfigured && activeProjectId && (
+            <button
+              type="button"
+              data-testid="branch-my-tasks-refresh-btn"
+              disabled={trackerLoading}
+              title={t.trackerRefreshTasks}
+              onClick={() => void refreshTasks(activeProjectId, { force: true })}
+              className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[var(--gq-text-muted)] cursor-pointer"
+            >
+              ↻
+            </button>
+          )}
+        </div>
         {!collapsedSections.myTasks && (
-          filteredTasks.length === 0 ? (
+          trackerLoading && filteredTasks.length === 0 ? (
+            <p className="text-[var(--gq-text-subtle)] py-0.5 pl-3">{t.trackerLoadingTasks}</p>
+          ) : trackerError && filteredTasks.length === 0 ? (
+            <div
+              data-testid="branch-my-tasks-error"
+              className="rounded-lg border border-rose-500/40 bg-[var(--gq-danger-soft)] p-2.5 space-y-1.5 text-[11px]"
+            >
+              <p className="font-semibold text-[var(--gq-danger)]">{t.trackerLoadError}</p>
+              <p className="text-[var(--gq-text-muted)]">{trackerError.message}</p>
+              <div className="flex flex-wrap gap-1.5">
+                {activeProjectId && (
+                  <button
+                    type="button"
+                    onClick={() => void refreshTasks(activeProjectId, { force: true })}
+                    className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium cursor-pointer"
+                  >
+                    {t.trackerRefreshTasks}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsSection("task-tracker");
+                    setActiveView("settings");
+                  }}
+                  className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-accent-text)] cursor-pointer"
+                >
+                  {t.trackerOpenSettings}
+                </button>
+              </div>
+            </div>
+          ) : filteredTasks.length === 0 ? (
             <p
               data-testid="branch-my-tasks-empty"
               className="text-[var(--gq-text-subtle)] py-0.5 pl-3 leading-relaxed"
@@ -1264,7 +1424,8 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     if (!contextMenu) return null;
     const { branch, x, y } = contextMenu;
     const linkedTask = findLinkedTaskForBranch(branch, myTasks);
-    const hasTaskUrl = isSafeHttpUrl(linkedTask?.url);
+    const hasTaskUrl =
+      isSafeHttpUrl(linkedTask?.url) || Boolean(trackerCapabilities?.getTaskUrlForBranch);
     const canDeleteLocal = branch.kind === "LOCAL" && !branch.isCurrent;
     const deleteDisabledReason =
       branch.kind !== "LOCAL"
@@ -1304,7 +1465,8 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
               open: true,
               startPoint: branch.refname,
               taskKey: branch.taskKey ?? null,
-              taskType: null,
+              taskType: linkedTask?.taskType ?? null,
+              task: linkedTask ?? null,
             });
           }}
           className="w-full px-3 py-1.5 text-left hover:bg-[var(--gq-surface-elevated)] cursor-pointer"
@@ -1381,7 +1543,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           title={hasTaskUrl ? linkedTask?.url ?? undefined : t.branchesMenuOpenTaskUnavailable}
           onClick={() => {
             setContextMenu(null);
-            openSafeExternalUrl(linkedTask?.url);
+            void handleOpenTaskForBranch(branch, linkedTask);
           }}
           className="w-full px-3 py-1.5 text-left hover:bg-[var(--gq-surface-elevated)] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
         >
@@ -1420,10 +1582,37 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           availableStartPoints={allBranches}
           initialTaskKey={createDialog.taskKey}
           initialTaskType={createDialog.taskType}
+          initialTask={createDialog.task}
           onClose={() =>
-            setCreateDialog({ open: false, startPoint: null, taskKey: null, taskType: null })
+            setCreateDialog({
+              open: false,
+              startPoint: null,
+              taskKey: null,
+              taskType: null,
+              task: null,
+            })
           }
           onCreated={handleBranchCreated}
+        />
+      )}
+
+      {transitionDialog && (
+        <TaskTransitionDialog
+          open={true}
+          projectId={transitionDialog.projectId}
+          taskKey={transitionDialog.task.key}
+          taskTitle={transitionDialog.task.title ?? null}
+          taskUrl={transitionDialog.taskUrl}
+          currentStatusLabel={transitionDialog.task.statusLabel}
+          onClose={() => setTransitionDialog(null)}
+          onTransitioned={async (result) => {
+            setStatusBanner(
+              result.message ??
+                t.trackerTransitionSuccess.replace("{key}", transitionDialog.task.key),
+            );
+            setTaskDetailsRefreshSeq((prev) => prev + 1);
+            await refreshTasks(transitionDialog.projectId, { force: true });
+          }}
         />
       )}
 
@@ -1769,6 +1958,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
                         startPoint: null,
                         taskKey: null,
                         taskType: null,
+                        task: null,
                       })
                     }
                     className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--gq-text)] cursor-pointer"
@@ -1852,7 +2042,13 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
             type="button"
             data-testid="create-branch-open-btn"
             onClick={() =>
-              setCreateDialog({ open: true, startPoint: null, taskKey: null, taskType: null })
+              setCreateDialog({
+                open: true,
+                startPoint: null,
+                taskKey: null,
+                taskType: null,
+                task: null,
+              })
             }
             className="rounded-lg bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer"
           >
@@ -1920,9 +2116,36 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           )}
         </div>
 
-        {/* Right Pane: Branch Details, Quick Actions & Diff with Current */}
+        {/* Right Pane: Task Details Card OR Branch Details, Quick Actions & Diff with Current */}
         <div className="lg:col-span-7 xl:col-span-8 min-h-0 flex flex-col gap-3 overflow-hidden">
-          {!selectedBranch ? (
+          {selectedTask ? (
+            <TaskCard
+              key={`${activeProjectId}:${selectedTask.key}`}
+              projectId={activeProjectId}
+              task={selectedTask}
+              capabilities={trackerCapabilities}
+              matchedBranch={findMatchingBranchForTask(selectedTask, effectiveTree)}
+              refreshTrigger={taskDetailsRefreshSeq}
+              onSwitchBranch={(branch) => void handleStartSwitchBranch(branch)}
+              onCreateBranch={(task) =>
+                setCreateDialog({
+                  open: true,
+                  startPoint: null,
+                  taskKey: task.key,
+                  taskType: task.taskType ?? null,
+                  task,
+                })
+              }
+              onOpenTransition={(task, taskUrl) =>
+                setTransitionDialog({
+                  projectId: activeProjectId,
+                  task,
+                  taskUrl: taskUrl ?? task.url ?? null,
+                })
+              }
+              onTaskMutated={() => refreshTasks(activeProjectId, { force: true })}
+            />
+          ) : !selectedBranch ? (
             <div className="flex-1 flex items-center justify-center rounded-xl border border-dashed border-[var(--gq-border)] bg-[var(--gq-surface)] p-6 text-center text-xs text-[var(--gq-text-muted)]">
               {t.branchesSelectPrompt}
             </div>
@@ -1986,7 +2209,8 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
                         open: true,
                         startPoint: selectedBranch.refname,
                         taskKey: selectedBranch.taskKey ?? null,
-                        taskType: null,
+                        taskType: selectedLinkedTask?.taskType ?? null,
+                        task: selectedLinkedTask ?? null,
                       })
                     }
                     className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 font-medium cursor-pointer"
@@ -2044,10 +2268,41 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
                       : t.branchesMenuFavorite}
                   </button>
 
-                  {selectedHasTaskUrl && (
+                  {selectedLinkedTask && (
                     <button
                       type="button"
-                      onClick={() => openSafeExternalUrl(selectedLinkedTask?.url)}
+                      data-testid="selected-branch-view-task-btn"
+                      onClick={() => selectTaskRow(selectedLinkedTask)}
+                      className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 font-medium text-[var(--gq-text)] cursor-pointer"
+                    >
+                      {t.trackerViewDetails} ({selectedLinkedTask.key})
+                    </button>
+                  )}
+
+                  {selectedLinkedTask &&
+                    trackerCapabilities?.getTransitions &&
+                    trackerCapabilities?.transitionTask && (
+                      <button
+                        type="button"
+                        data-testid="selected-branch-transition-task-btn"
+                        onClick={() =>
+                          setTransitionDialog({
+                            projectId: activeProjectId,
+                            task: selectedLinkedTask,
+                            taskUrl: selectedLinkedTask.url ?? null,
+                          })
+                        }
+                        className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 font-medium text-[var(--gq-text)] cursor-pointer"
+                      >
+                        {t.trackerTransitionAction}
+                      </button>
+                    )}
+
+                  {(selectedHasTaskUrl || Boolean(trackerCapabilities?.getTaskUrlForBranch)) && (
+                    <button
+                      type="button"
+                      data-testid="selected-branch-open-task-btn"
+                      onClick={() => void handleOpenTaskForBranch(selectedBranch, selectedLinkedTask)}
                       className="rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 font-medium text-[var(--gq-accent-text)] cursor-pointer"
                     >
                       {t.branchesMenuOpenTask}

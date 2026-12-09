@@ -442,6 +442,7 @@ fn repo_state_and_local_ignore_persist_and_normalize_cleanly() {
             username: Some("proxyuser".to_string()),
         }),
         task_tracker_settings: settings,
+        task_tracker_trust: None,
     };
     save_repo_state(&git_dir, &state).expect("save repo state");
     assert_eq!(load_repo_state(&git_dir).expect("reload state"), state);

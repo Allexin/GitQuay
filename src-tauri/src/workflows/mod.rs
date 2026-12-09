@@ -59,7 +59,8 @@ pub use clone_wizard::{
     SshKeyInfo,
 };
 pub use commit_revert::{
-    add_local_ignore, apply_commit_prefix, categorize_change_path, commit_and_push, commit_only,
+    add_local_ignore, apply_commit_prefix, categorize_change_path, commit_and_push,
+    commit_and_push_with_prefix_resolver, commit_only, commit_only_with_prefix_resolver,
     derive_commit_prefix, derive_task_key_from_branch, format_default_commit_prefix, get_file_diff,
     get_world_partition_labels, is_entry_locally_ignored, is_path_locally_ignored,
     is_world_partition_external_path, launch_file_diff, list_local_changes, list_local_ignore,
@@ -97,7 +98,8 @@ pub use lfs_locks::{
     LfsUnlockFilesResult, ListLfsLocksRequest,
 };
 pub use task_tracker_settings::{
-    get_task_tracker_settings, save_task_tracker_settings, SaveTaskTrackerSettingsRequest,
+    get_task_tracker_settings, get_task_tracker_settings_with_app_dir, save_task_tracker_settings,
+    save_task_tracker_settings_with_app_dir, SaveTaskTrackerSettingsRequest,
     TaskTrackerProviderInfo, TaskTrackerSettingField, TaskTrackerSettingsResponse,
 };
 pub use transactions::{
