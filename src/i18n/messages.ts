@@ -52,6 +52,7 @@ export interface Messages {
   navWorkspace: string;
   navDashboard: string;
   navChanges: string;
+  navConflicts: string;
   navBranches: string;
   navHistory: string;
   navWorldPartition: string;
@@ -324,6 +325,172 @@ export interface Messages {
   sshGeneratingKey: string;
   sshKeyNameLabel: string;
   sshCommentLabel: string;
+
+  // Changes & Commit View
+  changesTitle: string;
+  changesSubtitle: string;
+  changesNoProject: string;
+  changesLoading: string;
+  changesEmptyTitle: string;
+  changesEmptyDescription: string;
+  changesSearchPlaceholder: string;
+  changesNoMatches: string;
+  changesViewTree: string;
+  changesViewFlat: string;
+  changesSelectAll: string;
+  changesDeselectAll: string;
+  changesSelectedSummary: string;
+  changesCategoryContent: string;
+  changesCategorySource: string;
+  changesCategoryOther: string;
+  changesCategoryLocalIgnore: string;
+  changesStatusModified: string;
+  changesStatusAdded: string;
+  changesStatusDeleted: string;
+  changesStatusRenamed: string;
+  changesStatusCopied: string;
+  changesStatusUntracked: string;
+  changesStatusUnmerged: string;
+  changesStatusStaged: string;
+  changesLfsLockedByYou: string;
+  changesLfsLockedByOther: string;
+  changesLfsUnknownOwner: string;
+  changesWpLoadingLabel: string;
+  changesWpActorBadge: string;
+  changesWpFallbackBadge: string;
+  changesRevealInExplorer: string;
+  changesDiffScopeAria: string;
+  changesViewModeAria: string;
+  changesSelectFileAria: string;
+  changesSelectFolderAria: string;
+  changesSelectGroupAria: string;
+  changesPushBranchFirstTime: string;
+  changesAddLocalIgnore: string;
+  changesRemoveLocalIgnore: string;
+  changesLocalIgnoreHint: string;
+  changesLocalIgnoreSelectedWarning: string;
+  changesUnmergedWarning: string;
+  changesOpenConflictsView: string;
+  changesRevertSelected: string;
+  changesRevertFile: string;
+  changesRevertConfirmTitle: string;
+  changesRevertConfirmDescription: string;
+  changesRevertTrackedListTitle: string;
+  changesRevertUntrackedListTitle: string;
+  changesRevertConfirmAction: string;
+  changesRevertInProgress: string;
+  changesDiffSelectFilePrompt: string;
+  changesDiffLoading: string;
+  changesDiffEmpty: string;
+  changesDiffErrorTitle: string;
+  changesDiffRetry: string;
+  changesDiffTruncated: string;
+  changesDiffScopeHead: string;
+  changesDiffScopeStaged: string;
+  changesDiffScopeUnstaged: string;
+  changesDiffOpenExternal: string;
+  changesDiffOpening: string;
+  changesDiffLaunchedPlugin: string;
+  changesDiffLaunchedProxy: string;
+  changesDiffLaunchedExternal: string;
+  changesBinaryFileTitle: string;
+  changesBinaryFileDescription: string;
+  changesUassetTitle: string;
+  changesUassetOpenDiff: string;
+  changesUassetPackagePath: string;
+  changesUassetDiffMode: string;
+  changesUassetDiffModeLive: string;
+  changesUassetDiffModeProxy: string;
+  changesUassetActorLabel: string;
+  changesUassetAssetClass: string;
+  changesUassetOuterMap: string;
+  changesCommitSectionTitle: string;
+  changesCommitPlaceholder: string;
+  changesCommitAutoPrefixToggle: string;
+  changesCommitPrefixPreview: string;
+  changesCommitAndPush: string;
+  changesCommitOnly: string;
+  changesPushUnpushed: string;
+  changesCommitBusy: string;
+  changesPushBusy: string;
+  changesCommitSuccess: string;
+  changesCommitPushSuccess: string;
+  changesPushSuccess: string;
+  changesLfsUnlockWarningTitle: string;
+  changesUnpushedCount: string;
+
+  // Conflict & Update Review View
+  conflictsTitle: string;
+  conflictsNoProject: string;
+  conflictsLoading: string;
+  conflictsLoadErrorTitle: string;
+  conflictsEmptyTitle: string;
+  conflictsEmptyDescription: string;
+  liveTxBannerBadge: string;
+  liveTxBannerTitle: string;
+  liveTxBannerDescription: string;
+  liveTxOpenReview: string;
+  conflictsBackToDashboard: string;
+  conflictsHeaderPill: string;
+  conflictsPhaseIndicatorLabel: string;
+  conflictsPhase1Title: string;
+  conflictsPhase1Description: string;
+  conflictsPhase2Title: string;
+  conflictsPhase2Description: string;
+  conflictsReviewPhaseTitle: string;
+  conflictsReviewPhaseDescription: string;
+  conflictsRemainingBadge: string;
+  conflictsAllResolvedBadge: string;
+  conflictsSearchPlaceholder: string;
+  conflictsNoMatches: string;
+  conflictsCatConflicts: string;
+  conflictsCatAutoMerged: string;
+  conflictsCatUpdated: string;
+  conflictsCatAdded: string;
+  conflictsCatDeleted: string;
+  conflictsCatRenamed: string;
+  conflictsKindBothModified: string;
+  conflictsKindBothAdded: string;
+  conflictsKindDeletedByLocal: string;
+  conflictsKindDeletedByServer: string;
+  conflictsKindBothDeleted: string;
+  conflictsStatusUnresolved: string;
+  conflictsStatusResolved: string;
+  conflictsKeepLocal: string;
+  conflictsUseServer: string;
+  conflictsThreeWayMerge: string;
+  conflictsResolvedManual: string;
+  conflictsMergingBusy: string;
+  conflictsBulkKeepLocal: string;
+  conflictsBulkUseServer: string;
+  conflictsBulkSelectedLabel: string;
+  conflictsBulkConfirmTitle: string;
+  conflictsBulkConfirmKeepLocal: string;
+  conflictsBulkConfirmUseServer: string;
+  conflictsBulkConfirmAction: string;
+  conflictsContinuePhase2: string;
+  conflictsContinueToReview: string;
+  conflictsApplyUpdate: string;
+  conflictsApplyDisabledTooltip: string;
+  conflictsCancelRollback: string;
+  conflictsRollbackConfirmTitle: string;
+  conflictsRollbackConfirmDescription: string;
+  conflictsRollbackConfirmAction: string;
+  conflictsMergeResultResolved: string;
+  conflictsMergeResultUnmodified: string;
+  conflictsMergeResultMarkersRemain: string;
+  conflictsMergeResultNonZero: string;
+  conflictsAppliedSuccess: string;
+  conflictsRolledBackSuccess: string;
+  conflictsPreviewTitle: string;
+  conflictsPreviewSelectPrompt: string;
+  conflictsPreviewAvailability: string;
+  conflictsSelectConflictAria: string;
+  conflictsSideBase: string;
+  conflictsSideLocal: string;
+  conflictsSideServer: string;
+  conflictsSidePresent: string;
+  conflictsSideAbsent: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -380,6 +547,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     navWorkspace: "Workspace",
     navDashboard: "Dashboard",
     navChanges: "Changes",
+    navConflicts: "Conflicts & Review",
     navBranches: "Branches",
     navHistory: "History & Review",
     navWorldPartition: "World Partition",
@@ -660,6 +828,186 @@ export const MESSAGES: Record<Locale, Messages> = {
     sshGeneratingKey: "Generating...",
     sshKeyNameLabel: "Key filename",
     sshCommentLabel: "Comment (email)",
+
+    changesTitle: "Changes & Commit",
+    changesSubtitle: "Inspect working-tree changes, manage Local Ignore, and send commits to server",
+    changesNoProject: "Select a project to inspect local changes.",
+    changesLoading: "Loading local changes...",
+    changesEmptyTitle: "Working tree is clean",
+    changesEmptyDescription: "No modified, staged, or untracked files detected in this repository.",
+    changesSearchPlaceholder: "Filter files, status, lock owner, or actor label...",
+    changesNoMatches: "No files match your filter.",
+    changesViewTree: "Tree",
+    changesViewFlat: "Grouped List",
+    changesSelectAll: "Select all",
+    changesDeselectAll: "Clear",
+    changesSelectedSummary: "{selected} of {total} selected",
+    changesCategoryContent: "Content",
+    changesCategorySource: "Source",
+    changesCategoryOther: "Other",
+    changesCategoryLocalIgnore: "Local Ignore",
+    changesStatusModified: "Modified",
+    changesStatusAdded: "Added",
+    changesStatusDeleted: "Deleted",
+    changesStatusRenamed: "Renamed",
+    changesStatusCopied: "Copied",
+    changesStatusUntracked: "Untracked",
+    changesStatusUnmerged: "Conflicted",
+    changesStatusStaged: "Staged",
+    changesLfsLockedByYou: "Locked by you",
+    changesLfsLockedByOther: "Locked by {owner}",
+    changesLfsUnknownOwner: "Unknown",
+    changesWpLoadingLabel: "Resolving actor...",
+    changesWpActorBadge: "Actor",
+    changesWpFallbackBadge: "World Partition",
+    changesRevealInExplorer: "Open in Explorer",
+    changesDiffScopeAria: "Diff scope",
+    changesViewModeAria: "File list view mode",
+    changesSelectFileAria: "Select {path}",
+    changesSelectFolderAria: "Select folder {path}",
+    changesSelectGroupAria: "Select group {group}",
+    changesPushBranchFirstTime: "Publish branch",
+    changesAddLocalIgnore: "Add to Local Ignore",
+    changesRemoveLocalIgnore: "Remove from Local Ignore",
+    changesLocalIgnoreHint: "Stored in .git/gitquay/ignore — never modifies .gitignore",
+    changesLocalIgnoreSelectedWarning:
+      "{count} locally ignored file(s) explicitly selected for this commit.",
+    changesUnmergedWarning:
+      "Unmerged conflict files exist. Resolve conflicts in Conflict & Update Review before committing.",
+    changesOpenConflictsView: "Open Conflict Review",
+    changesRevertSelected: "Revert Selected",
+    changesRevertFile: "Revert",
+    changesRevertConfirmTitle: "Confirm Safe Revert",
+    changesRevertConfirmDescription:
+      "Tracked modifications will be restored to HEAD and untracked files will be permanently deleted. This never uses git stash.",
+    changesRevertTrackedListTitle: "Tracked files to revert ({count})",
+    changesRevertUntrackedListTitle: "Untracked files to delete ({count})",
+    changesRevertConfirmAction: "Revert {count} File(s)",
+    changesRevertInProgress: "Reverting...",
+    changesDiffSelectFilePrompt: "Select a file from the left pane to preview its diff.",
+    changesDiffLoading: "Loading diff preview...",
+    changesDiffEmpty: "No textual differences for this diff scope.",
+    changesDiffErrorTitle: "Unable to load diff preview",
+    changesDiffRetry: "Retry",
+    changesDiffTruncated: "Diff output was truncated at 512 KiB for responsiveness.",
+    changesDiffScopeHead: "vs HEAD",
+    changesDiffScopeStaged: "Staged",
+    changesDiffScopeUnstaged: "Unstaged",
+    changesDiffOpenExternal: "Open External Diff",
+    changesDiffOpening: "Opening diff...",
+    changesDiffLaunchedPlugin: "Opened live asset diff in Unreal Editor.",
+    changesDiffLaunchedProxy: "Launched Unreal asset diff via gitquay merge-proxy.",
+    changesDiffLaunchedExternal: "Launched external diff tool.",
+    changesBinaryFileTitle: "Binary File",
+    changesBinaryFileDescription:
+      "Inline text diff is not available for binary files. Launch an external diff tool instead.",
+    changesUassetTitle: "Unreal Engine Binary Asset",
+    changesUassetOpenDiff: "Open Diff",
+    changesUassetPackagePath: "UE Package",
+    changesUassetDiffMode: "Diff Tool",
+    changesUassetDiffModeLive: "Live Unreal Editor Plugin",
+    changesUassetDiffModeProxy: "Headless gitquay merge-proxy",
+    changesUassetActorLabel: "Actor Label",
+    changesUassetAssetClass: "Asset Class",
+    changesUassetOuterMap: "Level / Outer Map",
+    changesCommitSectionTitle: "Commit & Push",
+    changesCommitPlaceholder: "Describe your changes...",
+    changesCommitAutoPrefixToggle: "Auto-prefix commit message",
+    changesCommitPrefixPreview: "Prefix: {prefix}",
+    changesCommitAndPush: "Commit & Push",
+    changesCommitOnly: "Commit Only",
+    changesPushUnpushed: "Push Unpushed",
+    changesCommitBusy: "Committing...",
+    changesPushBusy: "Pushing...",
+    changesCommitSuccess: "Created commit {hash}.",
+    changesCommitPushSuccess: "Committed {hash} and pushed to {remote}.",
+    changesPushSuccess: "Pushed {count} commit(s) to {remote}.",
+    changesLfsUnlockWarningTitle: "Commit succeeded, but LFS unlock reported warnings:",
+    changesUnpushedCount: "{count} unpushed",
+
+    conflictsTitle: "Conflict & Update Review",
+    conflictsNoProject: "Select a project to inspect active transactions or conflicts.",
+    conflictsLoading: "Loading transaction and conflict state...",
+    conflictsLoadErrorTitle: "Unable to load update review",
+    conflictsEmptyTitle: "No active update or conflicts",
+    conflictsEmptyDescription:
+      "There is no Zero-Stash transaction awaiting conflict resolution or review for this repository.",
+    liveTxBannerBadge: "Update Awaiting Review",
+    liveTxBannerTitle: "Update paused for review",
+    liveTxBannerDescription:
+      "Review the incoming changes and click Apply Update to finalize (including engine post-update hooks), or Cancel & Rollback to restore your exact pre-update state.",
+    liveTxOpenReview: "Open Update Review",
+    conflictsBackToDashboard: "Back to Dashboard",
+    conflictsHeaderPill: "Review ({count})",
+    conflictsPhaseIndicatorLabel: "Zero-Stash Transaction Phases",
+    conflictsPhase1Title: "Phase 1 — Server Merge Conflicts",
+    conflictsPhase1Description:
+      "Resolve conflicts between your unpushed local commits and incoming server changes.",
+    conflictsPhase2Title: "Phase 2 — Local Re-apply Conflicts",
+    conflictsPhase2Description:
+      "Resolve conflicts while re-applying your uncommitted working-tree edits onto the updated server branch.",
+    conflictsReviewPhaseTitle: "Review & Apply Update",
+    conflictsReviewPhaseDescription:
+      "All conflicts are resolved. Review the categorized update summary, then click Apply Update or Cancel & Rollback.",
+    conflictsRemainingBadge: "{count} conflict(s) remaining",
+    conflictsAllResolvedBadge: "All conflicts resolved",
+    conflictsSearchPlaceholder: "Filter changed or conflicted files...",
+    conflictsNoMatches: "No files match your filter.",
+    conflictsCatConflicts: "Conflicts",
+    conflictsCatAutoMerged: "Auto-Merged",
+    conflictsCatUpdated: "Updated",
+    conflictsCatAdded: "Added",
+    conflictsCatDeleted: "Deleted",
+    conflictsCatRenamed: "Renamed",
+    conflictsKindBothModified: "Both Modified",
+    conflictsKindBothAdded: "Both Added",
+    conflictsKindDeletedByLocal: "Deleted Locally",
+    conflictsKindDeletedByServer: "Deleted on Server",
+    conflictsKindBothDeleted: "Both Deleted",
+    conflictsStatusUnresolved: "Unresolved",
+    conflictsStatusResolved: "Resolved",
+    conflictsKeepLocal: "Keep Local",
+    conflictsUseServer: "Use Server",
+    conflictsThreeWayMerge: "3-Way Merge",
+    conflictsResolvedManual: "Manual",
+    conflictsMergingBusy: "Merging...",
+    conflictsBulkKeepLocal: "Keep Local (Bulk)",
+    conflictsBulkUseServer: "Use Server (Bulk)",
+    conflictsBulkSelectedLabel: "{count} conflict(s) targeted",
+    conflictsBulkConfirmTitle: "Confirm Bulk Conflict Resolution",
+    conflictsBulkConfirmKeepLocal:
+      "Resolve {count} conflicted file(s) by keeping your Local version? Server changes in these files will be overwritten.",
+    conflictsBulkConfirmUseServer:
+      "Resolve {count} conflicted file(s) by using the Server version? Local changes in these files will be overwritten.",
+    conflictsBulkConfirmAction: "Resolve {count} File(s)",
+    conflictsContinuePhase2: "Continue to Phase 2",
+    conflictsContinueToReview: "Continue to Review",
+    conflictsApplyUpdate: "Apply Update",
+    conflictsApplyDisabledTooltip:
+      "Resolve all remaining conflicts and finish the current phase before applying.",
+    conflictsCancelRollback: "Cancel & Rollback",
+    conflictsRollbackConfirmTitle: "Cancel & Rollback Transaction",
+    conflictsRollbackConfirmDescription:
+      "Abort this transaction and restore the repository, working tree, and staging area to their exact pre-operation state (without git stash).",
+    conflictsRollbackConfirmAction: "Rollback to Pre-Operation State",
+    conflictsMergeResultResolved: "Resolved '{path}' via 3-Way Merge Tool.",
+    conflictsMergeResultUnmodified:
+      "3-Way Merge Tool exited cleanly, but '{path}' was not modified — conflict remains unresolved.",
+    conflictsMergeResultMarkersRemain:
+      "'{path}' still contains Git conflict markers — conflict remains unresolved.",
+    conflictsMergeResultNonZero:
+      "3-Way Merge Tool exited with code {code} — '{path}' remains unresolved.",
+    conflictsAppliedSuccess: "Update applied cleanly ({count} file(s) changed).",
+    conflictsRolledBackSuccess: "Transaction rolled back to exact pre-operation state.",
+    conflictsPreviewTitle: "File Details & Diff",
+    conflictsPreviewSelectPrompt: "Select a file from the categorized tree to inspect its details.",
+    conflictsPreviewAvailability: "Version Availability",
+    conflictsSelectConflictAria: "Select conflict {path}",
+    conflictsSideBase: "Base",
+    conflictsSideLocal: "Local",
+    conflictsSideServer: "Server",
+    conflictsSidePresent: "Present",
+    conflictsSideAbsent: "Deleted / Absent",
   },
   ru: {
     appName: "GitQuay",
@@ -715,6 +1063,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     navWorkspace: "Рабочее пространство",
     navDashboard: "Обзор",
     navChanges: "Изменения",
+    navConflicts: "Конфликты и проверка",
     navBranches: "Ветки",
     navHistory: "История и ревью",
     navWorldPartition: "World Partition",
@@ -995,5 +1344,186 @@ export const MESSAGES: Record<Locale, Messages> = {
     sshGeneratingKey: "Создание...",
     sshKeyNameLabel: "Имя файла ключа",
     sshCommentLabel: "Комментарий (email)",
+
+    changesTitle: "Изменения и коммит",
+    changesSubtitle:
+      "Просмотр локальных изменений, управление Local Ignore и отправка коммитов на сервер",
+    changesNoProject: "Выберите проект для просмотра локальных изменений.",
+    changesLoading: "Загрузка локальных изменений...",
+    changesEmptyTitle: "Рабочая копия чиста",
+    changesEmptyDescription: "Изменённых, проиндексированных или новых файлов в репозитории нет.",
+    changesSearchPlaceholder: "Фильтр по файлу, статусу, блокировке LFS или актору...",
+    changesNoMatches: "Нет файлов, подходящих под фильтр.",
+    changesViewTree: "Дерево",
+    changesViewFlat: "По группам",
+    changesSelectAll: "Выбрать все",
+    changesDeselectAll: "Снять",
+    changesSelectedSummary: "Выбрано {selected} из {total}",
+    changesCategoryContent: "Контент (Content)",
+    changesCategorySource: "Исходный код (Source)",
+    changesCategoryOther: "Прочее (Other)",
+    changesCategoryLocalIgnore: "Локальный игнор",
+    changesStatusModified: "Изменён",
+    changesStatusAdded: "Добавлен",
+    changesStatusDeleted: "Удалён",
+    changesStatusRenamed: "Переименован",
+    changesStatusCopied: "Скопирован",
+    changesStatusUntracked: "Неотслеживаемый",
+    changesStatusUnmerged: "Конфликт",
+    changesStatusStaged: "В индексе",
+    changesLfsLockedByYou: "Заблокировано вами",
+    changesLfsLockedByOther: "Блокировка: {owner}",
+    changesLfsUnknownOwner: "Неизвестно",
+    changesWpLoadingLabel: "Загрузка метки актора...",
+    changesWpActorBadge: "Актор",
+    changesWpFallbackBadge: "World Partition",
+    changesRevealInExplorer: "Открыть в проводнике",
+    changesDiffScopeAria: "Режим сравнения",
+    changesViewModeAria: "Вид списка файлов",
+    changesSelectFileAria: "Выбрать {path}",
+    changesSelectFolderAria: "Выбрать папку {path}",
+    changesSelectGroupAria: "Выбрать группу {group}",
+    changesPushBranchFirstTime: "Опубликовать ветку",
+    changesAddLocalIgnore: "В локальный игнор",
+    changesRemoveLocalIgnore: "Убрать из локального игнора",
+    changesLocalIgnoreHint: "Хранится в .git/gitquay/ignore — .gitignore не изменяется",
+    changesLocalIgnoreSelectedWarning:
+      "Явно выбрано файлов из локального игнора для этого коммита: {count}.",
+    changesUnmergedWarning:
+      "Есть файлы с неразрешёнными конфликтами. Разрешите их в разделе «Конфликты и проверка» перед коммитом.",
+    changesOpenConflictsView: "Открыть разрешение конфликтов",
+    changesRevertSelected: "Откатить выбранные",
+    changesRevertFile: "Откатить",
+    changesRevertConfirmTitle: "Подтвердите безопасный откат",
+    changesRevertConfirmDescription:
+      "Отслеживаемые файлы будут восстановлены до HEAD, а неотслеживаемые файлы — удалены безвозвратно. git stash не используется.",
+    changesRevertTrackedListTitle: "Отслеживаемые файлы для отката ({count})",
+    changesRevertUntrackedListTitle: "Неотслеживаемые файлы для удаления ({count})",
+    changesRevertConfirmAction: "Откатить файлов: {count}",
+    changesRevertInProgress: "Откат...",
+    changesDiffSelectFilePrompt: "Выберите файл в левой панели для просмотра diff.",
+    changesDiffLoading: "Загрузка diff...",
+    changesDiffEmpty: "Для выбранного режима сравнения текстовых отличий нет.",
+    changesDiffErrorTitle: "Не удалось загрузить diff",
+    changesDiffRetry: "Повторить",
+    changesDiffTruncated: "Вывод diff обрезан до 512 КиБ для быстродействия.",
+    changesDiffScopeHead: "С HEAD",
+    changesDiffScopeStaged: "В индексе",
+    changesDiffScopeUnstaged: "В рабочей копии",
+    changesDiffOpenExternal: "Внешний diff",
+    changesDiffOpening: "Открытие diff...",
+    changesDiffLaunchedPlugin: "Открыт живой diff ассета в Unreal Editor.",
+    changesDiffLaunchedProxy: "Запущен diff ассета Unreal через gitquay merge-proxy.",
+    changesDiffLaunchedExternal: "Запущен внешний инструмент сравнения.",
+    changesBinaryFileTitle: "Бинарный файл",
+    changesBinaryFileDescription:
+      "Текстовый просмотр недоступен для бинарных файлов. Запустите внешний инструмент сравнения.",
+    changesUassetTitle: "Бинарный ассет Unreal Engine",
+    changesUassetOpenDiff: "Открыть Diff",
+    changesUassetPackagePath: "Пакет UE",
+    changesUassetDiffMode: "Инструмент сравнения",
+    changesUassetDiffModeLive: "Живой плагин Unreal Editor",
+    changesUassetDiffModeProxy: "Автономный gitquay merge-proxy",
+    changesUassetActorLabel: "Метка актора",
+    changesUassetAssetClass: "Класс ассета",
+    changesUassetOuterMap: "Уровень / Карта",
+    changesCommitSectionTitle: "Коммит и отправка",
+    changesCommitPlaceholder: "Опишите внесённые изменения...",
+    changesCommitAutoPrefixToggle: "Автопрефикс сообщения коммита",
+    changesCommitPrefixPreview: "Префикс: {prefix}",
+    changesCommitAndPush: "Закоммитить и отправить",
+    changesCommitOnly: "Только коммит",
+    changesPushUnpushed: "Отправить локальные",
+    changesCommitBusy: "Создание коммита...",
+    changesPushBusy: "Отправка...",
+    changesCommitSuccess: "Создан коммит {hash}.",
+    changesCommitPushSuccess: "Создан коммит {hash} и отправлен в {remote}.",
+    changesPushSuccess: "Отправлено коммитов ({count}) в {remote}.",
+    changesLfsUnlockWarningTitle: "Коммит выполнен, но разблокировка LFS вернула предупреждения:",
+    changesUnpushedCount: "не отправлено: {count}",
+
+    conflictsTitle: "Конфликты и проверка обновления",
+    conflictsNoProject: "Выберите проект для просмотра активной транзакции или конфликтов.",
+    conflictsLoading: "Загрузка состояния транзакции и конфликтов...",
+    conflictsLoadErrorTitle: "Не удалось загрузить проверку обновления",
+    conflictsEmptyTitle: "Нет активного обновления или конфликтов",
+    conflictsEmptyDescription:
+      "Для этого репозитория нет транзакции без stash, ожидающей разрешения конфликтов или подтверждения.",
+    liveTxBannerBadge: "Ожидает подтверждения",
+    liveTxBannerTitle: "Обновление приостановлено для проверки",
+    liveTxBannerDescription:
+      "Проверьте входящие изменения и нажмите «Применить обновление» (включая хуки движка) либо «Отменить и откатить» для точного восстановления исходного состояния.",
+    liveTxOpenReview: "Открыть проверку обновления",
+    conflictsBackToDashboard: "На экран обзора",
+    conflictsHeaderPill: "Проверка ({count})",
+    conflictsPhaseIndicatorLabel: "Этапы транзакции без stash",
+    conflictsPhase1Title: "Этап 1 — Конфликты слияния с сервером",
+    conflictsPhase1Description:
+      "Разрешите конфликты между вашими неотправленными коммитами и входящими изменениями с сервера.",
+    conflictsPhase2Title: "Этап 2 — Конфликты локальных изменений",
+    conflictsPhase2Description:
+      "Разрешите конфликты при повторном применении ваших незакоммиченных правок поверх обновлённой ветки.",
+    conflictsReviewPhaseTitle: "Проверка и применение обновления",
+    conflictsReviewPhaseDescription:
+      "Все конфликты разрешены. Проверьте список изменений и нажмите «Применить обновление» или «Отменить и откатить».",
+    conflictsRemainingBadge: "Осталось конфликтов: {count}",
+    conflictsAllResolvedBadge: "Все конфликты разрешены",
+    conflictsSearchPlaceholder: "Фильтр изменённых или конфликтных файлов...",
+    conflictsNoMatches: "Нет файлов, подходящих под фильтр.",
+    conflictsCatConflicts: "Конфликты",
+    conflictsCatAutoMerged: "Авто-слияние",
+    conflictsCatUpdated: "Обновлено",
+    conflictsCatAdded: "Добавлено",
+    conflictsCatDeleted: "Удалено",
+    conflictsCatRenamed: "Переименовано",
+    conflictsKindBothModified: "Изменён с обеих сторон",
+    conflictsKindBothAdded: "Добавлен с обеих сторон",
+    conflictsKindDeletedByLocal: "Удалён локально",
+    conflictsKindDeletedByServer: "Удалён на сервере",
+    conflictsKindBothDeleted: "Удалён с обеих сторон",
+    conflictsStatusUnresolved: "Не разрешён",
+    conflictsStatusResolved: "Разрешён",
+    conflictsKeepLocal: "Оставить локальный",
+    conflictsUseServer: "Взять с сервера",
+    conflictsThreeWayMerge: "3-стороннее слияние",
+    conflictsResolvedManual: "Вручную",
+    conflictsMergingBusy: "Слияние...",
+    conflictsBulkKeepLocal: "Оставить локальные (все)",
+    conflictsBulkUseServer: "Взять с сервера (все)",
+    conflictsBulkSelectedLabel: "Выбрано конфликтов: {count}",
+    conflictsBulkConfirmTitle: "Подтвердите массовое разрешение конфликтов",
+    conflictsBulkConfirmKeepLocal:
+      "Разрешить конфликты ({count}) в пользу локальной версии? Изменения сервера в этих файлах будут перезаписаны.",
+    conflictsBulkConfirmUseServer:
+      "Разрешить конфликты ({count}) в пользу версии сервера? Локальные изменения в этих файлах будут перезаписаны.",
+    conflictsBulkConfirmAction: "Разрешить файлов: {count}",
+    conflictsContinuePhase2: "Перейти к этапу 2",
+    conflictsContinueToReview: "Перейти к проверке",
+    conflictsApplyUpdate: "Применить обновление",
+    conflictsApplyDisabledTooltip:
+      "Разрешите все конфликты и завершите текущий этап перед применением обновления.",
+    conflictsCancelRollback: "Отменить и откатить",
+    conflictsRollbackConfirmTitle: "Отменить и откатить транзакцию",
+    conflictsRollbackConfirmDescription:
+      "Прервать транзакцию и восстановить репозиторий, рабочую копию и индекс в точное состояние до операции (без git stash).",
+    conflictsRollbackConfirmAction: "Откатить к исходному состоянию",
+    conflictsMergeResultResolved: "Файл «{path}» разрешён через инструмент 3-стороннего слияния.",
+    conflictsMergeResultUnmodified:
+      "Инструмент слияния завершился без ошибок, но файл «{path}» не изменился — конфликт остаётся открытым.",
+    conflictsMergeResultMarkersRemain:
+      "В файле «{path}» остались маркеры конфликта Git — конфликт остаётся открытым.",
+    conflictsMergeResultNonZero:
+      "Инструмент слияния завершился с кодом {code} — файл «{path}» не разрешён.",
+    conflictsAppliedSuccess: "Обновление применено (изменено файлов: {count}).",
+    conflictsRolledBackSuccess: "Транзакция откачена к точному исходному состоянию.",
+    conflictsPreviewTitle: "Сведения о файле и Diff",
+    conflictsPreviewSelectPrompt: "Выберите файл из дерева для просмотра подробностей.",
+    conflictsPreviewAvailability: "Наличие версий",
+    conflictsSelectConflictAria: "Выбрать конфликт {path}",
+    conflictsSideBase: "База",
+    conflictsSideLocal: "Локальная",
+    conflictsSideServer: "Сервер",
+    conflictsSidePresent: "Есть",
+    conflictsSideAbsent: "Удалён / нет",
   },
 };

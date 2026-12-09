@@ -88,6 +88,14 @@ pub struct TechnicalDetails {
     pub locking_process: Option<String>,
     #[serde(default)]
     pub locking_processes: Vec<LockingProcessInfo>,
+    /// Full OID of a local commit that already succeeded before a subsequent push failed
+    /// (e.g., partial success during `commit_and_push`), allowing UI recovery to retry only the push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_hash: Option<String>,
+    /// Branch name where `committed_hash` was created so push-only retry never publishes a
+    /// different branch if the user switched branches before retrying.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_branch: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -100,6 +108,10 @@ struct TechnicalDetailsWire {
     file_path: Option<String>,
     locking_process: Option<String>,
     locking_processes: Vec<LockingProcessInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    committed_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    committed_branch: Option<String>,
 }
 
 impl Serialize for TechnicalDetails {
@@ -113,6 +125,8 @@ impl Serialize for TechnicalDetails {
             file_path: sanitized.file_path,
             locking_process: sanitized.locking_process,
             locking_processes: sanitized.locking_processes,
+            committed_hash: sanitized.committed_hash,
+            committed_branch: sanitized.committed_branch,
         };
         wire.serialize(serializer)
     }
@@ -164,6 +178,18 @@ impl TechnicalDetails {
         self
     }
 
+    /// Records the full commit OID already stored locally before a follow-up push failed.
+    pub fn with_committed_hash(mut self, commit_hash: impl Into<String>) -> Self {
+        self.committed_hash = Some(redact_secrets(&commit_hash.into()));
+        self
+    }
+
+    /// Records the branch name on which `committed_hash` was created.
+    pub fn with_committed_branch(mut self, branch: impl Into<String>) -> Self {
+        self.committed_branch = Some(redact_secrets(&branch.into()));
+        self
+    }
+
     /// Attaches structured locking process information and populates the summary string.
     pub fn with_locking_processes(mut self, processes: Vec<LockingProcessInfo>) -> Self {
         let sanitized: Vec<LockingProcessInfo> = processes
@@ -201,6 +227,8 @@ impl TechnicalDetails {
         });
         self.file_path = self.file_path.map(|s| redact_secrets(&s));
         self.locking_process = self.locking_process.map(|s| redact_secrets(&s));
+        self.committed_hash = self.committed_hash.map(|s| redact_secrets(&s));
+        self.committed_branch = self.committed_branch.map(|s| redact_secrets(&s));
         for proc_info in &mut self.locking_processes {
             proc_info.name = redact_secrets(&proc_info.name);
             proc_info.service_short_name = proc_info
@@ -1115,6 +1143,8 @@ mod tests {
                 file_path: None,
                 locking_process: None,
                 locking_processes: Vec::new(),
+                committed_hash: None,
+                committed_branch: None,
             }),
             recovery_actions: Vec::new(),
             recoverable: true,
@@ -1189,6 +1219,8 @@ mod tests {
                 file_path: None,
                 locking_process: None,
                 locking_processes: Vec::new(),
+                committed_hash: None,
+                committed_branch: None,
             }),
             recovery_actions: Vec::new(),
             recoverable: true,
@@ -1266,6 +1298,8 @@ mod tests {
                 file_path: None,
                 locking_process: None,
                 locking_processes: Vec::new(),
+                committed_hash: None,
+                committed_branch: None,
             }),
             recovery_actions: Vec::new(),
             recoverable: true,
@@ -1377,6 +1411,8 @@ mod tests {
                 file_path: None,
                 locking_process: None,
                 locking_processes: Vec::new(),
+                committed_hash: None,
+                committed_branch: None,
             }),
             recovery_actions: vec![RecoveryAction::OpenUrl {
                 label: "Provider Settings".to_string(),

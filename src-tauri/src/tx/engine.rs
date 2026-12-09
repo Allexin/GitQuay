@@ -24,7 +24,7 @@ use crate::git::{CancellationToken, DiffEntry, GitCommand, GitRunner};
 use crate::tx::conflict::{list_conflicts, ConflictEntry, ConflictPhase};
 use crate::tx::journal::{
     delete_journal, delete_raw_worktree_dir, read_journal, write_journal_atomic,
-    TransactionJournal, TransactionOperation, TransactionState,
+    ResolvedConflictChoice, TransactionJournal, TransactionOperation, TransactionState,
 };
 use crate::tx::preflight::{
     detect_non_gitquay_git_state, resolve_git_dirs, GitDirs, PreflightOptions,
@@ -257,11 +257,6 @@ pub async fn execute_transaction_with_tracking(
                     };
 
                     if merge_head_exists && !unmerged.is_empty() {
-                        transition_state(
-                            &git_dirs.git_dir,
-                            &mut journal,
-                            TransactionState::MergeConflicts,
-                        )?;
                         let conflicts = list_conflicts(
                             runner,
                             repo_path,
@@ -269,6 +264,12 @@ pub async fn execute_transaction_with_tracking(
                             cancel,
                         )
                         .await?;
+                        record_entered_conflicts(&mut journal, &conflicts);
+                        transition_state(
+                            &git_dirs.git_dir,
+                            &mut journal,
+                            TransactionState::MergeConflicts,
+                        )?;
                         return Ok(TransactionStepResult { journal, conflicts });
                     }
 
@@ -435,6 +436,7 @@ async fn continue_after_merge_conflicts_locked(
         }
     }
 
+    record_manual_resolutions_for_unresolved_choices(&mut journal);
     apply_local_phase(runner, repo_path, git_dirs, &mut journal, cancel).await
 }
 
@@ -567,6 +569,7 @@ async fn continue_after_local_conflicts_locked(
     // markers (`CHERRY_PICK_HEAD` / `MERGE_MSG`), recording `pending_phase2_marker_cleanup`
     // only when GitQuay's own markers actually exist so a later Resume on a clean review
     // transaction can never delete an unrelated external cherry-pick started by the user.
+    record_manual_resolutions_for_unresolved_choices(&mut journal);
     journal.pending_local_conflicts.clear();
     journal.expected_head = Some(current_head);
     if journal.has_local_changes && journal.expected_review_index_tree.is_none() {
@@ -764,11 +767,6 @@ pub async fn resume_transaction(
             let merge_head_exists = git_dirs.git_dir.join("MERGE_HEAD").exists();
             let unmerged = runner.unmerged_files(repo_path, cancel.clone()).await?;
             if merge_head_exists && !unmerged.is_empty() {
-                transition_state(
-                    &git_dirs.git_dir,
-                    &mut journal,
-                    TransactionState::MergeConflicts,
-                )?;
                 let conflicts = list_conflicts(
                     runner,
                     repo_path,
@@ -776,6 +774,12 @@ pub async fn resume_transaction(
                     cancel,
                 )
                 .await?;
+                record_entered_conflicts(&mut journal, &conflicts);
+                transition_state(
+                    &git_dirs.git_dir,
+                    &mut journal,
+                    TransactionState::MergeConflicts,
+                )?;
                 return Ok(TransactionStepResult { journal, conflicts });
             }
             Err(unresumable_state_error(&journal))
@@ -792,6 +796,7 @@ pub async fn resume_transaction(
                 .await?;
                 journal.pending_local_conflicts =
                     conflicts.iter().map(|c| c.path.clone()).collect();
+                record_entered_conflicts(&mut journal, &conflicts);
                 transition_state(
                     &git_dirs.git_dir,
                     &mut journal,
@@ -889,6 +894,7 @@ async fn apply_local_phase(
                 .await?;
                 journal.pending_local_conflicts =
                     conflicts.iter().map(|c| c.path.clone()).collect();
+                record_entered_conflicts(journal, &conflicts);
                 transition_state(&git_dirs.git_dir, journal, TransactionState::LocalConflicts)?;
                 return Ok(TransactionStepResult {
                     journal: journal.clone(),
@@ -898,6 +904,31 @@ async fn apply_local_phase(
 
             Err(rollback_on_fatal(runner, repo_path, git_dirs, journal, cp_err).await)
         }
+    }
+}
+
+fn record_entered_conflicts(journal: &mut TransactionJournal, conflicts: &[ConflictEntry]) {
+    for conflict in conflicts {
+        if !journal.conflicted_paths.iter().any(|p| p == &conflict.path) {
+            journal.conflicted_paths.push(conflict.path.clone());
+        }
+        // Clear any earlier-phase resolution if the same file conflicts again in a later phase.
+        journal.resolved_conflicts.remove(&conflict.path);
+    }
+}
+
+fn record_manual_resolutions_for_unresolved_choices(journal: &mut TransactionJournal) {
+    let mut paths: Vec<String> = journal.conflicted_paths.clone();
+    for path in &journal.pending_local_conflicts {
+        if !paths.iter().any(|p| p == path) {
+            paths.push(path.clone());
+        }
+    }
+    for path in paths {
+        journal
+            .resolved_conflicts
+            .entry(path)
+            .or_insert(ResolvedConflictChoice::Manual);
     }
 }
 

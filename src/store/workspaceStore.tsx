@@ -20,12 +20,14 @@ import {
   type EngineAction,
   type Language,
   type LfsLocksResponse,
+  type LocalChangesResponse,
   type OperationProgressEvent,
   type OperationStatus,
   type ProjectDashboardResponse,
   type ProjectEntry,
   type RecoveryAction,
   type ThemeMode,
+  type TransactionStatusResponse,
   type UiLayout,
 } from "../bindings";
 import { detectInitialLocale, I18nProvider, MESSAGES, type Locale } from "../i18n";
@@ -43,6 +45,7 @@ import { applyThemeToDocument, type ResolvedTheme } from "../lib/theme";
 export type WorkspaceView =
   | "dashboard"
   | "changes"
+  | "conflicts"
   | "branches"
   | "history"
   | "world-partition"
@@ -109,6 +112,8 @@ export interface WorkspaceInitialState {
   branchTree?: BranchTreeResponse | null;
   lfsLocks?: LfsLocksResponse | null;
   lfsLocksError?: AppError | null;
+  localChanges?: LocalChangesResponse | null;
+  transactionStatus?: TransactionStatusResponse | null;
   activeView?: WorkspaceView;
   settingsSection?: string | null;
   errors?: StructuredErrorEntry[];
@@ -157,6 +162,9 @@ export interface WorkspaceContextValue {
   lfsLocks: LfsLocksResponse | null;
   lfsLocksLoading: boolean;
   lfsLocksError: AppError | null;
+  projectDataVersion: number;
+  initialLocalChanges: LocalChangesResponse | null;
+  initialTransactionStatus: TransactionStatusResponse | null;
   refreshDashboard: (targetProjectId?: string) => Promise<void>;
   refreshLfsLocks: (targetProjectId?: string) => Promise<void>;
 
@@ -187,6 +195,9 @@ export interface WorkspaceContextValue {
     },
   ) => void;
   dismissError: (id: string) => void;
+  markLiveTransaction: (projectId: string, transactionId: string) => void;
+  clearLiveTransaction: (projectId: string) => void;
+  isLiveTransaction: (projectId: string, transactionId: string) => boolean;
   rollbackTransaction: (transactionId?: string | null, targetProjectId?: string) => Promise<void>;
   resumeTransaction: (targetProjectId?: string) => Promise<void>;
   markTransactionResolved: (transactionId: string, targetProjectId?: string) => Promise<void>;
@@ -339,6 +350,41 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   // Kept in both state (so RecoveryBanner disables stale controls) and ref (for synchronous checks).
   const [staleByProject, setStaleByProject] = useState<Record<string, boolean>>({});
   const staleByProjectRef = useRef<Record<string, boolean>>({});
+  const [dataVersionByProject, setDataVersionByProject] = useState<Record<string, number>>({});
+  // Tracks transactions initiated or explicitly resumed in this live UI session so a normal
+  // interactive review (MERGE_CONFLICTS / LOCAL_CONFLICTS / READY_TO_REVIEW) is distinguished
+  // from an interrupted crash discovered on startup (which shows Mark as Manually Resolved).
+  const [liveTransactionIdsByProject, setLiveTransactionIdsByProject] = useState<
+    Record<string, string>
+  >({});
+
+  const markLiveTransaction = useCallback((projectId: string, transactionId: string) => {
+    setLiveTransactionIdsByProject((prev) =>
+      prev[projectId] === transactionId ? prev : { ...prev, [projectId]: transactionId },
+    );
+  }, []);
+
+  const clearLiveTransaction = useCallback((projectId: string) => {
+    setLiveTransactionIdsByProject((prev) => {
+      if (!(projectId in prev)) return prev;
+      const next = { ...prev };
+      delete next[projectId];
+      return next;
+    });
+  }, []);
+
+  const isLiveTransaction = useCallback(
+    (projectId: string, transactionId: string) =>
+      liveTransactionIdsByProject[projectId] === transactionId,
+    [liveTransactionIdsByProject],
+  );
+
+  const bumpProjectDataVersion = useCallback((projectId: string) => {
+    setDataVersionByProject((prev) => ({
+      ...prev,
+      [projectId]: (prev[projectId] ?? 0) + 1,
+    }));
+  }, []);
 
   const markProjectStale = useCallback((projectId: string) => {
     const nextGen = (invalidationGenRef.current.get(projectId) ?? 0) + 1;
@@ -392,6 +438,17 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   const lfsLocks = currentLfsState?.data ?? null;
   const lfsLocksLoading = currentLfsState?.loading ?? false;
   const lfsLocksError = currentLfsState?.error ?? null;
+  const projectDataVersion = activeProjectId ? (dataVersionByProject[activeProjectId] ?? 0) : 0;
+  const initialLocalChanges =
+    initialState?.localChanges &&
+    (!activeProjectId || initialState.localChanges.projectId === activeProjectId)
+      ? initialState.localChanges
+      : null;
+  const initialTransactionStatus =
+    initialState?.transactionStatus &&
+    (!activeProjectId || initialState.transactionStatus.projectId === activeProjectId)
+      ? initialState.transactionStatus
+      : null;
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -803,7 +860,16 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
 
         if (dashRes.status === "ok") {
           setDashboardsByProject((prev) => ({ ...prev, [projectId]: dashRes.data }));
+          const activeTxId = dashRes.data.activeTransaction?.id ?? null;
+          setLiveTransactionIdsByProject((prev) => {
+            const existing = prev[projectId];
+            if (!existing || existing === activeTxId) return prev;
+            const next = { ...prev };
+            delete next[projectId];
+            return next;
+          });
           clearProjectStale(projectId);
+          bumpProjectDataVersion(projectId);
           if (dashRes.data.lfsLocksEnabled) {
             void refreshLfsLocks(projectId);
           } else {
@@ -848,7 +914,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         }
       }
     },
-    [clearProjectStale, markProjectStale, pushError, refreshLfsLocks],
+    [bumpProjectDataVersion, clearProjectStale, markProjectStale, pushError, refreshLfsLocks],
   );
 
   // Subscribe to backend OperationProgressEvent, CloneProgressEvent, and live ProjectUpdateEvent streams.
@@ -1015,33 +1081,70 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
           projectId,
           operationId: opId,
           fetchFirst: true,
-          autoFinalize: true,
+          autoFinalize: false,
         });
         if (res.status === "ok") {
+          const stepState = res.data.step?.journal.state ?? null;
+          const pausedConflicts = res.data.step?.conflicts.length ?? 0;
+          const isPausedForReview = !res.data.upToDate && !res.data.finalized && Boolean(res.data.step);
           // If backend did not emit a terminal event (e.g. in unit-test mocks), settle cleanly.
           const currentOp = operationsRef.current.find((o) => o.id === opId);
           if (!currentOp || currentOp.status === "RUNNING") {
+            const hasConflicts =
+              stepState === "MERGE_CONFLICTS" || stepState === "LOCAL_CONFLICTS";
             applyOperationProgress({
               operationId: opId,
               projectId,
               title: "Update from Server",
               titleKey: "op.pull",
               stage: "pull.done",
-              phase: res.data.upToDate ? "Up to date" : "Completed",
-              phaseKey: res.data.upToDate ? "phase.up_to_date" : "phase.completed",
+              phase: res.data.upToDate
+                ? "Up to date"
+                : hasConflicts
+                  ? "Merging"
+                  : isPausedForReview
+                    ? "Ready to Review"
+                    : "Completed",
+              phaseKey: res.data.upToDate
+                ? "phase.up_to_date"
+                : hasConflicts
+                  ? "phase.merging"
+                  : "phase.completed",
               percent: 100,
               message: res.data.upToDate
                 ? "Repository is already up to date with server."
-                : "Update from server applied cleanly.",
-              messageKey: res.data.upToDate ? "msg.pull.up_to_date" : "msg.pull.applied",
-              messageParams: {},
+                : hasConflicts
+                  ? `Update paused with ${pausedConflicts} conflict(s) awaiting resolution.`
+                  : isPausedForReview
+                    ? "Update ready to review — click Apply or Cancel & Rollback."
+                    : "Update from server applied cleanly.",
+              messageKey: res.data.upToDate
+                ? "msg.pull.up_to_date"
+                : hasConflicts
+                  ? "msg.pull.conflicts"
+                  : isPausedForReview
+                    ? "msg.pull.ready_to_review"
+                    : "msg.pull.applied",
+              messageParams: hasConflicts ? { count: String(pausedConflicts) } : {},
               logLine: null,
               cancellable: false,
               status: "COMPLETED",
               timestamp: new Date().toISOString(),
             });
           }
+          const pausedInReviewOrConflict =
+            !res.data.finalized &&
+            res.data.step &&
+            (res.data.step.journal.state === "MERGE_CONFLICTS" ||
+              res.data.step.journal.state === "LOCAL_CONFLICTS" ||
+              res.data.step.journal.state === "READY_TO_REVIEW");
+          if (pausedInReviewOrConflict && res.data.step) {
+            markLiveTransaction(projectId, res.data.step.journal.id);
+          }
           await refreshDashboard(projectId);
+          if (pausedInReviewOrConflict && activeProjectIdRef.current === projectId) {
+            setActiveView("conflicts");
+          }
         } else {
           const normalized = normalizeIpcError(res.error, "pull.execute", "pull_from_server");
           const isCancelled = normalized.error.category === "CANCELLED";
@@ -1102,7 +1205,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         }
       }
     },
-    [applyOperationProgress, pushError, refreshDashboard],
+    [applyOperationProgress, markLiveTransaction, pushError, refreshDashboard],
   );
 
   const sendToServer = useCallback(
@@ -1196,7 +1299,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
 
       setActiveView("changes");
     },
-    [applyOperationProgress, pushError, refreshDashboard],
+    [applyOperationProgress, markLiveTransaction, pushError, refreshDashboard],
   );
 
   const integrateBranch = useCallback(() => {
@@ -1512,7 +1615,18 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
           autoFinalize: true,
         });
         if (res.status === "ok") {
+          const pausedInReviewOrConflict =
+            !res.data.finalized &&
+            (res.data.step.journal.state === "MERGE_CONFLICTS" ||
+              res.data.step.journal.state === "LOCAL_CONFLICTS" ||
+              res.data.step.journal.state === "READY_TO_REVIEW");
+          if (pausedInReviewOrConflict) {
+            markLiveTransaction(projectId, res.data.step.journal.id);
+          }
           await refreshDashboard(projectId);
+          if (pausedInReviewOrConflict && activeProjectIdRef.current === projectId) {
+            setActiveView("conflicts");
+          }
         } else {
           const normalized = normalizeIpcError(res.error, "branch.switch", "switch_branch");
           pushError(normalized.error, {
@@ -1530,7 +1644,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         });
       }
     },
-    [pushError, refreshDashboard],
+    [markLiveTransaction, pushError, refreshDashboard],
   );
 
   const rollbackTransaction = useCallback(
@@ -1560,6 +1674,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
           transactionId: transactionId ?? null,
         });
         if (res.status === "ok") {
+          clearLiveTransaction(projectId);
           await refreshDashboard(projectId);
         } else {
           const normalized = normalizeIpcError(res.error, "tx.rollback", "cancel_transaction");
@@ -1581,7 +1696,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         setRecoveryBusy(false);
       }
     },
-    [pushError, refreshDashboard],
+    [clearLiveTransaction, pushError, refreshDashboard],
   );
 
   const resumeTransaction = useCallback(
@@ -1591,12 +1706,22 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       setRecoveryBusy(true);
       try {
         if (!isTauri()) {
-          setActiveView("changes");
+          setActiveView("conflicts");
           return;
         }
         const res = await commands.resumeTransaction(projectId);
         if (res.status === "ok") {
+          const pausedInReviewOrConflict =
+            res.data.journal.state === "MERGE_CONFLICTS" ||
+            res.data.journal.state === "LOCAL_CONFLICTS" ||
+            res.data.journal.state === "READY_TO_REVIEW";
+          if (pausedInReviewOrConflict) {
+            markLiveTransaction(projectId, res.data.journal.id);
+          }
           await refreshDashboard(projectId);
+          if (pausedInReviewOrConflict && activeProjectIdRef.current === projectId) {
+            setActiveView("conflicts");
+          }
         } else {
           const normalized = normalizeIpcError(res.error, "tx.resume", "resume_transaction");
           pushError(normalized.error, { isFallback: normalized.isFallback, projectId });
@@ -1608,7 +1733,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         setRecoveryBusy(false);
       }
     },
-    [pushError, refreshDashboard],
+    [markLiveTransaction, pushError, refreshDashboard],
   );
 
   const markTransactionResolved = useCallback(
@@ -1638,6 +1763,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
           transactionId,
         });
         if (res.status === "ok") {
+          clearLiveTransaction(projectId);
           await refreshDashboard(projectId);
         } else {
           const normalized = normalizeIpcError(
@@ -1666,7 +1792,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         setRecoveryBusy(false);
       }
     },
-    [pushError, refreshDashboard],
+    [clearLiveTransaction, pushError, refreshDashboard],
   );
 
   const abortExternalGitState = useCallback(
@@ -2106,6 +2232,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       lfsLocks,
       lfsLocksLoading,
       lfsLocksError,
+      projectDataVersion,
+      initialLocalChanges,
+      initialTransactionStatus,
       refreshDashboard,
       refreshLfsLocks,
       updateFromServer,
@@ -2120,6 +2249,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       errors,
       pushError,
       dismissError,
+      markLiveTransaction,
+      clearLiveTransaction,
+      isLiveTransaction,
       rollbackTransaction,
       resumeTransaction,
       markTransactionResolved,
@@ -2168,6 +2300,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       lfsLocks,
       lfsLocksLoading,
       lfsLocksError,
+      projectDataVersion,
+      initialLocalChanges,
+      initialTransactionStatus,
       refreshDashboard,
       refreshLfsLocks,
       updateFromServer,
@@ -2182,6 +2317,9 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       errors,
       pushError,
       dismissError,
+      markLiveTransaction,
+      clearLiveTransaction,
+      isLiveTransaction,
       rollbackTransaction,
       resumeTransaction,
       markTransactionResolved,

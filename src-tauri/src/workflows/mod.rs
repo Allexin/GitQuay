@@ -60,13 +60,16 @@ pub use clone_wizard::{
 pub use commit_revert::{
     add_local_ignore, apply_commit_prefix, categorize_change_path, commit_and_push, commit_only,
     derive_commit_prefix, derive_task_key_from_branch, format_default_commit_prefix, get_file_diff,
-    is_entry_locally_ignored, is_path_locally_ignored, launch_file_diff, list_local_changes,
-    list_local_ignore, push_unpushed, remove_local_ignore, revert_local_changes,
+    get_world_partition_labels, is_entry_locally_ignored, is_path_locally_ignored,
+    is_world_partition_external_path, launch_file_diff, list_local_changes, list_local_ignore,
+    push_unpushed, remove_local_ignore, reveal_local_change_in_explorer, revert_local_changes,
     suggest_commit_prefix, validate_repo_relative_path, ChangeCategory, CommitAndPushRequest,
     CommitAndPushResult, CommitPrefixSuggestion, CommitRequest, CommitResult, FileDiffRequest,
     FileDiffResponse, FileDiffScope, LaunchDiffMethod, LaunchFileDiffRequest, LaunchFileDiffResult,
     LocalChangeItem, LocalChangesResponse, LocalIgnoreUpdateRequest, PushUnpushedRequest,
-    PushUnpushedResult, RevertLocalChangesRequest, RevertLocalChangesResult, WorkflowContext,
+    PushUnpushedResult, RevealInExplorerRequest, RevertLocalChangesRequest,
+    RevertLocalChangesResult, WorkflowContext, WorldPartitionLabelItem,
+    WorldPartitionLabelsRequest, WorldPartitionLabelsResponse,
 };
 pub use dashboard::{
     add_trusted_directory, execute_adapter_action, get_project_dashboard, load_trusted_directories,
@@ -93,8 +96,12 @@ pub use lfs_locks::{
 };
 pub use transactions::{
     abort_external_git_state_workflow, apply_transaction, cancel_transaction_workflow,
-    continue_transaction, get_transaction_state, mark_transaction_manually_resolved_workflow,
-    resolve_transaction_conflict, resume_transaction_workflow, ApplyTransactionRequest,
-    CancelTransactionRequest, ContinueTransactionRequest, MarkTransactionResolvedRequest,
-    ResolveTransactionConflictRequest, TransactionStatusResponse,
+    continue_transaction, get_transaction_file_diff, get_transaction_state,
+    launch_transaction_file_diff, launch_transaction_merge_tool,
+    mark_transaction_manually_resolved_workflow, resolve_transaction_conflict,
+    resume_transaction_workflow, ApplyTransactionRequest, CancelTransactionRequest,
+    ContinueTransactionRequest, LaunchMergeToolRequest, LaunchMergeToolResponse,
+    LaunchTransactionFileDiffRequest, MarkTransactionResolvedRequest,
+    ResolveTransactionConflictRequest, TransactionChangeCategory, TransactionFileDiffRequest,
+    TransactionReviewItem, TransactionStatusResponse,
 };

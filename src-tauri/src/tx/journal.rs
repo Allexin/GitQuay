@@ -56,6 +56,18 @@ pub enum TransactionState {
     RecoveryRequired,
 }
 
+/// Records how a conflict path was resolved in a Zero-Stash transaction so `READY_TO_REVIEW`
+/// preserves the user's resolution choice and reserves `AutoMerged` strictly for files Git
+/// merged cleanly without user intervention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ResolvedConflictChoice {
+    KeepLocal,
+    UseServer,
+    ThreeWayMerge,
+    Manual,
+}
+
 /// Integrity-checked metadata for a raw unfiltered worktree backup file stored under
 /// `<git_dir>/gitquay/raw/<tx_id>/<file_key>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -126,6 +138,15 @@ pub struct TransactionJournal {
     /// `git reset --hard HEAD` discarding local edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_local_conflicts: Vec<String>,
+    /// Repository-relative paths that entered Phase 1 (`MERGE_CONFLICTS`) or Phase 2
+    /// (`LOCAL_CONFLICTS`) during this transaction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicted_paths: Vec<String>,
+    /// Map of repository-relative path -> manual resolution recorded for conflicts in this
+    /// transaction. Preserved into `READY_TO_REVIEW` so user-resolved files are never mislabeled
+    /// as `AutoMerged`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_conflicts: BTreeMap<String, ResolvedConflictChoice>,
     /// Expected `HEAD` commit OID for the current transaction phase (`original_head` before
     /// Phase 1 completes, or the post-merge / post-switch commit OID after Phase 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,6 +903,8 @@ mod tests {
             has_local_changes: true,
             cleanup_only: false,
             pending_local_conflicts: Vec::new(),
+            conflicted_paths: Vec::new(),
+            resolved_conflicts: BTreeMap::new(),
             expected_head: Some("95cc36763c49bd05229c0f0db0451fbbddacf167".to_string()),
             expected_review_index_tree: None,
             pending_phase2_marker_cleanup: false,

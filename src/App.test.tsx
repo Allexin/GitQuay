@@ -205,7 +205,7 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
     fireEvent.click(
       screen.getByRole("button", { name: new RegExp(`^${MESSAGES.en.navChanges}\\b`) }),
     );
-    expect(screen.getByTestId("stub-view-changes")).toBeInTheDocument();
+    expect(screen.getByTestId("changes-view")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navHistory }));
     expect(screen.getByTestId("stub-view-history")).toBeInTheDocument();

@@ -58,9 +58,12 @@ function getTransactionStateLabel(state: TransactionState, t: Messages): string 
 export function RecoveryBanner() {
   const { t } = useI18n();
   const {
+    activeView,
+    setActiveView,
     dashboard,
     dashboardStale,
     recoveryBusy,
+    isLiveTransaction,
     rollbackTransaction,
     resumeTransaction,
     markTransactionResolved,
@@ -84,6 +87,65 @@ export function RecoveryBanner() {
       canResume,
       canMarkResolved,
     } = recovery;
+
+    const isLiveReview =
+      isLiveTransaction(originProjectId, journal.id) &&
+      (interruptedState === "MERGE_CONFLICTS" ||
+        interruptedState === "LOCAL_CONFLICTS" ||
+        interruptedState === "READY_TO_REVIEW");
+
+    if (isLiveReview) {
+      // While the user is already inside the interactive Conflict & Update Review view,
+      // do not display crash-recovery or duplicate banners.
+      if (activeView === "conflicts") {
+        return null;
+      }
+
+      return (
+        <section
+          role="status"
+          data-testid="live-transaction-banner"
+          className="rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-4 py-3 text-sm shadow-sm space-y-2.5"
+        >
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-md bg-indigo-500/20 px-2 py-0.5 text-xs font-semibold text-indigo-800 dark:text-indigo-200">
+                {t.liveTxBannerBadge}
+              </span>
+              <span className="text-xs font-mono text-[var(--gq-text-muted)]">
+                {getTransactionOperationLabel(journal.operation, t)} •{" "}
+                {getTransactionStateLabel(interruptedState, t)}
+              </span>
+            </div>
+            <h3 className="font-semibold text-[var(--gq-text)]">{t.liveTxBannerTitle}</h3>
+            <p className="text-xs text-[var(--gq-text-muted)]">{t.liveTxBannerDescription}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="live-tx-open-review-btn"
+              disabled={controlsDisabled}
+              onClick={() => setActiveView("conflicts")}
+              className="rounded-md bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] disabled:opacity-60 px-3 py-1.5 text-xs font-medium text-white transition-colors cursor-pointer"
+            >
+              {t.liveTxOpenReview}
+            </button>
+            {canRollback && (
+              <button
+                type="button"
+                data-testid="live-tx-rollback-btn"
+                disabled={controlsDisabled}
+                onClick={() => void rollbackTransaction(journal.id, originProjectId)}
+                className="rounded-md border border-[var(--gq-border-strong)] bg-[var(--gq-surface)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-60 px-3 py-1.5 text-xs font-medium text-[var(--gq-text)] transition-colors cursor-pointer"
+              >
+                {t.conflictsCancelRollback}
+              </button>
+            )}
+          </div>
+        </section>
+      );
+    }
 
     const showRollback = canRollback && interruptedState !== "FINALIZING";
     const showMarkResolved =

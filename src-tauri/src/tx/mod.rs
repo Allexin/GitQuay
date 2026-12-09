@@ -31,9 +31,9 @@ pub use engine::{
 };
 pub use journal::{
     create_journal_atomic, delete_journal, generate_tx_id, gitquay_dir, journal_path, read_journal,
-    utc_rfc3339_now, write_journal_atomic, JournalPublishError, TransactionJournal,
-    TransactionOperation, TransactionSnapshots, TransactionState, GITQUAY_DIR_NAME,
-    TRANSACTION_JOURNAL_FILENAME, TRANSACTION_JOURNAL_VERSION, TX_REF_PREFIX,
+    utc_rfc3339_now, write_journal_atomic, JournalPublishError, ResolvedConflictChoice,
+    TransactionJournal, TransactionOperation, TransactionSnapshots, TransactionState,
+    GITQUAY_DIR_NAME, TRANSACTION_JOURNAL_FILENAME, TRANSACTION_JOURNAL_VERSION, TX_REF_PREFIX,
 };
 pub use preflight::{
     check_index_lock, detect_external_git_state, resolve_git_dirs, run_preflight,

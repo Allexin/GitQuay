@@ -29,6 +29,7 @@ use crate::workflows::{
     IntegrateCurrentIntoBranchRequest, IntegrateCurrentIntoBranchResult,
     IntegratePreflightRequest, IntegratePreflightResult, LaunchBranchFileDiffRequest,
     LaunchCodeReviewFileDiffRequest, LaunchFileDiffRequest, LaunchFileDiffResult,
+    LaunchMergeToolRequest, LaunchMergeToolResponse, LaunchTransactionFileDiffRequest,
     LfsLockFilesRequest, LfsLockFilesResult, LfsLocksResponse, LfsUnlockFilesRequest,
     LfsUnlockFilesResult, ListLfsLocksRequest, ListRemoteBranchesRequest,
     ListRemoteBranchesResponse, LocalChangesResponse, LocalIgnoreUpdateRequest,
@@ -36,11 +37,13 @@ use crate::workflows::{
     PreviewBranchNameRequest, ProjectDashboardResponse, PullFromServerRequest,
     PullFromServerResult, PushUnpushedRequest, PushUnpushedResult, RepoIdentityResponse,
     RepoRemoteUrlResponse, ResetToCommitRequest, ResetToCommitResult,
-    ResolveTransactionConflictRequest, RevertLocalChangesRequest, RevertLocalChangesResult,
-    SetupSshConfigRequest, SetupSshConfigResult, SshKeyDiscoveryResponse,
-    SwitchBranchPreflightRequest, SwitchBranchPreflightResult, SwitchBranchRequest,
-    SwitchBranchResult, ToggleFavoriteBranchRequest, ToggleFavoriteBranchResult,
-    TransactionStatusResponse, UpdateRepoIdentityRequest, UpdateRepoRemoteUrlRequest,
+    ResolveTransactionConflictRequest, RevealInExplorerRequest, RevertLocalChangesRequest,
+    RevertLocalChangesResult, SetupSshConfigRequest, SetupSshConfigResult,
+    SshKeyDiscoveryResponse, SwitchBranchPreflightRequest, SwitchBranchPreflightResult,
+    SwitchBranchRequest, SwitchBranchResult, ToggleFavoriteBranchRequest,
+    ToggleFavoriteBranchResult, TransactionFileDiffRequest, TransactionStatusResponse,
+    UpdateRepoIdentityRequest, UpdateRepoRemoteUrlRequest, WorldPartitionLabelsRequest,
+    WorldPartitionLabelsResponse,
 };
 use crate::DesktopServices;
 
@@ -294,6 +297,34 @@ pub async fn launch_file_diff(
         .resolve_workflow_context(&request.project_id)
         .await?;
     workflows::launch_file_diff(&ctx, &request).await
+}
+
+/// Reveals a repository-relative file (or its nearest existing ancestor directory) in the OS
+/// file manager (Windows Explorer, macOS Finder, Linux `xdg-open`).
+#[tauri::command]
+#[specta::specta]
+pub async fn reveal_in_explorer(
+    request: RevealInExplorerRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<(), AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::reveal_local_change_in_explorer(&ctx, &request).await
+}
+
+/// Queries batched World Partition actor labels (`__ExternalActors__` / `__ExternalObjects__`)
+/// via a connected `GitQuayEditorPlugin` session on the Background Read-Only Lane.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_world_partition_labels(
+    request: WorldPartitionLabelsRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<WorldPartitionLabelsResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::get_world_partition_labels(&ctx, &request).await
 }
 
 /// Lists repository-relative paths currently stored in `.git/gitquay/ignore`.
@@ -609,6 +640,48 @@ pub async fn resolve_transaction_conflict(
         .resolve_workflow_context(&request.project_id)
         .await?;
     workflows::resolve_transaction_conflict(&ctx, &request).await
+}
+
+/// Launches a 3-Way Merge Tool (external text merge tool or built-in Unreal `merge-proxy`)
+/// for a single conflicted file in the active Zero-Stash transaction on the Exclusive Mutation Lane.
+#[tauri::command]
+#[specta::specta]
+pub async fn launch_transaction_merge_tool(
+    request: LaunchMergeToolRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<LaunchMergeToolResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::launch_transaction_merge_tool(&ctx, &request).await
+}
+
+/// Retrieves a transaction-aware inline text diff preview for one file inside an active
+/// Zero-Stash transaction (`MERGE_CONFLICTS`, `LOCAL_CONFLICTS`, or `READY_TO_REVIEW`).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_transaction_file_diff(
+    request: TransactionFileDiffRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<FileDiffResponse, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::get_transaction_file_diff(&ctx, &request).await
+}
+
+/// Launches an external or engine-native diff tool for one file inside an active Zero-Stash
+/// transaction using transaction-aware, LFS-materialized endpoints.
+#[tauri::command]
+#[specta::specta]
+pub async fn launch_transaction_file_diff(
+    request: LaunchTransactionFileDiffRequest,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<LaunchFileDiffResult, AppError> {
+    let ctx = services
+        .resolve_workflow_context(&request.project_id)
+        .await?;
+    workflows::launch_transaction_file_diff(&ctx, &request).await
 }
 
 /// Advances a paused Zero-Stash transaction after all conflicts in the current phase are resolved,

@@ -16,6 +16,17 @@ pub trait ShellLauncher: Send + Sync {
     /// Opens a directory in the OS file explorer (Explorer / Finder / xdg-open).
     fn open_folder(&self, path: &Path) -> Result<(), AppError>;
 
+    /// Reveals and selects a file (or opens its parent directory if the file was deleted)
+    /// in the OS file explorer (Explorer `/select,` / Finder `-R` / Linux `xdg-open`).
+    fn reveal_in_file_manager(&self, path: &Path) -> Result<(), AppError> {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        self.open_folder(dir)
+    }
+
     /// Opens a file with its OS default associated application (e.g. `.sln` in Visual Studio).
     fn open_file(&self, path: &Path) -> Result<(), AppError>;
 
@@ -43,6 +54,10 @@ pub struct SystemShellLauncher;
 impl ShellLauncher for SystemShellLauncher {
     fn open_folder(&self, path: &Path) -> Result<(), AppError> {
         open_folder(path)
+    }
+
+    fn reveal_in_file_manager(&self, path: &Path) -> Result<(), AppError> {
+        reveal_in_file_manager(path)
     }
 
     fn open_file(&self, path: &Path) -> Result<(), AppError> {
@@ -107,6 +122,72 @@ pub fn open_folder(path: &Path) -> Result<(), AppError> {
         )?;
         Ok(())
     }
+}
+
+/// Reveals a file (selecting it when supported by the OS) or opens its containing folder
+/// in the native file manager (Windows Explorer, macOS Finder, Linux `xdg-open`).
+pub fn reveal_in_file_manager(path: &Path) -> Result<(), AppError> {
+    if path.is_dir() {
+        return open_folder(path);
+    }
+
+    if path.exists() {
+        #[cfg(target_os = "windows")]
+        {
+            let mut select_arg = OsString::from("/select,");
+            select_arg.push(path.as_os_str());
+            spawn_detached_raw(
+                OsStr::new("explorer.exe"),
+                &[select_arg],
+                None,
+                &HashMap::new(),
+                "platform.shell.reveal_in_file_manager",
+            )?;
+            return Ok(());
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            spawn_detached_raw(
+                OsStr::new("open"),
+                &[OsString::from("-R"), path.as_os_str().to_os_string()],
+                None,
+                &HashMap::new(),
+                "platform.shell.reveal_in_file_manager",
+            )?;
+            return Ok(());
+        }
+
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        {
+            let parent = path.parent().ok_or_else(|| {
+                AppError::io(
+                    "platform.shell.reveal_in_file_manager",
+                    format!("Cannot determine parent directory for '{}'.", path.display()),
+                    Some(path.display().to_string()),
+                )
+            })?;
+            return open_folder(parent);
+        }
+    }
+
+    // Deleted file fallback: open the nearest existing parent directory.
+    let mut cursor = path.parent();
+    while let Some(dir) = cursor {
+        if dir.is_dir() {
+            return open_folder(dir);
+        }
+        cursor = dir.parent();
+    }
+
+    Err(AppError::io(
+        "platform.shell.reveal_in_file_manager",
+        format!(
+            "Neither '{}' nor any parent directory exists on disk.",
+            path.display()
+        ),
+        Some(path.display().to_string()),
+    ))
 }
 
 /// Opens `path` with the OS default handler for its file type.

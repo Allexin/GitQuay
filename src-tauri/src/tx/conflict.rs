@@ -34,8 +34,8 @@ use crate::git::{CancellationToken, GitCommand, GitRunner};
 use crate::merge_proxy::{run_merge_proxy_with_options, MergeProxyExitCode, MergeProxyOptions};
 use crate::platform::process_tree::{configure_command, ProcessTreeGuard};
 use crate::tx::journal::{
-    gitquay_dir, next_sequence, read_journal, write_journal_atomic, TransactionJournal,
-    TransactionState,
+    gitquay_dir, next_sequence, read_journal, write_journal_atomic, ResolvedConflictChoice,
+    TransactionJournal, TransactionState,
 };
 use crate::tx::preflight::resolve_git_dirs;
 use crate::tx::snapshot::worktree_lock;
@@ -109,7 +109,7 @@ pub(crate) struct UnmergedStages {
 
 impl UnmergedStages {
     /// Returns `(local_oid, server_oid)` mapped according to `phase`.
-    fn local_and_server_oids(&self, phase: ConflictPhase) -> (Option<&str>, Option<&str>) {
+    pub(crate) fn local_and_server_oids(&self, phase: ConflictPhase) -> (Option<&str>, Option<&str>) {
         match phase {
             ConflictPhase::MergeConflicts => (self.ours_oid.as_deref(), self.theirs_oid.as_deref()),
             ConflictPhase::LocalConflicts => (self.theirs_oid.as_deref(), self.ours_oid.as_deref()),
@@ -217,13 +217,17 @@ pub async fn resolve_conflict(
 
     let (mut active, phase) = validate_active_conflict_journal(&git_dirs.git_dir, journal, file_path)?;
     resolve_conflict_locked(runner, repo_path, phase, file_path, resolution, cancel.clone()).await?;
-    mark_local_conflict_resolved(
+    let choice = match resolution {
+        ConflictResolution::KeepLocal => ResolvedConflictChoice::KeepLocal,
+        ConflictResolution::UseServer => ResolvedConflictChoice::UseServer,
+    };
+    record_conflict_resolution(
         runner,
         repo_path,
         &git_dirs.git_dir,
         &mut active,
-        phase,
         file_path,
+        choice,
         cancel,
     )
     .await?;
@@ -245,15 +249,19 @@ pub async fn resolve_conflicts_bulk(
     let _guard = lock.lock().await;
 
     let (mut active, phase) = validate_active_conflict_journal(&git_dirs.git_dir, journal, "<bulk>")?;
+    let choice = match resolution {
+        ConflictResolution::KeepLocal => ResolvedConflictChoice::KeepLocal,
+        ConflictResolution::UseServer => ResolvedConflictChoice::UseServer,
+    };
     for path in file_paths {
         resolve_conflict_locked(runner, repo_path, phase, path, resolution, cancel.clone()).await?;
-        mark_local_conflict_resolved(
+        record_conflict_resolution(
             runner,
             repo_path,
             &git_dirs.git_dir,
             &mut active,
-            phase,
             path,
+            choice,
             cancel.clone(),
         )
         .await?;
@@ -388,19 +396,28 @@ fn validate_active_conflict_journal(
     Ok((active, phase))
 }
 
-async fn mark_local_conflict_resolved(
+async fn record_conflict_resolution(
     runner: &GitRunner,
     repo_path: &Path,
     git_dir: &Path,
     active: &mut TransactionJournal,
-    phase: ConflictPhase,
     file_path: &str,
+    choice: ResolvedConflictChoice,
     cancel: Option<CancellationToken>,
 ) -> Result<(), AppError> {
-    if phase == ConflictPhase::LocalConflicts {
+    let mut dirty = active
+        .resolved_conflicts
+        .insert(file_path.to_string(), choice)
+        != Some(choice);
+    if !active.conflicted_paths.iter().any(|p| p == file_path) {
+        active.conflicted_paths.push(file_path.to_string());
+        dirty = true;
+    }
+    if active.state == TransactionState::LocalConflicts {
         let before_len = active.pending_local_conflicts.len();
         active.pending_local_conflicts.retain(|p| p != file_path);
         if active.pending_local_conflicts.len() != before_len {
+            dirty = true;
             // When the last Phase 2 conflict is resolved, immediately snapshot the resolved
             // index tree so an external `git reset --hard HEAD` before Continue is detected.
             if active.pending_local_conflicts.is_empty() {
@@ -414,8 +431,10 @@ async fn mark_local_conflict_resolved(
                     .await?;
                 active.expected_review_index_tree = Some(out.stdout_str().trim().to_string());
             }
-            write_journal_atomic(git_dir, active)?;
         }
+    }
+    if dirty {
+        write_journal_atomic(git_dir, active)?;
     }
     Ok(())
 }
@@ -645,9 +664,36 @@ pub async fn invoke_merge_tool(
     let local_path = tmp_dir.join(format!("LOCAL.{filename_suffix}"));
     let remote_path = tmp_dir.join(format!("REMOTE.{filename_suffix}"));
 
-    write_blob_or_empty(runner, &abs_repo_path, base_oid, &base_path, cancel.clone()).await?;
-    write_blob_or_empty(runner, &abs_repo_path, local_oid, &local_path, cancel.clone()).await?;
-    write_blob_or_empty(runner, &abs_repo_path, server_oid, &remote_path, cancel.clone()).await?;
+    write_blob_or_empty(
+        runner,
+        &abs_repo_path,
+        file_path,
+        "BASE",
+        base_oid,
+        &base_path,
+        cancel.clone(),
+    )
+    .await?;
+    write_blob_or_empty(
+        runner,
+        &abs_repo_path,
+        file_path,
+        "LOCAL",
+        local_oid,
+        &local_path,
+        cancel.clone(),
+    )
+    .await?;
+    write_blob_or_empty(
+        runner,
+        &abs_repo_path,
+        file_path,
+        "REMOTE",
+        server_oid,
+        &remote_path,
+        cancel.clone(),
+    )
+    .await?;
 
     let base_str = base_path.display().to_string();
     let local_str = local_path.display().to_string();
@@ -767,13 +813,13 @@ pub async fn invoke_merge_tool(
             .await?;
     }
 
-    mark_local_conflict_resolved(
+    record_conflict_resolution(
         runner,
         &abs_repo_path,
         &abs_git_dir,
         &mut active,
-        phase,
         file_path,
+        ResolvedConflictChoice::ThreeWayMerge,
         None,
     )
     .await?;
@@ -996,25 +1042,94 @@ fn validate_merge_tool_target_path(
     Ok(current)
 }
 
+/// Materializes a Git blob through configured filters (including Git LFS smudge) for
+/// `file_path` using `git cat-file --filters --path=<file_path> <oid>`, surfacing a
+/// structured error if filter execution fails or an unsmudged LFS pointer remains.
+pub(crate) async fn materialize_blob_filtered(
+    runner: &GitRunner,
+    repo_path: &Path,
+    file_path: &str,
+    stage_label: &str,
+    blob_oid: &str,
+    error_stage: &str,
+    cancel: Option<CancellationToken>,
+) -> Result<Vec<u8>, AppError> {
+    let path_flag = format!("--path={file_path}");
+    let output = runner
+        .run(
+            GitCommand::new("cat-file")
+                .cwd(repo_path)
+                .args(["--filters", &path_flag, blob_oid])
+                .stage(error_stage)
+                .maybe_cancel_token(cancel),
+        )
+        .await
+        .map_err(|err| {
+            if err.category == ErrorCategory::Cancelled {
+                return err;
+            }
+            AppError::new(
+                err.category,
+                error_stage,
+                "Failed to Materialize File Revision",
+                format!(
+                    "Could not materialize {stage_label} revision of '{file_path}' through Git filters (for example, Git LFS may be missing or the LFS object may not be downloaded locally)."
+                ),
+                (*err.technical).with_file_path(file_path),
+                vec![
+                    RecoveryAction::Retry,
+                    RecoveryAction::OpenSettings {
+                        section: Some("git".to_string()),
+                    },
+                    RecoveryAction::CopyDiagnosticBundle,
+                ],
+                true,
+            )
+        })?;
+
+    if crate::workflows::commit_revert::is_git_lfs_pointer(&output.stdout) {
+        return Err(AppError::new(
+            ErrorCategory::Platform,
+            format!("{error_stage}.lfs_unavailable"),
+            "Git LFS Asset Content Unavailable",
+            format!(
+                "The {stage_label} revision of '{file_path}' is an unsmudged Git LFS pointer. Ensure Git LFS is installed, configured, and the LFS object is available locally before merging or diffing."
+            ),
+            TechnicalDetails::new().with_file_path(file_path),
+            vec![
+                RecoveryAction::Retry,
+                RecoveryAction::OpenSettings {
+                    section: Some("git".to_string()),
+                },
+            ],
+            true,
+        ));
+    }
+
+    Ok(output.stdout)
+}
+
 async fn write_blob_or_empty(
     runner: &GitRunner,
     repo_path: &Path,
+    file_path: &str,
+    stage_label: &str,
     oid: Option<&str>,
     dest: &Path,
     cancel: Option<CancellationToken>,
 ) -> Result<(), AppError> {
     let content = match oid {
         Some(blob_oid) => {
-            let output = runner
-                .run(
-                    GitCommand::new("cat-file")
-                        .cwd(repo_path)
-                        .args(["blob", blob_oid])
-                        .stage("tx.merge_tool.extract_blob")
-                        .maybe_cancel_token(cancel),
-                )
-                .await?;
-            output.stdout
+            materialize_blob_filtered(
+                runner,
+                repo_path,
+                file_path,
+                stage_label,
+                blob_oid,
+                "tx.merge_tool.extract_blob",
+                cancel,
+            )
+            .await?
         }
         None => Vec::new(),
     };

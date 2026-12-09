@@ -32,9 +32,39 @@ export function ModernLayout() {
 
   const [branchCopied, setBranchCopied] = useState(false);
 
-  const navItems: Array<{ id: WorkspaceView; label: string; badge?: number }> = [
+  const hasActiveTransaction = Boolean(
+    dashboard?.activeTransaction &&
+      (dashboard.activeTransaction.state === "MERGE_CONFLICTS" ||
+        dashboard.activeTransaction.state === "LOCAL_CONFLICTS" ||
+        dashboard.activeTransaction.state === "READY_TO_REVIEW" ||
+        dashboard.activeTransaction.state === "RECOVERY_REQUIRED"),
+  );
+  const conflictBadgeCount =
+    dashboard?.conflictsCount && dashboard.conflictsCount > 0
+      ? dashboard.conflictsCount
+      : hasActiveTransaction
+        ? 1
+        : undefined;
+
+  const navItems: Array<{
+    id: WorkspaceView;
+    label: string;
+    badge?: number;
+    badgeTone?: "warning" | "danger";
+  }> = [
     { id: "dashboard", label: t.navDashboard },
-    { id: "changes", label: t.navChanges, badge: dashboard?.modifiedCount || undefined },
+    {
+      id: "changes",
+      label: t.navChanges,
+      badge: dashboard?.modifiedCount || undefined,
+      badgeTone: "warning",
+    },
+    {
+      id: "conflicts",
+      label: t.navConflicts,
+      badge: conflictBadgeCount,
+      badgeTone: "danger",
+    },
     { id: "branches", label: t.navBranches },
     { id: "history", label: t.navHistory },
     { id: "world-partition", label: t.navWorldPartition },
@@ -151,7 +181,13 @@ export function ModernLayout() {
                 >
                   <span>{item.label}</span>
                   {item.badge !== undefined && item.badge > 0 && (
-                    <span className="rounded-full bg-[var(--gq-warning-soft)] px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[var(--gq-warning)] tabular-nums">
+                    <span
+                      className={
+                        item.badgeTone === "danger"
+                          ? "rounded-full bg-[var(--gq-danger-soft)] px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[var(--gq-danger)] tabular-nums"
+                          : "rounded-full bg-[var(--gq-warning-soft)] px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[var(--gq-warning)] tabular-nums"
+                      }
+                    >
                       {item.badge}
                     </span>
                   )}
@@ -250,6 +286,19 @@ export function ModernLayout() {
                   >
                     {t.pillModified}: {modifiedCount}
                   </button>
+                  {(hasActiveTransaction || (dashboard.conflictsCount ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      data-testid="header-pill-conflicts"
+                      onClick={() => setActiveView("conflicts")}
+                      className="rounded-full bg-[var(--gq-danger-soft)] px-2 py-0.5 text-[var(--gq-danger)] font-semibold cursor-pointer"
+                    >
+                      {t.conflictsHeaderPill.replace(
+                        "{count}",
+                        String(dashboard.conflictsCount || 1),
+                      )}
+                    </button>
+                  )}
                 </div>
               </>
             )}

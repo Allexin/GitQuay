@@ -64,8 +64,33 @@ export function ClassicLayout() {
     [branchTree?.remotes, branchFilter],
   );
 
-  const subViews: Array<{ id: Exclude<WorkspaceView, "dashboard">; label: string }> = [
-    { id: "changes", label: t.navChanges },
+  const hasActiveTransaction = Boolean(
+    dashboard?.activeTransaction &&
+      (dashboard.activeTransaction.state === "MERGE_CONFLICTS" ||
+        dashboard.activeTransaction.state === "LOCAL_CONFLICTS" ||
+        dashboard.activeTransaction.state === "READY_TO_REVIEW" ||
+        dashboard.activeTransaction.state === "RECOVERY_REQUIRED"),
+  );
+  const conflictBadgeCount =
+    dashboard?.conflictsCount && dashboard.conflictsCount > 0
+      ? dashboard.conflictsCount
+      : hasActiveTransaction
+        ? 1
+        : undefined;
+
+  const subViews: Array<{
+    id: Exclude<WorkspaceView, "dashboard">;
+    label: string;
+    badge?: number;
+    urgent?: boolean;
+  }> = [
+    { id: "changes", label: t.navChanges, badge: dashboard?.modifiedCount || undefined },
+    {
+      id: "conflicts",
+      label: t.navConflicts,
+      badge: conflictBadgeCount,
+      urgent: hasActiveTransaction || (dashboard?.conflictsCount ?? 0) > 0,
+    },
     { id: "branches", label: t.navBranches },
     { id: "history", label: t.navHistory },
     { id: "world-partition", label: t.navWorldPartition },
@@ -206,11 +231,13 @@ export function ClassicLayout() {
 
       {/* Main Split Workspace */}
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {/* Global Recovery & Error Banners */}
-        <div className="shrink-0 px-4 pt-3 space-y-2 empty:hidden">
-          <RecoveryBanner />
-          <StructuredErrorBannerList />
-        </div>
+        {/* Global Recovery & Error Banners (shown here when no overlay dialog is open) */}
+        {activeView === "dashboard" && (
+          <div className="shrink-0 px-4 pt-3 space-y-2 empty:hidden">
+            <RecoveryBanner />
+            <StructuredErrorBannerList />
+          </div>
+        )}
 
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 overflow-hidden">
           {/* Left Split: Project Status & Grouped Actions (Shared DashboardView + View Launchers) */}
@@ -226,11 +253,18 @@ export function ClassicLayout() {
                   onClick={() => setActiveView(item.id)}
                   className={
                     activeView === item.id
-                      ? "rounded-md bg-[var(--gq-accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--gq-accent-text)] cursor-pointer"
-                      : "rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs text-[var(--gq-text)] cursor-pointer"
+                      ? "inline-flex items-center gap-1.5 rounded-md bg-[var(--gq-accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--gq-accent-text)] cursor-pointer"
+                      : item.urgent
+                        ? "inline-flex items-center gap-1.5 rounded-md border border-amber-500/60 bg-[var(--gq-warning-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--gq-warning)] cursor-pointer"
+                        : "inline-flex items-center gap-1.5 rounded-md border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2.5 py-1 text-xs text-[var(--gq-text)] cursor-pointer"
                   }
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {item.badge !== undefined && item.badge > 0 && (
+                    <span className="rounded-full bg-[var(--gq-surface)] px-1.5 py-0.2 text-[10px] font-mono font-semibold tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -394,7 +428,11 @@ export function ClassicLayout() {
           data-testid="classic-overlay-dialog"
           className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-4xl max-h-[85vh] rounded-2xl border border-[var(--gq-border-strong)] bg-[var(--gq-bg)] shadow-2xl flex flex-col overflow-hidden">
+          <div
+            className={`w-full ${
+              activeView === "changes" || activeView === "conflicts" ? "max-w-6xl" : "max-w-4xl"
+            } max-h-[88vh] rounded-2xl border border-[var(--gq-border-strong)] bg-[var(--gq-bg)] shadow-2xl flex flex-col overflow-hidden`}
+          >
             <div className="flex items-center justify-between gap-3 border-b border-[var(--gq-border)] bg-[var(--gq-surface)] px-5 py-3">
               <span className="text-sm font-semibold">
                 {subViews.find((v) => v.id === activeView)?.label ?? activeView}
@@ -407,7 +445,11 @@ export function ClassicLayout() {
                 {t.classicCloseDialog}
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-5">
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div className="space-y-2 empty:hidden">
+                <RecoveryBanner />
+                <StructuredErrorBannerList />
+              </div>
               <SharedViewRouter view={activeView} />
             </div>
           </div>

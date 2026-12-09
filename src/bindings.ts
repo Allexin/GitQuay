@@ -199,6 +199,30 @@ async launchFileDiff(request: LaunchFileDiffRequest) : Promise<Result<LaunchFile
 }
 },
 /**
+ * Reveals a repository-relative file (or its nearest existing ancestor directory) in the OS
+ * file manager (Windows Explorer, macOS Finder, Linux `xdg-open`).
+ */
+async revealInExplorer(request: RevealInExplorerRequest) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reveal_in_explorer", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Queries batched World Partition actor labels (`__ExternalActors__` / `__ExternalObjects__`)
+ * via a connected `GitQuayEditorPlugin` session on the Background Read-Only Lane.
+ */
+async getWorldPartitionLabels(request: WorldPartitionLabelsRequest) : Promise<Result<WorldPartitionLabelsResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_world_partition_labels", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Lists repository-relative paths currently stored in `.git/gitquay/ignore`.
  */
 async listLocalIgnore(projectId: string) : Promise<Result<string[], AppError>> {
@@ -469,6 +493,42 @@ async getTransactionState(projectId: string) : Promise<Result<TransactionStatusR
 async resolveTransactionConflict(request: ResolveTransactionConflictRequest) : Promise<Result<TransactionStepResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("resolve_transaction_conflict", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Launches a 3-Way Merge Tool (external text merge tool or built-in Unreal `merge-proxy`)
+ * for a single conflicted file in the active Zero-Stash transaction on the Exclusive Mutation Lane.
+ */
+async launchTransactionMergeTool(request: LaunchMergeToolRequest) : Promise<Result<LaunchMergeToolResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("launch_transaction_merge_tool", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Retrieves a transaction-aware inline text diff preview for one file inside an active
+ * Zero-Stash transaction (`MERGE_CONFLICTS`, `LOCAL_CONFLICTS`, or `READY_TO_REVIEW`).
+ */
+async getTransactionFileDiff(request: TransactionFileDiffRequest) : Promise<Result<FileDiffResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_transaction_file_diff", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Launches an external or engine-native diff tool for one file inside an active Zero-Stash
+ * transaction using transaction-aware, LFS-materialized endpoints.
+ */
+async launchTransactionFileDiff(request: LaunchTransactionFileDiffRequest) : Promise<Result<LaunchFileDiffResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("launch_transaction_file_diff", { request }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1552,6 +1612,20 @@ export type LaunchFileDiffRequest = { projectId: string; path: string }
  */
 export type LaunchFileDiffResult = { projectId: string; path: string; method: LaunchDiffMethod; diffTool: DiffMergeTool; pid?: number | null }
 /**
+ * Request payload for launching a 3-Way Merge Tool for a single conflicted file in the active
+ * transaction (`docs/SPECIFICATION.md` §4.3).
+ */
+export type LaunchMergeToolRequest = { projectId: string; transactionId: string; path: string }
+/**
+ * Outcome returned after invoking a 3-Way Merge Tool on a conflicted file.
+ */
+export type LaunchMergeToolResponse = { mergeResult: MergeToolResult; step: TransactionStepResult }
+/**
+ * Request payload for launching an external or engine-native diff tool for one file inside
+ * an active Zero-Stash transaction using transaction-aware endpoints (LFS-materialized).
+ */
+export type LaunchTransactionFileDiffRequest = { projectId: string; transactionId: string; path: string; oldPath?: string | null }
+/**
  * Per-target failure entry when locking or unlocking multiple files partially succeeds.
  */
 export type LfsLockFailure = { target: string; error: AppError }
@@ -1685,6 +1759,30 @@ export type LockingProcessInfo = { pid: number; name: string; appType: LockingAp
  * Request payload for marking an interrupted Zero-Stash transaction as manually resolved.
  */
 export type MarkTransactionResolvedRequest = { projectId: string; transactionId: string }
+/**
+ * Result returned from invoking an external 3-Way Merge Tool on a conflicted file.
+ */
+export type MergeToolResult = { path: string; resolved: boolean; status: MergeToolVerificationStatus; exitCode: number; message: string }
+/**
+ * Verification outcome after an external 3-Way Merge Tool exits.
+ */
+export type MergeToolVerificationStatus =
+/**
+ * Exit code was 0, the file content/type/existence changed, and no conflict markers remain.
+ */
+"RESOLVED" |
+/**
+ * Merge tool exited with a non-zero exit code.
+ */
+"NON_ZERO_EXIT" |
+/**
+ * Merge tool exited 0, but the target file content, type, and existence did not change.
+ */
+"UNMODIFIED" |
+/**
+ * Merge tool exited 0 and modified the file, but Git conflict markers still remain.
+ */
+"CONFLICT_MARKERS_REMAIN"
 /**
  * Warning emitted when a file modified in the branch being integrated has an older commit
  * timestamp than the current branch's latest commit touching that same file.
@@ -1901,7 +1999,17 @@ remote?: string | null;
  * Automatically pass `--set-upstream` when the current branch has no tracking upstream yet
  * (defaults to `true`).
  */
-setUpstreamIfMissing?: boolean }
+setUpstreamIfMissing?: boolean;
+/**
+ * Optional branch guard checked under the Exclusive Mutation Lane lock before pushing
+ * (prevents a partial `commit_and_push` retry from publishing an unrelated branch).
+ */
+expectedBranch?: string | null;
+/**
+ * Optional commit OID guard checked under the Exclusive Mutation Lane lock before pushing
+ * (verifies `HEAD` still points to the expected commit).
+ */
+expectedCommit?: string | null }
 /**
  * Outcome returned by [`push_unpushed`].
  */
@@ -2049,6 +2157,17 @@ mode: string }
  */
 export type ResolveTransactionConflictRequest = { projectId: string; transactionId: string; paths: string[]; resolution: ConflictResolution }
 /**
+ * Records how a conflict path was resolved in a Zero-Stash transaction so `READY_TO_REVIEW`
+ * preserves the user's resolution choice and reserves `AutoMerged` strictly for files Git
+ * merged cleanly without user intervention.
+ */
+export type ResolvedConflictChoice = "KEEP_LOCAL" | "USE_SERVER" | "THREE_WAY_MERGE" | "MANUAL"
+/**
+ * Request payload for revealing a repository file in the native OS file manager
+ * (Windows Explorer, macOS Finder, Linux `xdg-open`).
+ */
+export type RevealInExplorerRequest = { projectId: string; path: string }
+/**
  * Request payload for guarded batch safe revert ([`revert_local_changes`]).
  */
 export type RevertLocalChangesRequest = { projectId: string;
@@ -2185,7 +2304,17 @@ export type SwitchBranchResult = { projectId: string; targetBranch: string; reso
  * Custom [`Serialize`] enforces secret redaction and tail truncation at the IPC boundary
  * even when fields are populated or mutated directly.
  */
-export type TechnicalDetails = { command: string | null; exitCode: number | null; stdoutTail: string | null; stderrTail: string | null; filePath: string | null; lockingProcess: string | null; lockingProcesses?: LockingProcessInfo[] }
+export type TechnicalDetails = { command: string | null; exitCode: number | null; stdoutTail: string | null; stderrTail: string | null; filePath: string | null; lockingProcess: string | null; lockingProcesses?: LockingProcessInfo[];
+/**
+ * Full OID of a local commit that already succeeded before a subsequent push failed
+ * (e.g., partial success during `commit_and_push`), allowing UI recovery to retry only the push.
+ */
+committedHash?: string | null;
+/**
+ * Branch name where `committed_hash` was created so push-only retry never publishes a
+ * different branch if the user switched branches before retrying.
+ */
+committedBranch?: string | null }
 /**
  * UI color theme preference.
  */
@@ -2202,6 +2331,17 @@ favorite?: boolean | null }
  * Outcome returned by [`toggle_favorite_branch`].
  */
 export type ToggleFavoriteBranchResult = { projectId: string; branchName: string; isFavorite: boolean; favoriteBranches: string[] }
+/**
+ * Categorized update summary bucket for the Conflict & Update Review view
+ * (`docs/SPECIFICATION.md` §2.1 & §9.2).
+ */
+export type TransactionChangeCategory = "CONFLICTS" | "AUTO_MERGED" | "UPDATED" | "ADDED" | "DELETED" | "RENAMED"
+/**
+ * Request payload for retrieving a transaction-aware inline diff preview for one file
+ * inside an active Zero-Stash transaction (`MERGE_CONFLICTS`, `LOCAL_CONFLICTS`, or
+ * `READY_TO_REVIEW`).
+ */
+export type TransactionFileDiffRequest = { projectId: string; transactionId: string; path: string; oldPath?: string | null }
 /**
  * Atomic on-disk journal describing an active Zero-Stash transaction.
  */
@@ -2243,6 +2383,17 @@ cleanupOnly?: boolean;
  */
 pendingLocalConflicts: string[];
 /**
+ * Repository-relative paths that entered Phase 1 (`MERGE_CONFLICTS`) or Phase 2
+ * (`LOCAL_CONFLICTS`) during this transaction.
+ */
+conflictedPaths: string[];
+/**
+ * Map of repository-relative path -> manual resolution recorded for conflicts in this
+ * transaction. Preserved into `READY_TO_REVIEW` so user-resolved files are never mislabeled
+ * as `AutoMerged`.
+ */
+resolvedConflicts: Partial<{ [key in string]: ResolvedConflictChoice }>;
+/**
  * Expected `HEAD` commit OID for the current transaction phase (`original_head` before
  * Phase 1 completes, or the post-merge / post-switch commit OID after Phase 1).
  */
@@ -2268,6 +2419,10 @@ createTrackingFromRef?: string | null; snapshots: TransactionSnapshots }
  * High-level GitQuay operation guarded by a Zero-Stash transaction.
  */
 export type TransactionOperation = "pull" | "integrate" | "switch_branch"
+/**
+ * Single file entry in the categorized Conflict & Update Review tree.
+ */
+export type TransactionReviewItem = { path: string; oldPath?: string | null; category: TransactionChangeCategory; changeCategory: ChangeCategory; isBinaryAsset: boolean; resolved: boolean; resolution?: ResolvedConflictChoice | null; conflict?: ConflictEntry | null }
 /**
  * Immutable Git object references captured before mutating the working tree.
  */
@@ -2309,7 +2464,7 @@ export type TransactionState = "PREFLIGHT" | "SNAPSHOT_CREATED" | "MERGING_REMOT
 /**
  * Current Zero-Stash transaction and recovery state for a project.
  */
-export type TransactionStatusResponse = { projectId: string; recovery: RecoveryState; activeJournal?: TransactionJournal | null; conflicts: ConflictEntry[] }
+export type TransactionStatusResponse = { projectId: string; recovery: RecoveryState; activeJournal?: TransactionJournal | null; conflicts: ConflictEntry[]; reviewItems?: TransactionReviewItem[] }
 /**
  * Snapshot of the active transaction returned after starting, advancing, or resuming a step.
  */
@@ -2341,6 +2496,19 @@ export type UpdateRepoIdentityRequest = { projectId: string; userEmail: string; 
  * Request payload for updating a repository remote's URL (`git remote set-url`).
  */
 export type UpdateRepoRemoteUrlRequest = { projectId: string; remoteName?: string | null; remoteUrl: string }
+/**
+ * Resolved World Partition metadata for a single repository-relative asset path.
+ */
+export type WorldPartitionLabelItem = { path: string; packagePath: string; actorLabel?: string | null; assetClass?: string | null; outerMap?: string | null; error?: string | null }
+/**
+ * Request payload for resolving World Partition actor labels (`__ExternalActors__` /
+ * `__ExternalObjects__`) via a connected `GitQuayEditorPlugin` session.
+ */
+export type WorldPartitionLabelsRequest = { projectId: string; paths: string[] }
+/**
+ * Batched World Partition label lookup response for the Changes & Commit view.
+ */
+export type WorldPartitionLabelsResponse = { projectId: string; pluginConnected: boolean; items: WorldPartitionLabelItem[] }
 
 /** tauri-specta globals **/
 

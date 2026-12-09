@@ -956,6 +956,8 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             project_id: "clone-a".to_string(),
             remote: None,
             set_upstream_if_missing: true,
+            expected_branch: None,
+            expected_commit: None,
         },
     )
     .await
@@ -969,6 +971,8 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             project_id: "clone-a".to_string(),
             remote: None,
             set_upstream_if_missing: true,
+            expected_branch: None,
+            expected_commit: None,
         },
     )
     .await
@@ -1006,6 +1010,8 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             project_id: "clone-a".to_string(),
             remote: None,
             set_upstream_if_missing: true,
+            expected_branch: None,
+            expected_commit: None,
         },
     )
     .await
@@ -1023,6 +1029,8 @@ async fn commit_and_push_and_push_unpushed_detect_non_fast_forward_with_update_r
             project_id: "clone-a".to_string(),
             remote: None,
             set_upstream_if_missing: true,
+            expected_branch: None,
+            expected_commit: None,
         },
     )
     .await
@@ -1543,6 +1551,8 @@ async fn handles_unborn_branch_commits_renames_deletions_and_detached_head_push(
             project_id: "p-edge".to_string(),
             remote: None,
             set_upstream_if_missing: true,
+            expected_branch: None,
+            expected_commit: None,
         },
     )
     .await
@@ -1640,6 +1650,8 @@ async fn handles_unborn_branch_commits_renames_deletions_and_detached_head_push(
             project_id: "p-edge".to_string(),
             remote: None,
             set_upstream_if_missing: true,
+            expected_branch: None,
+            expected_commit: None,
         },
     )
     .await
@@ -2367,6 +2379,20 @@ async fn commit_and_push_validates_push_target_before_commit_and_reports_local_c
         .trim()
         .to_string();
     assert_ne!(head_after, head_before, "local commit must remain stored");
+    assert_eq!(
+        post_commit_err.stage, "commit_and_push.push",
+        "post-commit push failure must carry structured commit_and_push.push stage"
+    );
+    assert_eq!(
+        post_commit_err.technical.committed_hash.as_deref(),
+        Some(head_after.as_str()),
+        "post-commit push failure must expose created commit OID in structured technical details"
+    );
+    assert_eq!(
+        post_commit_err.technical.committed_branch.as_deref(),
+        Some("main"),
+        "post-commit push failure must expose the committed branch name in structured technical details"
+    );
 
     manager.shutdown_all().await;
 }
@@ -2467,6 +2493,8 @@ async fn push_unpushed_refuses_to_publish_provisional_commit_during_active_trans
             project_id: "p-tx-push".to_string(),
             remote: None,
             set_upstream_if_missing: true,
+            expected_branch: None,
+            expected_commit: None,
         },
     )
     .await
@@ -2767,6 +2795,8 @@ async fn push_unpushed_explicit_remote_override_uses_local_branch_ref_not_upstre
             project_id: "p-two-remotes".to_string(),
             remote: Some("fork".to_string()),
             set_upstream_if_missing: true,
+            expected_branch: None,
+            expected_commit: None,
         },
     )
     .await
@@ -2977,6 +3007,135 @@ async fn inline_diff_bounds_oversized_untracked_text_and_binary_files() {
     assert!(bin_diff.is_untracked);
     assert!(bin_diff.is_binary);
     assert!(bin_diff.patch.is_empty());
+
+    manager.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn push_unpushed_validates_expected_branch_and_commit_under_lock() {
+    let git = test_git().await;
+    let workspace = TempDir::new().expect("workspace");
+    let bare_remote = workspace.path().join("origin.git");
+    let local_repo = workspace.path().join("local");
+    fs::create_dir_all(&bare_remote).expect("mkdir origin");
+    fs::create_dir_all(&local_repo).expect("mkdir local");
+
+    git_ok(&git, &bare_remote, "init", &["--bare", "-b", "main"]).await;
+    git_ok(&git, &local_repo, "init", &["-b", "main"]).await;
+    git_ok(&git, &local_repo, "config", &["user.name", "Alice"]).await;
+    git_ok(&git, &local_repo, "config", &["user.email", "alice@gitquay.local"]).await;
+    git_ok(&git, &local_repo, "config", &["core.autocrlf", "false"]).await;
+    git_ok(
+        &git,
+        &local_repo,
+        "remote",
+        &["add", "origin", &bare_remote.to_string_lossy()],
+    )
+    .await;
+
+    fs::write(local_repo.join("base.txt"), "base\n").expect("write base");
+    git_ok(&git, &local_repo, "add", &["base.txt"]).await;
+    git_ok(&git, &local_repo, "commit", &["-m", "Initial"]).await;
+    git_ok(&git, &local_repo, "push", &["-u", "origin", "main"]).await;
+
+    // Create feature/a with commit c1.
+    git_ok(&git, &local_repo, "checkout", &["-b", "feature/a"]).await;
+    fs::write(local_repo.join("a.txt"), "feature a\n").expect("write a");
+    git_ok(&git, &local_repo, "add", &["a.txt"]).await;
+    git_ok(&git, &local_repo, "commit", &["-m", "Feature A commit 1"]).await;
+    let c1 = git_ok(&git, &local_repo, "rev-parse", &["HEAD"])
+        .await
+        .trim()
+        .to_string();
+
+    // Switch to feature/b and create an unrelated commit c2.
+    git_ok(&git, &local_repo, "checkout", &["-b", "feature/b", "main"]).await;
+    fs::write(local_repo.join("b.txt"), "feature b\n").expect("write b");
+    git_ok(&git, &local_repo, "add", &["b.txt"]).await;
+    git_ok(&git, &local_repo, "commit", &["-m", "Feature B commit"]).await;
+
+    let manager = ProjectManager::new();
+    let handle = open_test_handle(&manager, "p-push-guard", &local_repo, git.clone()).await;
+    let ctx = WorkflowContext::new(
+        handle.clone(),
+        ProjectContext::new(&local_repo),
+        Arc::new(AdapterRegistry::with_defaults()),
+    );
+
+    // 1. Retrying feature/a's push while on feature/b MUST fail with push.branch_mismatch
+    //    and MUST NOT publish feature/b to origin!
+    let branch_err = push_unpushed(
+        &ctx,
+        &PushUnpushedRequest {
+            project_id: "p-push-guard".to_string(),
+            remote: None,
+            set_upstream_if_missing: true,
+            expected_branch: Some("feature/a".to_string()),
+            expected_commit: Some(c1.clone()),
+        },
+    )
+    .await
+    .expect_err("push retry after branch switch must be rejected");
+    assert_eq!(branch_err.category, ErrorCategory::InvalidInput);
+    assert_eq!(branch_err.stage, "push.branch_mismatch");
+
+    let remote_refs = git_ok(&git, &bare_remote, "for-each-ref", &["--format=%(refname)"]).await;
+    assert!(
+        !remote_refs.contains("refs/heads/feature/b"),
+        "feature/b must not be pushed when retry was bound to feature/a"
+    );
+
+    // 2. Switch back to feature/a and advance HEAD to c3 -> stale expected_commit c1 MUST fail.
+    git_ok(&git, &local_repo, "checkout", &["feature/a"]).await;
+    fs::write(local_repo.join("a2.txt"), "feature a 2\n").expect("write a2");
+    git_ok(&git, &local_repo, "add", &["a2.txt"]).await;
+    git_ok(&git, &local_repo, "commit", &["-m", "Feature A commit 2"]).await;
+    let c3 = git_ok(&git, &local_repo, "rev-parse", &["HEAD"])
+        .await
+        .trim()
+        .to_string();
+
+    let commit_err = push_unpushed(
+        &ctx,
+        &PushUnpushedRequest {
+            project_id: "p-push-guard".to_string(),
+            remote: None,
+            set_upstream_if_missing: true,
+            expected_branch: Some("feature/a".to_string()),
+            expected_commit: Some(c1),
+        },
+    )
+    .await
+    .expect_err("push retry after HEAD moved must be rejected");
+    assert_eq!(commit_err.category, ErrorCategory::InvalidInput);
+    assert_eq!(commit_err.stage, "push.commit_mismatch");
+
+    let remote_refs_after_mismatch =
+        git_ok(&git, &bare_remote, "for-each-ref", &["--format=%(refname)"]).await;
+    assert!(
+        !remote_refs_after_mismatch.contains("refs/heads/feature/a"),
+        "feature/a must not be pushed on commit mismatch"
+    );
+
+    // 3. Matching expected_branch + expected_commit succeeds and publishes feature/a!
+    let pushed = push_unpushed(
+        &ctx,
+        &PushUnpushedRequest {
+            project_id: "p-push-guard".to_string(),
+            remote: None,
+            set_upstream_if_missing: true,
+            expected_branch: Some("feature/a".to_string()),
+            expected_commit: Some(c3.clone()),
+        },
+    )
+    .await
+    .expect("push with matching branch and commit guard must succeed");
+    assert_eq!(pushed.branch, "feature/a");
+    let remote_a = git_ok(&git, &bare_remote, "rev-parse", &["refs/heads/feature/a"])
+        .await
+        .trim()
+        .to_string();
+    assert_eq!(remote_a, c3);
 
     manager.shutdown_all().await;
 }

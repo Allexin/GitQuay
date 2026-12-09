@@ -295,6 +295,14 @@ pub struct PushUnpushedRequest {
     /// (defaults to `true`).
     #[serde(default = "default_true")]
     pub set_upstream_if_missing: bool,
+    /// Optional branch guard checked under the Exclusive Mutation Lane lock before pushing
+    /// (prevents a partial `commit_and_push` retry from publishing an unrelated branch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_branch: Option<String>,
+    /// Optional commit OID guard checked under the Exclusive Mutation Lane lock before pushing
+    /// (verifies `HEAD` still points to the expected commit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_commit: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -1485,7 +1493,7 @@ pub(crate) fn build_external_diff_invocation(
     Ok((program, args))
 }
 
-fn split_command_tokens(input: &str) -> Vec<String> {
+pub(crate) fn split_command_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
@@ -1683,6 +1691,8 @@ pub async fn push_unpushed(
                     req.set_upstream_if_missing,
                     false,
                     None,
+                    req.expected_branch.as_deref(),
+                    req.expected_commit.as_deref(),
                     "push.send",
                 )
                 .await
@@ -1730,6 +1740,8 @@ pub async fn commit_and_push(
                     set_upstream_if_missing,
                     true,
                     Some(&commit.short_hash),
+                    commit.branch.as_deref(),
+                    Some(&commit.commit_hash),
                     "commit_and_push.push",
                 )
                 .await
@@ -1737,7 +1749,9 @@ pub async fn commit_and_push(
                     annotate_post_commit_push_error(
                         err,
                         "commit_and_push.push",
+                        &commit.commit_hash,
                         &commit.short_hash,
+                        commit.branch.as_deref(),
                     )
                 })?;
 
@@ -2225,10 +2239,21 @@ async fn validate_push_preconditions(
 fn annotate_post_commit_push_error(
     mut err: AppError,
     stage: &str,
+    commit_hash: &str,
     local_commit_short_hash: &str,
+    branch: Option<&str>,
 ) -> AppError {
     if err.category == ErrorCategory::GitPushRejected {
-        return AppError::git_push_rejected(stage, true, *err.technical);
+        let mut technical = (*err.technical).with_committed_hash(commit_hash);
+        if let Some(b) = branch {
+            technical = technical.with_committed_branch(b);
+        }
+        return AppError::git_push_rejected(stage, true, technical);
+    }
+    err.stage = stage.to_string();
+    err.technical.committed_hash = Some(commit_hash.to_string());
+    if let Some(b) = branch {
+        err.technical.committed_branch = Some(b.to_string());
     }
     if !err.message.contains("safely stored locally") {
         err.message.push_str(&format!(
@@ -2238,12 +2263,15 @@ fn annotate_post_commit_push_error(
     err
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn perform_push_unlocked(
     ctx: &WorkflowContext,
     explicit_remote: Option<&str>,
     set_upstream_if_missing: bool,
     commit_saved_locally: bool,
     local_commit_short_hash: Option<&str>,
+    expected_branch: Option<&str>,
+    expected_commit: Option<&str>,
     stage: &str,
 ) -> Result<PushUnpushedResult, AppError> {
     let repo_path = ctx.handle.repo_path();
@@ -2271,6 +2299,30 @@ async fn perform_push_unlocked(
         .head
         .clone()
         .expect("checked head is_some above");
+
+    if let Some(exp_branch) = expected_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        if local_branch != exp_branch {
+            return Err(AppError::invalid_input(
+                "push.branch_mismatch",
+                format!(
+                    "Refusing to push branch '{local_branch}' because this retry targets branch '{exp_branch}'. Switch back to '{exp_branch}' first."
+                ),
+            ));
+        }
+    }
+
+    if let Some(exp_commit) = expected_commit.map(str::trim).filter(|s| !s.is_empty()) {
+        let head_oid = status.branch.oid.as_deref().unwrap_or("");
+        if head_oid != exp_commit {
+            return Err(AppError::invalid_input(
+                "push.commit_mismatch",
+                format!(
+                    "Refusing to push because branch '{local_branch}' HEAD ({}) no longer matches the expected commit ({exp_commit}). Review branch history before pushing.",
+                    if head_oid.is_empty() { "unknown" } else { head_oid }
+                ),
+            ));
+        }
+    }
 
     let (remote, refspec, set_upstream) = resolve_push_target(
         git,
@@ -2793,7 +2845,7 @@ pub(crate) async fn ensure_no_blocking_git_state(
     Ok(())
 }
 
-fn ensure_path_within_repo(
+pub(crate) fn ensure_path_within_repo(
     repo_root: &Path,
     norm_rel: &str,
     stage: &str,
@@ -2887,6 +2939,232 @@ async fn delete_worktree_file_safely(abs_path: &Path, rel_path: &str) -> Result<
             ))
         }
     }
+}
+
+/// Request payload for revealing a repository file in the native OS file manager
+/// (Windows Explorer, macOS Finder, Linux `xdg-open`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealInExplorerRequest {
+    pub project_id: String,
+    pub path: String,
+}
+
+/// Reveals a repository-relative path in the native OS file manager (`docs/SPECIFICATION.md` §2.1).
+///
+/// Validates that `path` stays inside the repository root (rejecting traversal or symlink escapes)
+/// and falls back to the nearest existing ancestor inside the repository when the file was deleted.
+pub async fn reveal_local_change_in_explorer(
+    ctx: &WorkflowContext,
+    request: &RevealInExplorerRequest,
+) -> Result<(), AppError> {
+    let norm_path = validate_repo_relative_path(&request.path, "changes.reveal.validate")?;
+    let repo_path = ctx.handle.repo_path().to_path_buf();
+    let shell_launcher = Arc::clone(&ctx.shell_launcher);
+
+    ctx.handle
+        .run_background(BackgroundOperation::Status, move |_cancel| async move {
+            let abs_target =
+                ensure_path_within_repo(&repo_path, &norm_path, "changes.reveal.resolve_path")?;
+            let target = if abs_target.exists() {
+                abs_target
+            } else {
+                // Walk upward while staying inside `repo_path`.
+                let mut cursor = abs_target.parent();
+                let mut resolved = repo_path.clone();
+                while let Some(dir) = cursor {
+                    if !dir.starts_with(&repo_path) {
+                        break;
+                    }
+                    if dir.is_dir() {
+                        resolved = dir.to_path_buf();
+                        break;
+                    }
+                    cursor = dir.parent();
+                }
+                resolved
+            };
+            shell_launcher.reveal_in_file_manager(&target)
+        })
+        .await
+}
+
+/// Request payload for resolving World Partition actor labels (`__ExternalActors__` /
+/// `__ExternalObjects__`) via a connected `GitQuayEditorPlugin` session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldPartitionLabelsRequest {
+    pub project_id: String,
+    pub paths: Vec<String>,
+}
+
+/// Resolved World Partition metadata for a single repository-relative asset path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldPartitionLabelItem {
+    pub path: String,
+    pub package_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_map: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Batched World Partition label lookup response for the Changes & Commit view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldPartitionLabelsResponse {
+    pub project_id: String,
+    pub plugin_connected: bool,
+    pub items: Vec<WorldPartitionLabelItem>,
+}
+
+/// Returns `true` when `rel_path` resides under Unreal Engine's World Partition external
+/// folders (`__ExternalActors__` or `__ExternalObjects__`).
+pub fn is_world_partition_external_path(rel_path: &str) -> bool {
+    let norm = rel_path.replace('\\', "/");
+    norm.split('/').any(|seg| {
+        seg.eq_ignore_ascii_case("__ExternalActors__")
+            || seg.eq_ignore_ascii_case("__ExternalObjects__")
+    })
+}
+
+/// Asynchronously queries `GitQuayEditorPlugin` for World Partition actor labels for the
+/// requested repository-relative paths on the Background Read-Only Lane.
+///
+/// Returns `plugin_connected: false` with an empty `items` list when the project does not use
+/// `UnrealAdapter` or the editor plugin is offline.
+pub async fn get_world_partition_labels(
+    ctx: &WorkflowContext,
+    request: &WorldPartitionLabelsRequest,
+) -> Result<WorldPartitionLabelsResponse, AppError> {
+    let project_id = ctx.handle.project_id().to_string();
+    let mut path_pairs: Vec<(String, String)> = Vec::new();
+    let mut seen_paths = HashSet::new();
+
+    for raw in &request.paths {
+        let norm = validate_repo_relative_path(raw, "world_partition.labels.validate")?;
+        if !seen_paths.insert(norm.clone()) {
+            continue;
+        }
+        if let Some(pkg) = derive_ue_package_path(&norm) {
+            path_pairs.push((norm, pkg));
+        }
+    }
+
+    let Some(unreal) = ctx.adapter_registry.unreal_adapter() else {
+        return Ok(WorldPartitionLabelsResponse {
+            project_id,
+            plugin_connected: false,
+            items: Vec::new(),
+        });
+    };
+
+    if !unreal.plugin_connection_status(&ctx.project).connected {
+        return Ok(WorldPartitionLabelsResponse {
+            project_id,
+            plugin_connected: false,
+            items: Vec::new(),
+        });
+    }
+
+    if path_pairs.is_empty() {
+        return Ok(WorldPartitionLabelsResponse {
+            project_id,
+            plugin_connected: true,
+            items: Vec::new(),
+        });
+    }
+
+    let project_ctx = ctx.project.clone();
+    let adapter_registry = Arc::clone(&ctx.adapter_registry);
+
+    ctx.handle
+        .run_background(BackgroundOperation::Status, move |cancel| async move {
+            let cancelled_err = || {
+                AppError::new(
+                    ErrorCategory::Cancelled,
+                    "world_partition.labels",
+                    "Operation Cancelled",
+                    "World Partition metadata lookup was cancelled.",
+                    TechnicalDetails::new(),
+                    Vec::new(),
+                    true,
+                )
+            };
+            if cancel.is_cancelled() {
+                return Err(cancelled_err());
+            }
+            let Some(unreal) = adapter_registry.unreal_adapter() else {
+                return Ok(WorldPartitionLabelsResponse {
+                    project_id,
+                    plugin_connected: false,
+                    items: Vec::new(),
+                });
+            };
+            if !unreal.plugin_connection_status(&project_ctx).connected {
+                return Ok(WorldPartitionLabelsResponse {
+                    project_id,
+                    plugin_connected: false,
+                    items: Vec::new(),
+                });
+            }
+
+            let mut unique_packages = Vec::new();
+            let mut seen_pkgs = HashSet::new();
+            for (_, pkg) in &path_pairs {
+                if seen_pkgs.insert(pkg.clone()) {
+                    unique_packages.push(pkg.clone());
+                }
+            }
+
+            let infos = tokio::select! {
+                _ = cancel.cancelled() => {
+                    return Err(cancelled_err());
+                }
+                res = unreal.get_external_asset_info(&project_ctx, unique_packages) => res?,
+            };
+            let by_pkg: HashMap<String, crate::ue_plugin::ExternalAssetInfo> = infos
+                .into_iter()
+                .map(|info| (info.package_path.clone(), info))
+                .collect();
+
+            let items = path_pairs
+                .into_iter()
+                .map(|(path, package_path)| {
+                    if let Some(info) = by_pkg.get(&package_path) {
+                        WorldPartitionLabelItem {
+                            path,
+                            package_path,
+                            actor_label: info.actor_label.clone(),
+                            asset_class: info.asset_class.clone(),
+                            outer_map: info.outer_map.clone(),
+                            error: info.error.clone(),
+                        }
+                    } else {
+                        WorldPartitionLabelItem {
+                            path,
+                            package_path,
+                            actor_label: None,
+                            asset_class: None,
+                            outer_map: None,
+                            error: None,
+                        }
+                    }
+                })
+                .collect();
+
+            Ok(WorldPartitionLabelsResponse {
+                project_id,
+                plugin_connected: true,
+                items,
+            })
+        })
+        .await
 }
 
 fn dedup_preserving_order(items: &mut Vec<String>) {
@@ -3023,5 +3301,18 @@ mod unit_tests {
         assert!(is_path_locally_ignored("Saved/Logs/run1.txt", &ignored));
         assert!(!is_path_locally_ignored("Saved/LogsBackup/run1.txt", &ignored));
         assert!(!is_path_locally_ignored("other.log", &ignored));
+    }
+
+    #[test]
+    fn detects_world_partition_external_asset_paths() {
+        assert!(is_world_partition_external_path(
+            "Content/__ExternalActors__/Maps/Main/A/BC/Actor01.uasset"
+        ));
+        assert!(is_world_partition_external_path(
+            "Game\\Content\\__ExternalObjects__\\Maps\\Main\\Obj01.uasset"
+        ));
+        assert!(!is_world_partition_external_path(
+            "Content/Maps/Main.umap"
+        ));
     }
 }

@@ -617,6 +617,8 @@ async fn capture_with_tmp_index(
         has_local_changes,
         cleanup_only: false,
         pending_local_conflicts: Vec::new(),
+        conflicted_paths: Vec::new(),
+        resolved_conflicts: BTreeMap::new(),
         expected_head: Some(fingerprint.head.clone()),
         expected_review_index_tree: None,
         pending_phase2_marker_cleanup: false,
