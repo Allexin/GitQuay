@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::{broadcast, Mutex as AsyncMutex, Notify, OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{
+    broadcast, Mutex as AsyncMutex, Notify, OwnedRwLockReadGuard, RwLock, Semaphore,
+};
 
 use crate::error::{AppError, ErrorCategory, RecoveryAction, TechnicalDetails};
 use crate::git::CancellationToken;
@@ -59,6 +61,10 @@ pub struct ProjectActorCore {
     repo_state_lock: AsyncMutex<()>,
     /// Write lock = Exclusive Mutation Lane; Read lock = Background Read-Only Lane.
     lane_lock: Arc<RwLock<()>>,
+    /// Bounds concurrent `BackgroundOperation::Status` work per project to at most 1 active
+    /// execution at a time so overlapping refresh bursts cannot spawn a storm of `git status`
+    /// processes.
+    status_semaphore: Arc<Semaphore>,
     /// Fast lock-free check indicating whether a mutation is active or waiting to acquire the lane.
     mutation_active: AtomicBool,
     /// Currently active mutation operation (for diagnostics/busy messages).
@@ -109,6 +115,7 @@ impl ProjectActorCore {
             local_ignore_lock: AsyncMutex::new(()),
             repo_state_lock: AsyncMutex::new(()),
             lane_lock: Arc::new(RwLock::new(())),
+            status_semaphore: Arc::new(Semaphore::new(1)),
             mutation_active: AtomicBool::new(false),
             active_mutation: Mutex::new(None),
             mutation_idle_notify: Notify::new(),
@@ -503,6 +510,53 @@ impl ProjectActorCore {
                 "Background operation cancelled by exclusive mutation or shutdown.",
             ));
         }
+
+        // Bound `BackgroundOperation::Status` concurrency to at most 1 active execution per
+        // project. Because `op_token` is already registered in `background_tokens`, waiting for
+        // the permit wakes immediately on shutdown or mutation preemption without ever blocking
+        // `lane_lock.write()`.
+        let _status_permit = if matches!(operation, BackgroundOperation::Status) {
+            let permit = tokio::select! {
+                biased;
+                _ = self.shutdown_token.cancelled() => {
+                    op_token.cancel();
+                    return Err(background_cancelled_error(
+                        operation,
+                        "Project is shutting down.",
+                    ));
+                }
+                _ = op_token.cancelled() => {
+                    return Err(background_cancelled_error(
+                        operation,
+                        "Background operation cancelled by exclusive mutation or shutdown.",
+                    ));
+                }
+                permit_res = Arc::clone(&self.status_semaphore).acquire_owned() => {
+                    match permit_res {
+                        Ok(permit) => permit,
+                        Err(_) => {
+                            return Err(background_cancelled_error(
+                                operation,
+                                "Background status lane is closed.",
+                            ));
+                        }
+                    }
+                }
+            };
+            if op_token.is_cancelled()
+                || self.is_mutation_active()
+                || self.shutdown_token.is_cancelled()
+            {
+                op_token.cancel();
+                return Err(background_cancelled_error(
+                    operation,
+                    "Background operation cancelled by exclusive mutation or shutdown.",
+                ));
+            }
+            Some(permit)
+        } else {
+            None
+        };
 
         f(op_token).await
     }

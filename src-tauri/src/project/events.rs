@@ -40,6 +40,7 @@ pub enum BackgroundOperation {
     DiffPreview,
     LfsLocks,
     EditorPluginQuery,
+    TrackerQuery,
 }
 
 /// Structured status and lifecycle events emitted by a project actor.

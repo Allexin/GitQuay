@@ -30,7 +30,7 @@ use crate::config::{
     load_local_ignore, load_repo_config, save_local_ignore, validate_and_normalize_ignore_path,
 };
 use crate::error::{AppError, ErrorCategory, RecoveryAction, TechnicalDetails};
-use crate::git::parsers::parse_push_porcelain;
+use crate::git::parsers::{parse_diff_name_status_z, parse_push_porcelain, DiffEntry, DiffStatus};
 use crate::git::{
     BranchHeader, CancellationToken, GitCommand, GitRunner, PushFlag, PushResult, StatusEntry,
     StatusKind,
@@ -44,6 +44,7 @@ use crate::project::{
 use crate::tx::journal::{gitquay_dir, read_journal};
 use crate::tx::preflight::{check_index_lock, detect_external_git_state};
 use crate::ue_plugin::DiffAssetsParams;
+use crate::workflows::branches::resolve_ref_optional;
 use crate::workflows::lfs_locks::{
     auto_unlock_affected_paths_unlocked, should_auto_unlock_on_commit,
     should_auto_unlock_on_revert,
@@ -782,19 +783,28 @@ pub async fn get_file_diff(
         .run_background(BackgroundOperation::DiffPreview, move |cancel| async move {
             ensure_path_within_repo(&repo_path, &norm_path, "diff.inline.resolve_path")?;
             let diff_tool = adapter.resolve_diff_merge_tool(&project_ctx, Path::new(&norm_path));
-            let status = git.status(&repo_path, Some(cancel.clone())).await?;
 
-            let matching_entries: Vec<&StatusEntry> = status
-                .entries
-                .iter()
-                .filter(|e| e.path == norm_path || e.orig_path.as_deref() == Some(norm_path.as_str()))
-                .collect();
-
-            let is_untracked = !matching_entries.is_empty()
-                && matching_entries
-                    .iter()
-                    .all(|e| e.kind == StatusKind::Untracked);
-            let matching_entry = matching_entries.first().copied();
+            // Avoid full working-tree `git status` scans on every file selection in Changes:
+            // check unborn HEAD via `rev-parse`, inspect staged rename/copy entries via
+            // index-only `git diff --cached --name-status -z` honoring `status.renames` /
+            // `status.renameLimit`, and check untracked status for this single path via
+            // pathspec-scoped `git ls-files --others --exclude-standard`.
+            let is_unborn = resolve_ref_optional(&git, &repo_path, "HEAD", Some(cancel.clone()))
+                .await?
+                .is_none();
+            let (staged_entry, status_renames) = if is_unborn {
+                (None, None)
+            } else {
+                inspect_staged_diff_entry_for_path(
+                    &git,
+                    &repo_path,
+                    &norm_path,
+                    Some(cancel.clone()),
+                )
+                .await?
+            };
+            let is_untracked = staged_entry.is_none()
+                && is_path_untracked(&git, &repo_path, &norm_path, Some(cancel.clone())).await?;
 
             if is_untracked {
                 return build_untracked_file_diff(&repo_path, &norm_path, scope, diff_tool);
@@ -814,10 +824,14 @@ pub async fn get_file_diff(
 
             let mut cmd = GitCommand::new("diff")
                 .cwd(&repo_path)
+                .env("GIT_OPTIONAL_LOCKS", "0")
                 .literal_pathspecs()
                 .args(["--no-ext-diff", "--no-textconv", "-U3"])
                 .stage("diff.inline")
                 .cancel_token(cancel);
+            if let Some(ref renames_cfg) = status_renames {
+                cmd = cmd.config("diff.renames", renames_cfg);
+            }
 
             match scope {
                 FileDiffScope::Staged => {
@@ -825,7 +839,7 @@ pub async fn get_file_diff(
                 }
                 FileDiffScope::Unstaged => {}
                 FileDiffScope::Head => {
-                    if status.branch.initial {
+                    if is_unborn {
                         // On an unborn branch, compare against the empty tree (staged) when staged,
                         // or show index diff.
                         cmd = cmd.arg("--cached");
@@ -836,7 +850,7 @@ pub async fn get_file_diff(
             }
 
             cmd = cmd.arg("--").arg(&norm_path);
-            if let Some(orig) = matching_entry.and_then(|e| e.orig_path.as_deref()) {
+            if let Some(orig) = staged_entry.as_ref().and_then(|e| e.old_path.as_deref()) {
                 cmd = cmd.arg(orig);
             }
 
@@ -860,6 +874,109 @@ pub async fn get_file_diff(
             })
         })
         .await
+}
+
+/// Reads `status.renames` and `status.renameLimit` from Git config (if configured) so
+/// index-only `git diff --cached --name-status` matches `git status` rename/copy detection
+/// identically (including `status.renames=copies` overriding `diff.renames`).
+async fn read_status_rename_config(
+    git: &GitRunner,
+    repo_path: &Path,
+    cancel: Option<CancellationToken>,
+) -> Result<(Option<String>, Option<String>), AppError> {
+    let output = match git
+        .run(
+            GitCommand::new("config")
+                .cwd(repo_path)
+                .args(["--get-regexp", "--null", r"^status\.(renames|renamelimit)$"])
+                .stage("diff.inline.rename_config")
+                .maybe_cancel_token(cancel),
+        )
+        .await
+    {
+        Ok(out) => out,
+        Err(err) if err.technical.exit_code == Some(1) => return Ok((None, None)),
+        Err(err) => return Err(err),
+    };
+
+    let mut renames = None;
+    let mut rename_limit = None;
+    for record in output.stdout.split(|&b| b == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(record);
+        let (key, value) = match text.split_once('\n') {
+            Some((k, v)) => (k.trim(), v.trim().to_string()),
+            None => (text.trim(), "true".to_string()),
+        };
+        if key.eq_ignore_ascii_case("status.renames") && !value.is_empty() {
+            renames = Some(value);
+        } else if key.eq_ignore_ascii_case("status.renamelimit") && !value.is_empty() {
+            rename_limit = Some(value);
+        }
+    }
+
+    Ok((renames, rename_limit))
+}
+
+/// Inspects index-to-HEAD entries via `git diff --cached --name-status -z` (with
+/// `GIT_OPTIONAL_LOCKS=0`, zero working-tree scan, and `status.renames` / `status.renameLimit`
+/// forwarded as per-invocation `-c` overrides) and returns the first entry touching `norm_path`
+/// as either destination (`path`) or rename/copy source (`old_path`), along with any explicit
+/// `status.renames` value.
+async fn inspect_staged_diff_entry_for_path(
+    git: &GitRunner,
+    repo_path: &Path,
+    norm_path: &str,
+    cancel: Option<CancellationToken>,
+) -> Result<(Option<DiffEntry>, Option<String>), AppError> {
+    let (status_renames, status_rename_limit) =
+        read_status_rename_config(git, repo_path, cancel.clone()).await?;
+    let mut cmd = GitCommand::new("diff")
+        .cwd(repo_path)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["--cached", "--name-status", "-z"])
+        .stage("diff.inline.staged_status")
+        .maybe_cancel_token(cancel);
+    if let Some(ref val) = status_renames {
+        cmd = cmd.config("diff.renames", val);
+    }
+    if let Some(ref limit) = status_rename_limit {
+        cmd = cmd.config("diff.renameLimit", limit);
+    }
+    let output = git.run(cmd).await?;
+    let entries = parse_diff_name_status_z(&output.stdout)?;
+    let entry = entries
+        .into_iter()
+        .find(|e| e.path == norm_path || e.old_path.as_deref() == Some(norm_path));
+    Ok((entry, status_renames))
+}
+
+/// Checks whether a single repository-relative path is untracked using pathspec-scoped
+/// `git --literal-pathspecs ls-files --others --exclude-standard -z -- <path>` (with
+/// `GIT_OPTIONAL_LOCKS=0`), avoiding a full working-tree `git status` scan.
+async fn is_path_untracked(
+    git: &GitRunner,
+    repo_path: &Path,
+    norm_path: &str,
+    cancel: Option<CancellationToken>,
+) -> Result<bool, AppError> {
+    let output = git
+        .run(
+            GitCommand::new("ls-files")
+                .cwd(repo_path)
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .literal_pathspecs()
+                .args(["--others", "--exclude-standard", "-z", "--", norm_path])
+                .stage("diff.inline.untracked")
+                .maybe_cancel_token(cancel),
+        )
+        .await?;
+    Ok(output
+        .stdout
+        .split(|&b| b == 0)
+        .any(|entry| entry == norm_path.as_bytes()))
 }
 
 fn build_untracked_file_diff(
@@ -1087,15 +1204,30 @@ pub async fn launch_file_diff(
                 }
             };
 
-            // Resolve rename/copy source path in HEAD so renamed files compare against their
-            // previous revision rather than appearing as brand-new files with an empty baseline.
-            let status = git.status(&repo_path, Some(cancel.clone())).await?;
-            let head_lookup_path = status
-                .entries
-                .iter()
-                .find(|e| e.kind == StatusKind::RenamedOrCopied && e.path == norm_path)
-                .and_then(|e| e.orig_path.as_deref())
-                .unwrap_or(&norm_path);
+            // Resolve rename/copy source path in HEAD via index-only `git diff --cached` (zero
+            // working-tree scan) so renamed files compare against their previous revision.
+            let head_exists =
+                resolve_ref_optional(&git, &repo_path, "HEAD", Some(cancel.clone()))
+                    .await?
+                    .is_some();
+            let staged_rename_orig = if head_exists {
+                inspect_staged_diff_entry_for_path(
+                    &git,
+                    &repo_path,
+                    &norm_path,
+                    Some(cancel.clone()),
+                )
+                .await?
+                .0
+                .filter(|e| {
+                    matches!(e.status, DiffStatus::Renamed | DiffStatus::Copied)
+                        && e.path == norm_path
+                })
+                .and_then(|e| e.old_path)
+            } else {
+                None
+            };
+            let head_lookup_path = staged_rename_orig.as_deref().unwrap_or(&norm_path);
 
             // Materialize HEAD revision through configured Git filters (including Git LFS smudge)
             // so engine asset diffs receive real package contents rather than raw LFS pointers.

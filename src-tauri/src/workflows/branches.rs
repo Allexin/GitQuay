@@ -685,11 +685,14 @@ pub async fn list_branch_tree(ctx: &WorkflowContext) -> Result<BranchTreeRespons
 
     ctx.handle
         .run_background(BackgroundOperation::Status, move |cancel| async move {
-            // Use the transaction engine's `--ignored=matching` status query (with
-            // `GIT_OPTIONAL_LOCKS=0`) so pre-flight detects colliding ignored files &
-            // ignored directories identically to `tx::snapshot`.
-            let status =
-                read_status_with_ignored(&git, &repo_path, None, Some(cancel.clone())).await?;
+            // Read HEAD cheaply via `git symbolic-ref` + `git rev-parse` without scanning the
+            // working tree or ignored directories.
+            let current_branch =
+                resolve_head_branch_optional(&git, &repo_path, Some(cancel.clone())).await?;
+            let head_oid =
+                resolve_ref_optional(&git, &repo_path, "HEAD", Some(cancel.clone())).await?;
+            let detached = current_branch.is_none() && head_oid.is_some();
+
             let refs = git
                 .for_each_ref(&repo_path, &["refs/heads", "refs/remotes"], Some(cancel.clone()))
                 .await?;
@@ -761,9 +764,9 @@ pub async fn list_branch_tree(ctx: &WorkflowContext) -> Result<BranchTreeRespons
 
             Ok(BranchTreeResponse {
                 project_id,
-                current_branch: status.branch.head,
-                detached: status.branch.detached,
-                head_oid: status.branch.oid,
+                current_branch,
+                detached,
+                head_oid,
                 favorites,
                 local,
                 remotes,
@@ -3223,7 +3226,37 @@ async fn verify_git_branch_format(
     Ok(())
 }
 
-async fn resolve_ref_optional(
+pub(crate) async fn resolve_head_branch_optional(
+    git: &GitRunner,
+    repo_path: &Path,
+    cancel: Option<CancellationToken>,
+) -> Result<Option<String>, AppError> {
+    match git
+        .run(
+            GitCommand::new("symbolic-ref")
+                .cwd(repo_path)
+                .args(["--quiet", "HEAD"])
+                .stage("branch.head_ref")
+                .maybe_cancel_token(cancel),
+        )
+        .await
+    {
+        Ok(out) => {
+            let raw = out.stdout_str();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                let short = trimmed.strip_prefix("refs/heads/").unwrap_or(trimmed);
+                Ok((!short.is_empty()).then(|| short.to_string()))
+            }
+        }
+        Err(err) if err.technical.exit_code == Some(1) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) async fn resolve_ref_optional(
     git: &GitRunner,
     repo_path: &Path,
     refname: &str,

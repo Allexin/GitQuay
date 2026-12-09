@@ -2542,3 +2542,97 @@ async fn cancel_transaction_rejects_blank_transaction_id_without_rolling_back() 
     assert_zero_stash(&git, repo, handle.git_dir(), &stash_called).await;
     manager.shutdown_all().await;
 }
+
+// ---------------------------------------------------------------------------
+// 18. Lightweight list_branch_tree HEAD Resolution (Normal / Detached / Unborn)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn list_branch_tree_resolves_head_without_git_status_for_normal_detached_and_unborn_repos() {
+    let observed_subcommands: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let obs_clone = Arc::clone(&observed_subcommands);
+
+    let git = GitRunner::resolve_default(None)
+        .await
+        .expect("system git required")
+        .with_command_observer(Arc::new(move |subcmd, _args| {
+            obs_clone.lock().unwrap().push(subcmd.to_string());
+        }));
+
+    // 1. Unborn / initial repository (zero commits yet).
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    git_ok(&git, repo, "init", &["--initial-branch=main"]).await;
+
+    let manager = ProjectManager::new();
+    let handle = open_test_handle(&manager, "lightweight-head-proj", repo, git.clone()).await;
+    let ctx = WorkflowContext::new(
+        handle.clone(),
+        ProjectContext::new(repo),
+        Arc::new(AdapterRegistry::default()),
+    );
+
+    observed_subcommands.lock().unwrap().clear();
+    let unborn_tree = list_branch_tree(&ctx)
+        .await
+        .expect("list_branch_tree on unborn repo");
+    assert_eq!(unborn_tree.current_branch.as_deref(), Some("main"));
+    assert!(!unborn_tree.detached);
+    assert_eq!(unborn_tree.head_oid, None);
+    assert!(unborn_tree.local.is_empty());
+    {
+        let cmds = observed_subcommands.lock().unwrap();
+        assert!(
+            !cmds.iter().any(|c| c == "status"),
+            "list_branch_tree on unborn repo must never invoke git status, got: {cmds:?}"
+        );
+    }
+
+    // 2. Normal branch with commits (plus a same-named tag to verify exact branch resolution).
+    fs::write(repo.join("README.md"), "hello\n").expect("write README");
+    git_ok(&git, repo, "add", &["README.md"]).await;
+    git_ok(&git, repo, "commit", &["-m", "Initial commit"]).await;
+    let head_sha = git_ok(&git, repo, "rev-parse", &["HEAD"])
+        .await
+        .trim()
+        .to_string();
+    git_ok(&git, repo, "tag", &["main"]).await;
+
+    observed_subcommands.lock().unwrap().clear();
+    let normal_tree = list_branch_tree(&ctx)
+        .await
+        .expect("list_branch_tree on normal branch");
+    assert_eq!(normal_tree.current_branch.as_deref(), Some("main"));
+    assert!(!normal_tree.detached);
+    assert_eq!(normal_tree.head_oid.as_deref(), Some(head_sha.as_str()));
+    assert_eq!(normal_tree.local.len(), 1);
+    assert_eq!(normal_tree.local[0].name, "main");
+    {
+        let cmds = observed_subcommands.lock().unwrap();
+        assert!(
+            !cmds.iter().any(|c| c == "status"),
+            "list_branch_tree on normal branch must never invoke git status, got: {cmds:?}"
+        );
+    }
+
+    // 3. Detached HEAD state.
+    git_ok(&git, repo, "checkout", &["--detach", "HEAD"]).await;
+
+    observed_subcommands.lock().unwrap().clear();
+    let detached_tree = list_branch_tree(&ctx)
+        .await
+        .expect("list_branch_tree on detached HEAD");
+    assert_eq!(detached_tree.current_branch, None);
+    assert!(detached_tree.detached);
+    assert_eq!(detached_tree.head_oid.as_deref(), Some(head_sha.as_str()));
+    {
+        let cmds = observed_subcommands.lock().unwrap();
+        assert!(
+            !cmds.iter().any(|c| c == "status"),
+            "list_branch_tree on detached HEAD must never invoke git status, got: {cmds:?}"
+        );
+    }
+
+    manager.shutdown_all().await;
+}

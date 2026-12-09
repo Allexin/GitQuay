@@ -384,7 +384,7 @@ jobs:
             -c color.ui=never \
             -c user.name="github-actions[bot]" \
             -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            tag -f qa "${TAG}"
+            tag -f qa "${TAG}^{commit}"
           git \
             -c core.quotePath=false \
             -c color.ui=never \

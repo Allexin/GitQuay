@@ -3144,3 +3144,361 @@ async fn push_unpushed_validates_expected_branch_and_commit_under_lock() {
 
     manager.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn diff_preview_and_commit_history_avoid_full_worktree_git_status_scans() {
+    use crate::workflows::history_review::{list_commit_history, CommitHistoryRequest};
+    use std::sync::Mutex;
+
+    let observed_subcommands: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let obs_clone = Arc::clone(&observed_subcommands);
+
+    let git = test_git().await.with_command_observer(Arc::new(move |sub, _args| {
+        obs_clone.lock().unwrap().push(sub.to_string());
+    }));
+
+    let dir = TempDir::new().expect("tempdir");
+    let repo = dir.path();
+    git_ok(&git, repo, "init", &["-b", "main"]).await;
+    git_ok(&git, repo, "config", &["user.name", "Alice"]).await;
+    git_ok(&git, repo, "config", &["user.email", "alice@gitquay.local"]).await;
+    git_ok(&git, repo, "config", &["core.autocrlf", "false"]).await;
+
+    let manager = ProjectManager::new();
+    let handle = open_test_handle(&manager, "p-no-status-scan", repo, git.clone()).await;
+    let ctx = WorkflowContext::new(
+        handle.clone(),
+        ProjectContext::new(repo),
+        Arc::new(AdapterRegistry::with_defaults()),
+    );
+
+    // 1. Unborn repository: list_commit_history and get_file_diff (untracked + staged) must not run `git status`.
+    fs::write(repo.join("unborn_untracked.txt"), "hello unborn\n").expect("write untracked");
+    fs::write(repo.join("unborn_staged.txt"), "staged unborn\n").expect("write staged");
+    git_ok(&git, repo, "add", &["unborn_staged.txt"]).await;
+
+    observed_subcommands.lock().unwrap().clear();
+    let unborn_history = list_commit_history(
+        &ctx,
+        &CommitHistoryRequest {
+            project_id: "p-no-status-scan".to_string(),
+            branch: None,
+            limit: Some(10),
+            skip: None,
+        },
+    )
+    .await
+    .expect("unborn list_commit_history");
+    assert_eq!(unborn_history.branch.as_deref(), Some("main"));
+    assert_eq!(unborn_history.resolved_oid, None);
+    assert!(unborn_history.commits.is_empty());
+
+    let unborn_untracked = get_file_diff(
+        &ctx,
+        &FileDiffRequest {
+            project_id: "p-no-status-scan".to_string(),
+            path: "unborn_untracked.txt".to_string(),
+            scope: FileDiffScope::Head,
+        },
+    )
+    .await
+    .expect("unborn untracked diff");
+    assert!(unborn_untracked.is_untracked);
+    assert!(unborn_untracked.patch.contains("+hello unborn"));
+
+    let unborn_staged = get_file_diff(
+        &ctx,
+        &FileDiffRequest {
+            project_id: "p-no-status-scan".to_string(),
+            path: "unborn_staged.txt".to_string(),
+            scope: FileDiffScope::Head,
+        },
+    )
+    .await
+    .expect("unborn staged diff");
+    assert!(!unborn_staged.is_untracked);
+    assert!(unborn_staged.patch.contains("+staged unborn"));
+
+    {
+        let cmds = observed_subcommands.lock().unwrap();
+        assert!(
+            !cmds.iter().any(|c| c == "status"),
+            "unborn DiffPreview/Log entry points must never invoke git status, got: {cmds:?}"
+        );
+    }
+
+    // 2. Normal repository: modified, untracked (with glob brackets), staged rename, and history.
+    fs::write(repo.join("alpha.txt"), "line 1\nline 2\nline 3\n").expect("write alpha");
+    fs::write(repo.join("old_name.txt"), "rename body 1\nrename body 2\n").expect("write old");
+    git_ok(&git, repo, "add", &["alpha.txt", "old_name.txt"]).await;
+    git_ok(&git, repo, "commit", &["-m", "Initial commit"]).await;
+    let head_sha = git_ok(&git, repo, "rev-parse", &["HEAD"])
+        .await
+        .trim()
+        .to_string();
+
+    fs::write(repo.join("alpha.txt"), "line 1\nline 2 edited\nline 3\n").expect("edit alpha");
+    fs::write(repo.join("asset[1].txt"), "literal untracked\n").expect("write literal untracked");
+    git_ok(&git, repo, "mv", &["old_name.txt", "new_name.txt"]).await;
+
+    observed_subcommands.lock().unwrap().clear();
+
+    let mod_diff = get_file_diff(
+        &ctx,
+        &FileDiffRequest {
+            project_id: "p-no-status-scan".to_string(),
+            path: "alpha.txt".to_string(),
+            scope: FileDiffScope::Head,
+        },
+    )
+    .await
+    .expect("modified diff");
+    assert!(!mod_diff.is_untracked);
+    assert!(mod_diff.patch.contains("+line 2 edited"));
+
+    let untracked_diff = get_file_diff(
+        &ctx,
+        &FileDiffRequest {
+            project_id: "p-no-status-scan".to_string(),
+            path: "asset[1].txt".to_string(),
+            scope: FileDiffScope::Head,
+        },
+    )
+    .await
+    .expect("untracked literal diff");
+    assert!(untracked_diff.is_untracked);
+    assert!(untracked_diff.patch.contains("+literal untracked"));
+
+    let rename_diff = get_file_diff(
+        &ctx,
+        &FileDiffRequest {
+            project_id: "p-no-status-scan".to_string(),
+            path: "new_name.txt".to_string(),
+            scope: FileDiffScope::Staged,
+        },
+    )
+    .await
+    .expect("staged rename diff");
+    assert!(!rename_diff.is_untracked);
+    assert!(
+        rename_diff.patch.contains("rename from old_name.txt")
+            && rename_diff.patch.contains("rename to new_name.txt"),
+        "expected rename metadata in diff patch, got: {}",
+        rename_diff.patch
+    );
+
+    let history = list_commit_history(
+        &ctx,
+        &CommitHistoryRequest {
+            project_id: "p-no-status-scan".to_string(),
+            branch: None,
+            limit: Some(10),
+            skip: None,
+        },
+    )
+    .await
+    .expect("normal list_commit_history");
+    assert_eq!(history.branch.as_deref(), Some("main"));
+    assert_eq!(history.resolved_oid.as_deref(), Some(head_sha.as_str()));
+    assert_eq!(history.commits.len(), 1);
+
+    // 3. Detached HEAD history also avoids `git status`.
+    git_ok(&git, repo, "checkout", &["--detach", "HEAD"]).await;
+    observed_subcommands.lock().unwrap().clear();
+    let detached_history = list_commit_history(
+        &ctx,
+        &CommitHistoryRequest {
+            project_id: "p-no-status-scan".to_string(),
+            branch: None,
+            limit: Some(10),
+            skip: None,
+        },
+    )
+    .await
+    .expect("detached list_commit_history");
+    assert_eq!(detached_history.branch, None);
+    assert_eq!(
+        detached_history.resolved_oid.as_deref(),
+        Some(head_sha.as_str())
+    );
+    assert_eq!(detached_history.commits.len(), 1);
+
+    {
+        let cmds = observed_subcommands.lock().unwrap();
+        assert!(
+            !cmds.iter().any(|c| c == "status"),
+            "DiffPreview/Log entry points must never invoke git status, got: {cmds:?}"
+        );
+    }
+
+    manager.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn diff_preserves_status_renames_copies_baseline_for_staged_copy_with_modified_source() {
+    use std::sync::Mutex;
+
+    let observed_subcommands: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let obs_clone = Arc::clone(&observed_subcommands);
+
+    let git = test_git().await.with_command_observer(Arc::new(move |sub, _args| {
+        obs_clone.lock().unwrap().push(sub.to_string());
+    }));
+    let dir = init_repo(&git, "main").await;
+    let repo = dir.path();
+
+    // Configure `status.renames=copies` while explicitly setting `diff.renames=false` to verify
+    // that DiffPreview honors `status.renames` precedence identically to `git status`.
+    git_ok(&git, repo, "config", &["status.renames", "copies"]).await;
+    git_ok(&git, repo, "config", &["diff.renames", "false"]).await;
+
+    let uproject = repo.join("CopyGame.uproject");
+    fs::write(&uproject, r#"{"FileVersion": 3, "EngineAssociation": "5.4"}"#)
+        .expect("write uproject");
+    fs::create_dir_all(repo.join("Content/Props")).expect("mkdir Content/Props");
+
+    let base_text = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n";
+    fs::write(repo.join("source_notes.txt"), base_text).expect("write source_notes");
+    let base_uasset = b"UASSET_BASE_PROP_HEADER_0001_0002_0003_0004_0005_0006_0007_0008";
+    fs::write(repo.join("Content/Props/SM_Source.uasset"), base_uasset)
+        .expect("write source uasset");
+    git_ok(&git, repo, "add", &["."]).await;
+    git_ok(&git, repo, "commit", &["-m", "Add copy source files"]).await;
+
+    // Modify both sources AND stage copies of the original baselines so `git status` with
+    // `status.renames=copies` classifies the new paths as `Copied` (`C`).
+    fs::write(
+        repo.join("source_notes.txt"),
+        format!("{base_text}source_modified_line\n"),
+    )
+    .expect("modify source_notes");
+    fs::write(repo.join("copied_notes.txt"), base_text).expect("write copied_notes");
+
+    let mut modified_source_uasset = base_uasset.to_vec();
+    modified_source_uasset.extend_from_slice(b"_SOURCE_MOD");
+    fs::write(
+        repo.join("Content/Props/SM_Source.uasset"),
+        &modified_source_uasset,
+    )
+    .expect("modify source uasset");
+    fs::write(repo.join("Content/Props/SM_Copy.uasset"), base_uasset)
+        .expect("write copied uasset");
+
+    git_ok(
+        &git,
+        repo,
+        "add",
+        &[
+            "source_notes.txt",
+            "copied_notes.txt",
+            "Content/Props/SM_Source.uasset",
+            "Content/Props/SM_Copy.uasset",
+        ],
+    )
+    .await;
+
+    let manager = ProjectManager::new();
+    let handle = open_test_handle(&manager, "p-copy-diff", repo, git.clone()).await;
+
+    observed_subcommands.lock().unwrap().clear();
+
+    // 1. Inline diff for the copied text file uses the copy source baseline (`copy from`).
+    let text_launcher = Arc::new(RecordingShellLauncher::default());
+    let mut settings = AppSettings::default();
+    settings.external_tools.diff_tool = Some("bcompare $REMOTE $LOCAL".to_string());
+    let text_ctx = WorkflowContext::new(
+        handle.clone(),
+        ProjectContext::new(repo)
+            .with_adapter_id("generic")
+            .with_settings(settings),
+        Arc::new(AdapterRegistry::with_defaults()),
+    )
+    .with_shell_launcher(Arc::clone(&text_launcher) as Arc<dyn ShellLauncher>);
+
+    let inline_copy_diff = get_file_diff(
+        &text_ctx,
+        &FileDiffRequest {
+            project_id: "p-copy-diff".to_string(),
+            path: "copied_notes.txt".to_string(),
+            scope: FileDiffScope::Staged,
+        },
+    )
+    .await
+    .expect("inline diff for staged copy");
+    assert!(!inline_copy_diff.is_untracked);
+    assert!(
+        inline_copy_diff.patch.contains("copy from source_notes.txt")
+            && inline_copy_diff.patch.contains("copy to copied_notes.txt"),
+        "expected copy metadata in inline diff patch, got: {}",
+        inline_copy_diff.patch
+    );
+
+    // 2. External text diff materializes `HEAD:source_notes.txt` as its baseline.
+    let text_res = launch_file_diff(
+        &text_ctx,
+        &LaunchFileDiffRequest {
+            project_id: "p-copy-diff".to_string(),
+            path: "copied_notes.txt".to_string(),
+        },
+    )
+    .await
+    .expect("launch external text diff for staged copy");
+    assert_eq!(text_res.method, LaunchDiffMethod::ExternalDiffTool);
+    let text_launches = text_launcher.launches();
+    assert_eq!(text_launches.len(), 1);
+    let old_text_path = PathBuf::from(&text_launches[0].args[0]);
+    assert_eq!(
+        fs::read_to_string(&old_text_path).expect("read baseline text temp file"),
+        base_text,
+        "staged copy external diff must materialize copy source's HEAD baseline"
+    );
+
+    // 3. Unreal `.uasset` external diff resolves `HEAD:Content/Props/SM_Source.uasset` instead of
+    //    failing with `diff.launch.unreal_no_base`.
+    let engine_dir = TempDir::new().expect("engine dir");
+    let ue_launcher = Arc::new(RecordingShellLauncher::default());
+    let ue_ctx = WorkflowContext::new(
+        handle.clone(),
+        ProjectContext::new(repo)
+            .with_adapter_id("unreal")
+            .with_project_file(&uproject)
+            .with_engine_path_override(engine_dir.path()),
+        Arc::new(AdapterRegistry::with_defaults()),
+    )
+    .with_shell_launcher(Arc::clone(&ue_launcher) as Arc<dyn ShellLauncher>)
+    .with_merge_proxy_executable(PathBuf::from("/mock/gitquay"));
+
+    let ue_res = launch_file_diff(
+        &ue_ctx,
+        &LaunchFileDiffRequest {
+            project_id: "p-copy-diff".to_string(),
+            path: "Content/Props/SM_Copy.uasset".to_string(),
+        },
+    )
+    .await
+    .expect("launch Unreal diff for staged copy .uasset");
+    assert_eq!(ue_res.method, LaunchDiffMethod::UnrealMergeProxy);
+    let ue_launches = ue_launcher.launches();
+    assert_eq!(ue_launches.len(), 1);
+    let remote_flag_idx = ue_launches[0]
+        .args
+        .iter()
+        .position(|a| a == "--remote")
+        .expect("--remote flag present");
+    let old_uasset_path = PathBuf::from(&ue_launches[0].args[remote_flag_idx + 1]);
+    assert_eq!(
+        fs::read(&old_uasset_path).expect("read baseline uasset temp file"),
+        base_uasset,
+        "staged copy Unreal asset diff must materialize copy source's HEAD bytes"
+    );
+
+    {
+        let cmds = observed_subcommands.lock().unwrap();
+        assert!(
+            !cmds.iter().any(|c| c == "status"),
+            "copy diff resolution must not invoke git status, got: {cmds:?}"
+        );
+    }
+
+    manager.shutdown_all().await;
+}

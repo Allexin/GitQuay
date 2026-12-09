@@ -314,6 +314,10 @@ impl GitOutput {
 #[cfg(test)]
 pub type CommandObserver = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
 
+/// Test-only callback notified on every [`GitRunner::run`] invocation with `(subcommand, extra_env)`.
+#[cfg(test)]
+pub type EnvObserver = Arc<dyn Fn(&str, &[(String, String)]) + Send + Sync>;
+
 /// Dedicated async Git plumbing runner.
 #[derive(Clone)]
 pub struct GitRunner {
@@ -321,6 +325,8 @@ pub struct GitRunner {
     trusted_directories: Arc<RwLock<Vec<String>>>,
     #[cfg(test)]
     command_observer: Option<CommandObserver>,
+    #[cfg(test)]
+    env_observer: Option<EnvObserver>,
 }
 
 impl std::fmt::Debug for GitRunner {
@@ -339,6 +345,8 @@ impl GitRunner {
             trusted_directories: Arc::new(RwLock::new(Vec::new())),
             #[cfg(test)]
             command_observer: None,
+            #[cfg(test)]
+            env_observer: None,
         }
     }
 
@@ -349,6 +357,8 @@ impl GitRunner {
             trusted_directories: Arc::new(RwLock::new(Vec::new())),
             #[cfg(test)]
             command_observer: None,
+            #[cfg(test)]
+            env_observer: None,
         }
     }
 
@@ -364,6 +374,14 @@ impl GitRunner {
     #[cfg(test)]
     pub fn with_command_observer(mut self, observer: CommandObserver) -> Self {
         self.command_observer = Some(observer);
+        self
+    }
+
+    /// Attaches a test-only environment observer notified before every Git invocation with the
+    /// subcommand and caller-specified extra environment variables.
+    #[cfg(test)]
+    pub fn with_env_observer(mut self, observer: EnvObserver) -> Self {
+        self.env_observer = Some(observer);
         self
     }
 
@@ -398,6 +416,10 @@ impl GitRunner {
         #[cfg(test)]
         if let Some(observer) = &self.command_observer {
             observer(&command.subcommand, &full_args);
+        }
+        #[cfg(test)]
+        if let Some(observer) = &self.env_observer {
+            observer(&command.subcommand, &command.extra_env);
         }
 
         // Hard architectural invariant: GitQuay must never invoke `git stash`.
@@ -606,7 +628,9 @@ impl GitRunner {
     // High-level typed plumbing commands (SPEC Section 5)
     // -----------------------------------------------------------------------
 
-    /// Runs `git status --porcelain=v2 -z --branch --untracked-files=all`.
+    /// Runs `git status --porcelain=v2 -z --branch --untracked-files=all` with
+    /// `GIT_OPTIONAL_LOCKS=0` so read-only status queries never refresh `.git/index` or
+    /// self-trigger the filesystem watcher.
     pub async fn status(
         &self,
         repo_path: &Path,
@@ -616,6 +640,7 @@ impl GitRunner {
             .run(
                 GitCommand::new("status")
                     .cwd(repo_path)
+                    .env("GIT_OPTIONAL_LOCKS", "0")
                     .args(["--porcelain=v2", "-z", "--branch", "--untracked-files=all"])
                     .stage("git.status")
                     .maybe_cancel_token(cancel),
@@ -624,7 +649,7 @@ impl GitRunner {
         parse_status_porcelain_v2_z(&output.stdout)
     }
 
-    /// Runs `git diff --name-status -z <rev_a> <rev_b>`.
+    /// Runs `git diff --name-status -z <rev_a> <rev_b>` with `GIT_OPTIONAL_LOCKS=0`.
     pub async fn diff_name_status(
         &self,
         repo_path: &Path,
@@ -636,6 +661,7 @@ impl GitRunner {
             .run(
                 GitCommand::new("diff")
                     .cwd(repo_path)
+                    .env("GIT_OPTIONAL_LOCKS", "0")
                     .args(["--name-status", "-z", rev_a, rev_b])
                     .stage("git.diff")
                     .maybe_cancel_token(cancel),
@@ -644,7 +670,7 @@ impl GitRunner {
         parse_diff_name_status_z(&output.stdout)
     }
 
-    /// Runs `git diff --name-only --diff-filter=U -z`.
+    /// Runs `git diff --name-only --diff-filter=U -z` with `GIT_OPTIONAL_LOCKS=0`.
     pub async fn unmerged_files(
         &self,
         repo_path: &Path,
@@ -654,6 +680,7 @@ impl GitRunner {
             .run(
                 GitCommand::new("diff")
                     .cwd(repo_path)
+                    .env("GIT_OPTIONAL_LOCKS", "0")
                     .args(["--name-only", "--diff-filter=U", "-z"])
                     .stage("git.unmerged")
                     .maybe_cancel_token(cancel),
@@ -1303,5 +1330,124 @@ mod tests {
         let serialized = serde_json::to_string(&err).expect("serialize");
         assert!(!serialized.contains("supersecret"));
         assert!(!serialized.contains("topsecret"));
+    }
+
+    #[tokio::test]
+    async fn read_only_status_and_diff_set_git_optional_locks_and_preserve_index() {
+        use std::sync::Mutex;
+        use std::time::{Duration, SystemTime};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+
+        type ObservedEnvEntry = (String, Vec<(String, String)>);
+        let observed_envs: Arc<Mutex<Vec<ObservedEnvEntry>>> = Arc::new(Mutex::new(Vec::new()));
+        let observed_clone = Arc::clone(&observed_envs);
+
+        let git = GitRunner::resolve_default(None)
+            .await
+            .expect("system git required")
+            .with_env_observer(Arc::new(move |subcmd, extra_env| {
+                observed_clone
+                    .lock()
+                    .unwrap()
+                    .push((subcmd.to_string(), extra_env.to_vec()));
+            }));
+
+        git.run(
+            GitCommand::new("init")
+                .cwd(repo)
+                .args(["--initial-branch=main"]),
+        )
+        .await
+        .expect("git init");
+
+        let tracked = repo.join("tracked.txt");
+        std::fs::write(&tracked, "initial content\n").expect("write tracked");
+        git.add_paths(repo, ["tracked.txt"], None)
+            .await
+            .expect("add_paths");
+        git.run(
+            GitCommand::new("commit")
+                .cwd(repo)
+                .config("user.name", "GitQuay Test")
+                .config("user.email", "test@gitquay.local")
+                .args(["-m", "Initial commit"]),
+        )
+        .await
+        .expect("commit");
+
+        // Verify mutating `add_paths` did NOT set GIT_OPTIONAL_LOCKS.
+        {
+            let recorded = observed_envs.lock().unwrap();
+            let add_entry = recorded
+                .iter()
+                .find(|(sub, _)| sub == "add")
+                .expect("add must be recorded");
+            assert!(
+                !add_entry.1.iter().any(|(k, _)| k == "GIT_OPTIONAL_LOCKS"),
+                "mutating add_paths must not set GIT_OPTIONAL_LOCKS"
+            );
+        }
+        observed_envs.lock().unwrap().clear();
+
+        // Backdate `.git/index` and make `tracked.txt` stat-dirty (different mtime, identical
+        // content) so a `git status` WITHOUT `GIT_OPTIONAL_LOCKS=0` would refresh and rewrite
+        // `.git/index`.
+        let index_path = repo.join(".git").join("index");
+        let past_index_time = SystemTime::now() - Duration::from_secs(120);
+        let past_tracked_time = SystemTime::now() - Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&index_path)
+            .expect("open index")
+            .set_modified(past_index_time)
+            .expect("backdate index mtime");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tracked)
+            .expect("open tracked")
+            .set_modified(past_tracked_time)
+            .expect("set tracked mtime");
+
+        let mtime_before = std::fs::metadata(&index_path)
+            .expect("index metadata before")
+            .modified()
+            .expect("index mtime before");
+        let bytes_before = std::fs::read(&index_path).expect("read index before");
+
+        let status = git.status(repo, None).await.expect("git.status");
+        assert!(status.entries.is_empty(), "tracked.txt content is unchanged");
+        assert_eq!(status.branch.head.as_deref(), Some("main"));
+
+        let mtime_after = std::fs::metadata(&index_path)
+            .expect("index metadata after")
+            .modified()
+            .expect("index mtime after");
+        let bytes_after = std::fs::read(&index_path).expect("read index after");
+        assert_eq!(
+            mtime_after, mtime_before,
+            "GitRunner::status() must not rewrite .git/index mtime"
+        );
+        assert_eq!(
+            bytes_after, bytes_before,
+            "GitRunner::status() must not rewrite .git/index bytes"
+        );
+
+        let _ = git
+            .diff_name_status(repo, "HEAD", "HEAD", None)
+            .await
+            .expect("diff_name_status");
+        let _ = git.unmerged_files(repo, None).await.expect("unmerged_files");
+
+        let recorded = observed_envs.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        for (subcmd, envs) in recorded.iter() {
+            assert!(
+                envs.iter()
+                    .any(|(k, v)| k == "GIT_OPTIONAL_LOCKS" && v == "0"),
+                "read-only command '{subcmd}' must set GIT_OPTIONAL_LOCKS=0, got: {envs:?}"
+            );
+        }
     }
 }

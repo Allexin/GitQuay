@@ -28,7 +28,7 @@ use crate::project::{BackgroundOperation, MutationContentionPolicy, MutationOper
 use crate::ue_plugin::DiffAssetsParams;
 use crate::workflows::branches::{
     materialize_rev_blob, resolve_branch_or_revision_oid, resolve_branch_selection,
-    resolve_commit_oid, validate_ref_argument,
+    resolve_commit_oid, resolve_head_branch_optional, resolve_ref_optional, validate_ref_argument,
 };
 use crate::workflows::commit_revert::{
     build_external_diff_invocation, categorize_change_path, derive_ue_package_path,
@@ -276,32 +276,24 @@ pub async fn list_commit_history(
                 .await?;
                 (Some(br.clone()), oid)
             } else {
-                let status = git.status(&repo_path, Some(cancel.clone())).await?;
-                if status.branch.initial {
+                // Read HEAD cheaply via `git symbolic-ref` + `git rev-parse` without running a
+                // full working-tree `git status` scan from `BackgroundOperation::Log`.
+                let current_branch =
+                    resolve_head_branch_optional(&git, &repo_path, Some(cancel.clone())).await?;
+                let Some(oid) =
+                    resolve_ref_optional(&git, &repo_path, "HEAD", Some(cancel.clone())).await?
+                else {
                     return Ok(CommitHistoryResponse {
                         project_id,
-                        branch: status.branch.head,
+                        branch: current_branch,
                         resolved_oid: None,
                         commits: Vec::new(),
                         skip,
                         limit,
                         has_more: false,
                     });
-                }
-                let oid = match status.branch.oid {
-                    Some(oid) => oid,
-                    None => {
-                        resolve_commit_oid(
-                            &git,
-                            &repo_path,
-                            "HEAD",
-                            "history.log.resolve",
-                            Some(cancel.clone()),
-                        )
-                        .await?
-                    }
                 };
-                (status.branch.head, oid)
+                (current_branch, oid)
             };
 
             let fetch_count = limit.saturating_add(1);

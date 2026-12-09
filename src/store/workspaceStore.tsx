@@ -598,6 +598,10 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
 
   // Per-project request sequence guards prevent stale/deferred IPC responses from overwriting newer state.
   const dashboardReqSeqRef = useRef<Map<string, number>>(new Map());
+  const inFlightDashboardByProjectRef = useRef<Map<string, Promise<void>>>(new Map());
+  const inFlightDashboardGenRef = useRef<Map<string, number>>(new Map());
+  const pendingDashboardRefreshRef = useRef<Set<string>>(new Set());
+  const dashboardYieldTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const lfsReqSeqRef = useRef<Map<string, number>>(new Map());
   // Monotonic per-project invalidation generation bumped on every markProjectStale so an
   // already in-flight refresh started before an invalidation can never publish stale data or
@@ -643,14 +647,24 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     }));
   }, []);
 
-  const markProjectStale = useCallback((projectId: string) => {
-    const nextGen = (invalidationGenRef.current.get(projectId) ?? 0) + 1;
-    invalidationGenRef.current.set(projectId, nextGen);
-    if (!staleByProjectRef.current[projectId]) {
-      staleByProjectRef.current = { ...staleByProjectRef.current, [projectId]: true };
-    }
-    setStaleByProject((prev) => (prev[projectId] ? prev : { ...prev, [projectId]: true }));
-  }, []);
+  const markProjectStale = useCallback(
+    (projectId: string, options?: { external?: boolean }) => {
+      const nextGen = (invalidationGenRef.current.get(projectId) ?? 0) + 1;
+      invalidationGenRef.current.set(projectId, nextGen);
+      if (!staleByProjectRef.current[projectId]) {
+        staleByProjectRef.current = { ...staleByProjectRef.current, [projectId]: true };
+      }
+      setStaleByProject((prev) => (prev[projectId] ? prev : { ...prev, [projectId]: true }));
+      // If a refresh is already in flight for this project when an external invalidation arrives
+      // (even after switching to another tab), queue a trailing rerun so discarding the stale
+      // response never strands the project without fresh data. Internal error-handling callers
+      // leave `external` unset so failed refreshes never auto-retry themselves.
+      if (options?.external && inFlightDashboardByProjectRef.current.has(projectId)) {
+        pendingDashboardRefreshRef.current.add(projectId);
+      }
+    },
+    [],
+  );
 
   const clearProjectStale = useCallback((projectId: string) => {
     if (staleByProjectRef.current[projectId]) {
@@ -780,6 +794,10 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       if (cloneCancelRetryTimerRef.current) {
         clearTimeout(cloneCancelRetryTimerRef.current);
       }
+      for (const timer of dashboardYieldTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      dashboardYieldTimersRef.current.clear();
     };
   }, []);
 
@@ -1380,81 +1398,164 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         return;
       }
 
+      // Coalesce overlapping dashboard refreshes per projectId: at most 1 in-flight refresh plus
+      // at most 1 queued trailing rerun if requested/invalidated during flight.
+      const existingPromise = inFlightDashboardByProjectRef.current.get(projectId);
+      if (existingPromise) {
+        pendingDashboardRefreshRef.current.add(projectId);
+        return existingPromise;
+      }
+
+      const pendingYieldTimer = dashboardYieldTimersRef.current.get(projectId);
+      if (pendingYieldTimer) {
+        clearTimeout(pendingYieldTimer);
+        dashboardYieldTimersRef.current.delete(projectId);
+      }
+
       const seq = (dashboardReqSeqRef.current.get(projectId) ?? 0) + 1;
       dashboardReqSeqRef.current.set(projectId, seq);
-      const startGen = invalidationGenRef.current.get(projectId) ?? 0;
 
       setDashboardLoadingByProject((prev) => ({ ...prev, [projectId]: true }));
 
-      try {
-        const [dashRes, branchRes] = await Promise.all([
-          commands.getProjectDashboard(projectId),
-          commands.listBranchTree(projectId),
-        ]);
+      const runSinglePass = async (): Promise<void> => {
+        const startGen = invalidationGenRef.current.get(projectId) ?? 0;
+        inFlightDashboardGenRef.current.set(projectId, startGen);
 
-        // Discard stale responses if a newer refresh OR a newer invalidation arrived while in flight.
-        const invalidatedDuringFlight =
-          (invalidationGenRef.current.get(projectId) ?? 0) !== startGen;
-        if (dashboardReqSeqRef.current.get(projectId) !== seq || invalidatedDuringFlight) {
-          return;
-        }
+        try {
+          // Wait for BOTH IPC calls to settle before releasing the slot or starting any trailing
+          // rerun so an early rejection on one call can never overlap with a still-pending sibling.
+          const [dashSettled, branchSettled] = await Promise.allSettled([
+            commands.getProjectDashboard(projectId),
+            commands.listBranchTree(projectId),
+          ]);
 
-        if (dashRes.status === "ok") {
-          setDashboardsByProject((prev) => ({ ...prev, [projectId]: dashRes.data }));
-          const activeTxId = dashRes.data.activeTransaction?.id ?? null;
-          setLiveTransactionIdsByProject((prev) => {
-            const existing = prev[projectId];
-            if (!existing || existing === activeTxId) return prev;
-            const next = { ...prev };
-            delete next[projectId];
-            return next;
-          });
-          clearProjectStale(projectId);
-          bumpProjectDataVersion(projectId);
-          if (dashRes.data.lfsLocksEnabled) {
-            void refreshLfsLocks(projectId);
-          } else {
-            setLfsByProject((prev) => ({
-              ...prev,
-              [projectId]: { data: null, loading: false, error: null },
-            }));
+          // Discard stale responses/errors if this project was removed/superseded OR invalidated
+          // while in flight.
+          const invalidatedDuringFlight =
+            (invalidationGenRef.current.get(projectId) ?? 0) !== startGen;
+          if (dashboardReqSeqRef.current.get(projectId) !== seq || invalidatedDuringFlight) {
+            return;
           }
-          void refreshTasks(projectId);
-        } else {
+
+          if (dashSettled.status === "rejected") {
+            throw dashSettled.reason;
+          }
+          if (branchSettled.status === "rejected") {
+            throw branchSettled.reason;
+          }
+
+          const dashRes = dashSettled.value;
+          const branchRes = branchSettled.value;
+
+          if (dashRes.status === "ok") {
+            setDashboardsByProject((prev) => ({ ...prev, [projectId]: dashRes.data }));
+            const activeTxId = dashRes.data.activeTransaction?.id ?? null;
+            setLiveTransactionIdsByProject((prev) => {
+              const existing = prev[projectId];
+              if (!existing || existing === activeTxId) return prev;
+              const next = { ...prev };
+              delete next[projectId];
+              return next;
+            });
+            clearProjectStale(projectId);
+            bumpProjectDataVersion(projectId);
+            if (dashRes.data.lfsLocksEnabled) {
+              void refreshLfsLocks(projectId);
+            } else {
+              setLfsByProject((prev) => ({
+                ...prev,
+                [projectId]: { data: null, loading: false, error: null },
+              }));
+            }
+            void refreshTasks(projectId);
+          } else {
+            markProjectStale(projectId);
+            const normalized = normalizeIpcError(
+              dashRes.error,
+              "dashboard.load",
+              "get_project_dashboard",
+            );
+            pushError(normalized.error, {
+              isFallback: normalized.isFallback,
+              projectId,
+              retryHandler: () => refreshDashboard(projectId),
+            });
+          }
+
+          if (branchRes.status === "ok") {
+            setBranchTreesByProject((prev) => ({ ...prev, [projectId]: branchRes.data }));
+          }
+        } catch (err: unknown) {
+          const invalidatedDuringFlight =
+            (invalidationGenRef.current.get(projectId) ?? 0) !== startGen;
+          if (dashboardReqSeqRef.current.get(projectId) !== seq || invalidatedDuringFlight) {
+            return;
+          }
           markProjectStale(projectId);
-          const normalized = normalizeIpcError(
-            dashRes.error,
-            "dashboard.load",
-            "get_project_dashboard",
-          );
+          const normalized = normalizeIpcError(err, "dashboard.load", "get_project_dashboard");
           pushError(normalized.error, {
             isFallback: normalized.isFallback,
             projectId,
             retryHandler: () => refreshDashboard(projectId),
           });
         }
+      };
 
-        if (branchRes.status === "ok") {
-          setBranchTreesByProject((prev) => ({ ...prev, [projectId]: branchRes.data }));
+      const MAX_TRAILING_RERUNS = 8;
+      let shouldYieldAndContinue = false;
+      let runPromise: Promise<void> | null = null;
+      runPromise = (async () => {
+        try {
+          let trailingReruns = 0;
+          while (true) {
+            pendingDashboardRefreshRef.current.delete(projectId);
+            await runSinglePass();
+
+            if (dashboardReqSeqRef.current.get(projectId) !== seq) {
+              pendingDashboardRefreshRef.current.delete(projectId);
+              break;
+            }
+            if (!pendingDashboardRefreshRef.current.has(projectId)) {
+              break;
+            }
+            trailingReruns += 1;
+            if (trailingReruns > MAX_TRAILING_RERUNS) {
+              // Yield after the per-cycle cap while preserving `pendingDashboardRefreshRef`
+              // so a final invalidation during the last allowed pass still runs a fresh refresh.
+              shouldYieldAndContinue = true;
+              break;
+            }
+          }
+        } finally {
+          if (runPromise && inFlightDashboardByProjectRef.current.get(projectId) === runPromise) {
+            inFlightDashboardByProjectRef.current.delete(projectId);
+            inFlightDashboardGenRef.current.delete(projectId);
+          }
+          if (dashboardReqSeqRef.current.get(projectId) === seq) {
+            if (shouldYieldAndContinue && pendingDashboardRefreshRef.current.has(projectId)) {
+              const existingTimer = dashboardYieldTimersRef.current.get(projectId);
+              if (existingTimer) {
+                clearTimeout(existingTimer);
+              }
+              const timer = setTimeout(() => {
+                dashboardYieldTimersRef.current.delete(projectId);
+                if (
+                  dashboardReqSeqRef.current.get(projectId) === seq &&
+                  pendingDashboardRefreshRef.current.has(projectId)
+                ) {
+                  void refreshDashboard(projectId);
+                }
+              }, 0);
+              dashboardYieldTimersRef.current.set(projectId, timer);
+            } else {
+              setDashboardLoadingByProject((prev) => ({ ...prev, [projectId]: false }));
+            }
+          }
         }
-      } catch (err: unknown) {
-        const invalidatedDuringFlight =
-          (invalidationGenRef.current.get(projectId) ?? 0) !== startGen;
-        if (dashboardReqSeqRef.current.get(projectId) !== seq || invalidatedDuringFlight) {
-          return;
-        }
-        markProjectStale(projectId);
-        const normalized = normalizeIpcError(err, "dashboard.load", "get_project_dashboard");
-        pushError(normalized.error, {
-          isFallback: normalized.isFallback,
-          projectId,
-          retryHandler: () => refreshDashboard(projectId),
-        });
-      } finally {
-        if (dashboardReqSeqRef.current.get(projectId) === seq) {
-          setDashboardLoadingByProject((prev) => ({ ...prev, [projectId]: false }));
-        }
-      }
+      })();
+
+      inFlightDashboardByProjectRef.current.set(projectId, runPromise);
+      return runPromise;
     },
     [
       bumpProjectDataVersion,
@@ -1953,18 +2054,18 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
             ...dashboardReqSeqRef.current.keys(),
           ]);
           for (const pid of affected) {
-            markProjectStale(pid);
+            markProjectStale(pid, { external: true });
           }
           if (currentPid) {
             if (!affected.has(currentPid)) {
-              markProjectStale(currentPid);
+              markProjectStale(currentPid, { external: true });
             }
             void refreshDashboard(currentPid);
           }
           return;
         }
 
-        markProjectStale(eventPid);
+        markProjectStale(eventPid, { external: true });
         if (eventPid === currentPid) {
           void refreshDashboard(currentPid);
         }
@@ -2029,6 +2130,13 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     }
     const isStale = Boolean(staleByProjectRef.current[activeProjectId]);
     if (dashboardsByProjectRef.current[activeProjectId] && !isStale) {
+      return;
+    }
+    if (
+      inFlightDashboardByProjectRef.current.has(activeProjectId) &&
+      inFlightDashboardGenRef.current.get(activeProjectId) ===
+        (invalidationGenRef.current.get(activeProjectId) ?? 0)
+    ) {
       return;
     }
     void refreshDashboard(activeProjectId);
@@ -2107,6 +2215,14 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
           projectId,
           (invalidationGenRef.current.get(projectId) ?? 0) + 1,
         );
+        const pendingYieldTimer = dashboardYieldTimersRef.current.get(projectId);
+        if (pendingYieldTimer) {
+          clearTimeout(pendingYieldTimer);
+          dashboardYieldTimersRef.current.delete(projectId);
+        }
+        inFlightDashboardByProjectRef.current.delete(projectId);
+        inFlightDashboardGenRef.current.delete(projectId);
+        pendingDashboardRefreshRef.current.delete(projectId);
         inFlightTasksByProjectRef.current.delete(projectId);
         lastTasksFetchedAtRef.current.delete(projectId);
 

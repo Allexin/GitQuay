@@ -376,7 +376,7 @@ pub async fn fetch_tracker_tasks(
     let paths_clone = config_paths.clone();
 
     ctx.handle
-        .run_background(BackgroundOperation::Status, move |cancel| async move {
+        .run_background(BackgroundOperation::TrackerQuery, move |cancel| async move {
             let Some(prepared) =
                 prepare_tracker_runtime(&ctx_clone, &paths_clone, secret_store.as_ref(), cancel)
                     .await?
@@ -426,7 +426,7 @@ pub async fn get_tracker_task_url(
     let paths_clone = config_paths.clone();
 
     ctx.handle
-        .run_background(BackgroundOperation::Status, move |cancel| async move {
+        .run_background(BackgroundOperation::TrackerQuery, move |cancel| async move {
             let Some(prepared) =
                 prepare_tracker_runtime(&ctx_clone, &paths_clone, secret_store.as_ref(), cancel)
                     .await?
@@ -474,7 +474,7 @@ pub async fn get_tracker_task_details(
     let paths_clone = config_paths.clone();
 
     ctx.handle
-        .run_background(BackgroundOperation::Status, move |cancel| async move {
+        .run_background(BackgroundOperation::TrackerQuery, move |cancel| async move {
             let prepared = require_configured_tracker(
                 prepare_tracker_runtime(&ctx_clone, &paths_clone, secret_store.as_ref(), cancel)
                     .await?,
@@ -514,7 +514,7 @@ pub async fn get_tracker_transitions(
     let paths_clone = config_paths.clone();
 
     ctx.handle
-        .run_background(BackgroundOperation::Status, move |cancel| async move {
+        .run_background(BackgroundOperation::TrackerQuery, move |cancel| async move {
             let prepared = require_configured_tracker(
                 prepare_tracker_runtime(&ctx_clone, &paths_clone, secret_store.as_ref(), cancel)
                     .await?,
@@ -654,7 +654,7 @@ pub async fn get_tracker_branch_name(
     let paths_clone = config_paths.clone();
 
     ctx.handle
-        .run_background(BackgroundOperation::Status, move |cancel| async move {
+        .run_background(BackgroundOperation::TrackerQuery, move |cancel| async move {
             if let Some(prepared) =
                 prepare_tracker_runtime(&ctx_clone, &paths_clone, secret_store.as_ref(), cancel)
                     .await?
@@ -700,7 +700,7 @@ pub async fn get_tracker_commit_prefix(
     let paths_clone = config_paths.clone();
 
     ctx.handle
-        .run_background(BackgroundOperation::Status, move |cancel| async move {
+        .run_background(BackgroundOperation::TrackerQuery, move |cancel| async move {
             if let Some(prepared) =
                 prepare_tracker_runtime(&ctx_clone, &paths_clone, secret_store.as_ref(), cancel)
                     .await?
@@ -796,7 +796,7 @@ pub async fn get_tracker_actions(
     let paths_clone = config_paths.clone();
 
     ctx.handle
-        .run_background(BackgroundOperation::Status, move |cancel| async move {
+        .run_background(BackgroundOperation::TrackerQuery, move |cancel| async move {
             let Some(prepared) =
                 prepare_tracker_runtime(&ctx_clone, &paths_clone, secret_store.as_ref(), cancel)
                     .await?

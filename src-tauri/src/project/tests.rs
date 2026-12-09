@@ -2724,3 +2724,303 @@ async fn poller_expands_bare_destination_for_tag_source_to_refs_heads_and_settle
         "tag source mapped to bare destination must settle after one fetch"
     );
 }
+
+#[tokio::test]
+async fn status_background_operations_are_serialized_and_waiters_cancel_on_mutation_and_shutdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let core = ProjectActorCore::new("proj-status-bound", dir.path(), dummy_git_dirs(dir.path()));
+
+    // 1. Two concurrent BackgroundOperation::Status calls are serialized (max 1 active at once).
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let first_entered = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let second_entered = Arc::new(AtomicBool::new(false));
+
+    let s1 = {
+        let core = Arc::clone(&core);
+        let active = Arc::clone(&active);
+        let max_active = Arc::clone(&max_active);
+        let entered = Arc::clone(&first_entered);
+        let release = Arc::clone(&release_first);
+        tokio::spawn(async move {
+            core.run_background(BackgroundOperation::Status, move |_tok| async move {
+                let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active.fetch_max(cur, Ordering::SeqCst);
+                entered.notify_one();
+                release.notified().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok("status-1")
+            })
+            .await
+        })
+    };
+
+    first_entered.notified().await;
+
+    let s2 = {
+        let core = Arc::clone(&core);
+        let active = Arc::clone(&active);
+        let max_active = Arc::clone(&max_active);
+        let entered = Arc::clone(&second_entered);
+        tokio::spawn(async move {
+            core.run_background(BackgroundOperation::Status, move |_tok| async move {
+                let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active.fetch_max(cur, Ordering::SeqCst);
+                entered.store(true, Ordering::SeqCst);
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok("status-2")
+            })
+            .await
+        })
+    };
+
+    // Wait until the second status task is registered and queued on the semaphore.
+    timeout(Duration::from_secs(2), async {
+        while core.active_background_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("second status op must register in background lane");
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        !second_entered.load(Ordering::SeqCst),
+        "second Status op must wait until first Status op completes"
+    );
+    assert_eq!(max_active.load(Ordering::SeqCst), 1);
+
+    release_first.notify_one();
+    assert_eq!(s1.await.unwrap().unwrap(), "status-1");
+    assert_eq!(s2.await.unwrap().unwrap(), "status-2");
+    assert!(second_entered.load(Ordering::SeqCst));
+    assert_eq!(max_active.load(Ordering::SeqCst), 1);
+
+    // 2. A waiting Status op is immediately cancelled when a mutation starts (without waiting
+    //    for the first Status op to release the semaphore or ever invoking the waiter's closure).
+    let holder_entered = Arc::new(Notify::new());
+    let holder_release = Arc::new(Notify::new());
+    let waiter_ran_on_mutation = Arc::new(AtomicBool::new(false));
+
+    let holder_task = {
+        let core = Arc::clone(&core);
+        let entered = Arc::clone(&holder_entered);
+        let release = Arc::clone(&holder_release);
+        tokio::spawn(async move {
+            core.run_background(BackgroundOperation::Status, move |tok| async move {
+                entered.notify_one();
+                tok.cancelled().await;
+                release.notified().await;
+                Err::<(), _>(crate::error::AppError::new(
+                    ErrorCategory::Cancelled,
+                    "test.status.holder",
+                    "Cancelled",
+                    "holder cancelled by mutation",
+                    crate::error::TechnicalDetails::default(),
+                    Vec::new(),
+                    true,
+                ))
+            })
+            .await
+        })
+    };
+
+    holder_entered.notified().await;
+
+    let waiter_task = {
+        let core = Arc::clone(&core);
+        let ran = Arc::clone(&waiter_ran_on_mutation);
+        tokio::spawn(async move {
+            core.run_background(BackgroundOperation::Status, move |_tok| async move {
+                ran.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+        })
+    };
+
+    timeout(Duration::from_secs(2), async {
+        while core.active_background_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("waiting status op must be queued");
+
+    let core_mut = Arc::clone(&core);
+    let mutation_task = tokio::spawn(async move {
+        core_mut
+            .run_mutation(
+                MutationOperation::Commit,
+                MutationContentionPolicy::Reject,
+                || async { Ok("mutation-ok") },
+            )
+            .await
+    });
+
+    // Waiter MUST cancel immediately even while holder_task has not yet unwound!
+    let waiter_err = timeout(Duration::from_secs(2), waiter_task)
+        .await
+        .expect("waiting status op must wake immediately when mutation starts")
+        .unwrap()
+        .expect_err("waiting status op must return Cancelled error");
+    assert_eq!(waiter_err.category, ErrorCategory::Cancelled);
+    assert!(
+        !waiter_ran_on_mutation.load(Ordering::SeqCst),
+        "preempted waiting Status op must never run its body"
+    );
+
+    // Let holder finish unwinding so mutation proceeds and succeeds.
+    holder_release.notify_one();
+    assert_eq!(
+        holder_task.await.unwrap().unwrap_err().category,
+        ErrorCategory::Cancelled
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(2), mutation_task)
+            .await
+            .expect("mutation must complete once holder unwinds")
+            .unwrap()
+            .unwrap(),
+        "mutation-ok"
+    );
+
+    // 3. A waiting Status op is immediately cancelled on shutdown and never blocks drain_lanes().
+    let shutdown_holder_entered = Arc::new(Notify::new());
+    let shutdown_holder_release = Arc::new(Notify::new());
+    let waiter_ran_on_shutdown = Arc::new(AtomicBool::new(false));
+
+    let shutdown_holder = {
+        let core = Arc::clone(&core);
+        let entered = Arc::clone(&shutdown_holder_entered);
+        let release = Arc::clone(&shutdown_holder_release);
+        tokio::spawn(async move {
+            core.run_background(BackgroundOperation::Status, move |tok| async move {
+                entered.notify_one();
+                tok.cancelled().await;
+                release.notified().await;
+                Err::<(), _>(crate::error::AppError::new(
+                    ErrorCategory::Cancelled,
+                    "test.status.shutdown",
+                    "Cancelled",
+                    "holder cancelled by shutdown",
+                    crate::error::TechnicalDetails::default(),
+                    Vec::new(),
+                    true,
+                ))
+            })
+            .await
+        })
+    };
+
+    shutdown_holder_entered.notified().await;
+
+    let shutdown_waiter = {
+        let core = Arc::clone(&core);
+        let ran = Arc::clone(&waiter_ran_on_shutdown);
+        tokio::spawn(async move {
+            core.run_background(BackgroundOperation::Status, move |_tok| async move {
+                ran.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+        })
+    };
+
+    timeout(Duration::from_secs(2), async {
+        while core.active_background_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("shutdown waiting status op must be queued");
+
+    core.signal_shutdown();
+
+    let shutdown_waiter_err = timeout(Duration::from_secs(2), shutdown_waiter)
+        .await
+        .expect("waiting status op must cancel immediately on shutdown")
+        .unwrap()
+        .expect_err("waiting status op must fail with Cancelled on shutdown");
+    assert_eq!(shutdown_waiter_err.category, ErrorCategory::Cancelled);
+    assert!(
+        !waiter_ran_on_shutdown.load(Ordering::SeqCst),
+        "shutdown waiting Status op must never run its body"
+    );
+
+    shutdown_holder_release.notify_one();
+    assert_eq!(
+        shutdown_holder.await.unwrap().unwrap_err().category,
+        ErrorCategory::Cancelled
+    );
+    timeout(Duration::from_secs(2), core.drain_lanes())
+        .await
+        .expect("drain_lanes must complete cleanly after shutdown");
+}
+
+#[tokio::test]
+async fn pending_tracker_query_does_not_block_status_permit_and_cancels_on_mutation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let core = ProjectActorCore::new("proj-tracker-lane", dir.path(), dummy_git_dirs(dir.path()));
+
+    let tracker_entered = Arc::new(Notify::new());
+    let tracker_cancelled = Arc::new(AtomicBool::new(false));
+
+    let tracker_task = {
+        let core = Arc::clone(&core);
+        let entered = Arc::clone(&tracker_entered);
+        let cancelled = Arc::clone(&tracker_cancelled);
+        tokio::spawn(async move {
+            core.run_background(BackgroundOperation::TrackerQuery, move |tok| async move {
+                entered.notify_one();
+                tok.cancelled().await;
+                cancelled.store(true, Ordering::SeqCst);
+                Err::<(), _>(crate::error::AppError::new(
+                    ErrorCategory::Cancelled,
+                    "test.tracker.cancelled",
+                    "Cancelled",
+                    "tracker query cancelled by mutation",
+                    crate::error::TechnicalDetails::default(),
+                    Vec::new(),
+                    true,
+                ))
+            })
+            .await
+        })
+    };
+
+    tracker_entered.notified().await;
+
+    // While a slow TrackerQuery is in flight, BackgroundOperation::Status MUST immediately
+    // acquire the status permit and complete without waiting for the tracker HTTP request.
+    let status_res = timeout(
+        Duration::from_secs(2),
+        core.run_background(BackgroundOperation::Status, |_tok| async move {
+            Ok("status-immediate")
+        }),
+    )
+    .await
+    .expect("Status op must not wait behind a pending TrackerQuery")
+    .expect("Status op must succeed while TrackerQuery is pending");
+    assert_eq!(status_res, "status-immediate");
+
+    // Starting an exclusive mutation MUST still cancel the pending TrackerQuery cleanly.
+    let mut_res = timeout(
+        Duration::from_secs(2),
+        core.run_mutation(
+            MutationOperation::Commit,
+            MutationContentionPolicy::Reject,
+            || async { Ok("mutation-after-tracker-cancel") },
+        ),
+    )
+    .await
+    .expect("mutation must preempt pending TrackerQuery")
+    .expect("mutation must succeed");
+    assert_eq!(mut_res, "mutation-after-tracker-cancel");
+    assert!(tracker_cancelled.load(Ordering::SeqCst));
+    assert_eq!(
+        tracker_task.await.unwrap().unwrap_err().category,
+        ErrorCategory::Cancelled
+    );
+}

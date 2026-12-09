@@ -311,7 +311,7 @@ pub async fn get_task_tracker_settings_with_app_dir(
     let app_dir_owned = app_dir.map(std::path::Path::to_path_buf);
 
     ctx.handle
-        .run_background(BackgroundOperation::Status, move |_cancel| async move {
+        .run_background(BackgroundOperation::TrackerQuery, move |_cancel| async move {
             read_tracker_settings_snapshot(
                 &project_id,
                 &repo_root,

@@ -877,4 +877,507 @@ describe("Dashboard view, credential masking, LFS error state, project scoping, 
       expect(screen.queryByTestId("external-git-state-banner")).not.toBeInTheDocument();
     });
   });
+
+  it("coalesces rapid repeated FS_CHANGED bursts into at most 1 in-flight + 1 trailing get_project_dashboard call", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    let updateHandler: ((event: { payload: ProjectUpdateEvent }) => void) | null = null;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "project-update-event") {
+        updateHandler = cb as unknown as (event: { payload: ProjectUpdateEvent }) => void;
+      }
+      return () => {};
+    });
+
+    const proj = makeProject({ id: "proj-burst", name: "UnrealRepo" });
+    const initialDash = makeDashboard({
+      projectId: "proj-burst",
+      projectName: "UnrealRepo",
+      modifiedCount: 1,
+      lfsLocksEnabled: false,
+    });
+    const staleMidBurstDash = makeDashboard({
+      projectId: "proj-burst",
+      projectName: "UnrealRepo",
+      modifiedCount: 2,
+      lfsLocksEnabled: false,
+    });
+    const finalFreshDash = makeDashboard({
+      projectId: "proj-burst",
+      projectName: "UnrealRepo",
+      modifiedCount: 5,
+      lfsLocksEnabled: false,
+    });
+
+    let dashboardCalls = 0;
+    let branchTreeCalls = 0;
+    let activeDashboardCalls = 0;
+    let maxConcurrentDashboardCalls = 0;
+    const deferredResolvers: Array<(val: ProjectDashboardResponse) => void> = [];
+
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      if (cmd === "get_app_info") {
+        return Promise.resolve({ name: "GitQuay", version: "0.1.0", os: "windows", arch: "x86_64" });
+      }
+      if (cmd === "get_app_settings") return Promise.resolve(DEFAULT_SETTINGS_MOCK);
+      if (cmd === "list_projects") return Promise.resolve({ version: 1, projects: [proj] });
+      if (cmd === "get_project_dashboard") {
+        dashboardCalls += 1;
+        activeDashboardCalls += 1;
+        maxConcurrentDashboardCalls = Math.max(maxConcurrentDashboardCalls, activeDashboardCalls);
+        return new Promise<ProjectDashboardResponse>((resolve) => {
+          deferredResolvers.push((val) => {
+            activeDashboardCalls -= 1;
+            resolve(val);
+          });
+        });
+      }
+      if (cmd === "list_branch_tree") {
+        branchTreeCalls += 1;
+        return Promise.resolve(makeBranchTree((args as { projectId: string }).projectId));
+      }
+      return Promise.resolve(null);
+    });
+
+    render(
+      <App
+        initialLocale="en"
+        initialState={{
+          settings: { uiLayout: "modern" },
+          projects: [proj],
+          activeProjectId: "proj-burst",
+          dashboard: initialDash,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-view")).toBeInTheDocument();
+      expect(updateHandler).not.toBeNull();
+    });
+    expect(dashboardCalls).toBe(0);
+
+    // Fire a burst of 8 rapid FS_CHANGED events before the first dashboard call resolves.
+    act(() => {
+      for (let i = 0; i < 8; i += 1) {
+        updateHandler?.({
+          payload: {
+            projectId: "proj-burst",
+            kind: "FS_CHANGED",
+            online: true,
+          },
+        });
+      }
+    });
+
+    // Only ONE in-flight get_project_dashboard / list_branch_tree call may be spawned during the burst.
+    await waitFor(() => {
+      expect(dashboardCalls).toBe(1);
+      expect(branchTreeCalls).toBe(1);
+      expect(deferredResolvers).toHaveLength(1);
+    });
+    expect(maxConcurrentDashboardCalls).toBe(1);
+
+    // Resolve call #1 (invalidated during flight by events 2..8): must discard stale response
+    // and trigger exactly ONE clean trailing rerun.
+    await act(async () => {
+      deferredResolvers[0]?.(staleMidBurstDash);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(dashboardCalls).toBe(2);
+      expect(branchTreeCalls).toBe(2);
+      expect(deferredResolvers).toHaveLength(2);
+    });
+    expect(maxConcurrentDashboardCalls).toBe(1);
+    // Stale mid-burst result (2) must not have been published.
+    expect(screen.getByTestId("dashboard-modified-count")).toHaveTextContent("1");
+
+    // Resolve trailing call #2 -> publishes fresh dashboard (5) and settles with zero extra calls.
+    await act(async () => {
+      deferredResolvers[1]?.(finalFreshDash);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-modified-count")).toHaveTextContent("5");
+    });
+    expect(dashboardCalls).toBe(2);
+    expect(branchTreeCalls).toBe(2);
+    expect(maxConcurrentDashboardCalls).toBe(1);
+  });
+
+  it("preserves the pending refresh when yielding at the 8-trailing-pass cap so an uncached project still loads fresh data", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    let updateHandler: ((event: { payload: ProjectUpdateEvent }) => void) | null = null;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "project-update-event") {
+        updateHandler = cb as unknown as (event: { payload: ProjectUpdateEvent }) => void;
+      }
+      return () => {};
+    });
+
+    const proj = makeProject({ id: "proj-cap", name: "LargeUnrealRepo" });
+    let dashboardCalls = 0;
+    const deferredResolvers: Array<(val: ProjectDashboardResponse) => void> = [];
+
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      if (cmd === "get_app_info") {
+        return Promise.resolve({ name: "GitQuay", version: "0.1.0", os: "windows", arch: "x86_64" });
+      }
+      if (cmd === "get_app_settings") return Promise.resolve(DEFAULT_SETTINGS_MOCK);
+      if (cmd === "list_projects") return Promise.resolve({ version: 1, projects: [proj] });
+      if (cmd === "get_project_dashboard") {
+        dashboardCalls += 1;
+        return new Promise<ProjectDashboardResponse>((resolve) => {
+          deferredResolvers.push(resolve);
+        });
+      }
+      if (cmd === "list_branch_tree") {
+        return Promise.resolve(makeBranchTree((args as { projectId: string }).projectId));
+      }
+      return Promise.resolve(null);
+    });
+
+    // Start with an UNCACHED project (no initial dashboard).
+    render(
+      <App
+        initialLocale="en"
+        initialState={{
+          settings: { uiLayout: "modern" },
+          projects: [proj],
+          activeProjectId: "proj-cap",
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(updateHandler).not.toBeNull();
+      expect(dashboardCalls).toBe(1);
+      expect(deferredResolvers).toHaveLength(1);
+    });
+
+    // Emit an FS_CHANGED during EVERY pass up through the 8th trailing pass (9 passes total),
+    // invalidating each response while in flight.
+    for (let pass = 1; pass <= 9; pass += 1) {
+      await waitFor(() => {
+        expect(dashboardCalls).toBe(pass);
+        expect(deferredResolvers).toHaveLength(pass);
+      });
+      act(() => {
+        updateHandler?.({
+          payload: {
+            projectId: "proj-cap",
+            kind: "FS_CHANGED",
+            online: true,
+          },
+        });
+      });
+      await act(async () => {
+        deferredResolvers[pass - 1]?.(
+          makeDashboard({
+            projectId: "proj-cap",
+            projectName: "LargeUnrealRepo",
+            modifiedCount: pass,
+            lfsLocksEnabled: false,
+          }),
+        );
+        await Promise.resolve();
+      });
+    }
+
+    // Events have now stopped. Because the pending refresh was preserved across the cap yield,
+    // pass #10 MUST still run and load the fresh dashboard instead of leaving the project empty.
+    await waitFor(() => {
+      expect(dashboardCalls).toBe(10);
+      expect(deferredResolvers).toHaveLength(10);
+    });
+
+    await act(async () => {
+      deferredResolvers[9]?.(
+        makeDashboard({
+          projectId: "proj-cap",
+          projectName: "LargeUnrealRepo",
+          modifiedCount: 42,
+          lfsLocksEnabled: false,
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-modified-count")).toHaveTextContent("42");
+    });
+    expect(dashboardCalls).toBe(10);
+  });
+
+  it("queues a trailing rerun when an in-flight project is externally invalidated after a tab switch without auto-retrying failures", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    let updateHandler: ((event: { payload: ProjectUpdateEvent }) => void) | null = null;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "project-update-event") {
+        updateHandler = cb as unknown as (event: { payload: ProjectUpdateEvent }) => void;
+      }
+      return () => {};
+    });
+
+    const projA = makeProject({ id: "proj-a", name: "ProjectA" });
+    const projB = makeProject({ id: "proj-b", name: "ProjectB", adapterId: "generic" });
+    const dashA = makeDashboard({
+      projectId: "proj-a",
+      projectName: "ProjectA",
+      lfsLocksEnabled: false,
+    });
+    const dashBStale = makeDashboard({
+      projectId: "proj-b",
+      projectName: "ProjectB",
+      modifiedCount: 3,
+      lfsLocksEnabled: false,
+    });
+    const dashBFresh = makeDashboard({
+      projectId: "proj-b",
+      projectName: "ProjectB",
+      modifiedCount: 17,
+      lfsLocksEnabled: false,
+    });
+
+    let projBCalls = 0;
+    const projBResolvers: Array<(val: ProjectDashboardResponse) => void> = [];
+    let failNextProjB = false;
+
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      if (cmd === "get_app_info") {
+        return Promise.resolve({ name: "GitQuay", version: "0.1.0", os: "windows", arch: "x86_64" });
+      }
+      if (cmd === "get_app_settings") return Promise.resolve(DEFAULT_SETTINGS_MOCK);
+      if (cmd === "list_projects") return Promise.resolve({ version: 1, projects: [projA, projB] });
+      if (cmd === "get_project_dashboard") {
+        const pid = (args as { projectId: string }).projectId;
+        if (pid === "proj-a") return Promise.resolve(dashA);
+        projBCalls += 1;
+        if (failNextProjB) {
+          return Promise.reject(
+            makeAppError({
+              category: "GIT_COMMAND_FAILED",
+              stage: "dashboard.load",
+              title: "Dashboard Read Failed",
+              message: "Simulated status error.",
+            }),
+          );
+        }
+        return new Promise<ProjectDashboardResponse>((resolve) => {
+          projBResolvers.push(resolve);
+        });
+      }
+      if (cmd === "list_branch_tree") {
+        return Promise.resolve(makeBranchTree((args as { projectId: string }).projectId));
+      }
+      return Promise.resolve(null);
+    });
+
+    render(
+      <App
+        initialLocale="en"
+        initialState={{
+          settings: { uiLayout: "modern" },
+          projects: [projA, projB],
+          activeProjectId: "proj-a",
+          dashboard: dashA,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "ProjectA" })).toBeInTheDocument();
+      expect(updateHandler).not.toBeNull();
+    });
+
+    // 1. Switch to uncached Project B -> starts refresh #1 (pending).
+    fireEvent.click(screen.getByRole("button", { name: /ProjectB/i }));
+    await waitFor(() => {
+      expect(projBCalls).toBe(1);
+      expect(projBResolvers).toHaveLength(1);
+    });
+
+    // 2. Immediately switch back to Project A while Project B's refresh #1 is still in flight.
+    fireEvent.click(screen.getByRole("button", { name: /ProjectA/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "ProjectA" })).toBeInTheDocument();
+    });
+
+    // 3. Project B receives an external MUTATION_FINISHED while inactive and still in flight.
+    act(() => {
+      updateHandler?.({
+        payload: {
+          projectId: "proj-b",
+          kind: "MUTATION_FINISHED",
+          online: true,
+        },
+      });
+    });
+
+    // 4. Refresh #1 resolves -> MUST discard stale response and automatically start trailing #2.
+    await act(async () => {
+      projBResolvers[0]?.(dashBStale);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(projBCalls).toBe(2);
+      expect(projBResolvers).toHaveLength(2);
+    });
+
+    // 5. Resolve trailing refresh #2 -> caches fresh Project B data (17) while on Project A.
+    await act(async () => {
+      projBResolvers[1]?.(dashBFresh);
+      await Promise.resolve();
+    });
+
+    // Switching back to Project B shows fresh cached data (17) with zero extra calls.
+    fireEvent.click(screen.getByRole("button", { name: /ProjectB/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-modified-count")).toHaveTextContent("17");
+    });
+    expect(projBCalls).toBe(2);
+
+    // 6. Verify error handling does NOT auto-retry its own failures.
+    failNextProjB = true;
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.refresh }));
+    await waitFor(() => {
+      expect(projBCalls).toBe(3);
+      expect(screen.getByText("Dashboard Read Failed")).toBeInTheDocument();
+    });
+    // Flush microtasks and confirm no automatic 4th retry was scheduled.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(projBCalls).toBe(3);
+  });
+
+  it("holds the refresh slot until both get_project_dashboard and list_branch_tree settle when one IPC rejects with an Error", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    let updateHandler: ((event: { payload: ProjectUpdateEvent }) => void) | null = null;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "project-update-event") {
+        updateHandler = cb as unknown as (event: { payload: ProjectUpdateEvent }) => void;
+      }
+      return () => {};
+    });
+
+    const proj = makeProject({ id: "proj-reject", name: "RejectTestRepo" });
+    const initialDash = makeDashboard({
+      projectId: "proj-reject",
+      projectName: "RejectTestRepo",
+      modifiedCount: 1,
+      lfsLocksEnabled: false,
+    });
+    const recoveredDash = makeDashboard({
+      projectId: "proj-reject",
+      projectName: "RejectTestRepo",
+      modifiedCount: 8,
+      lfsLocksEnabled: false,
+    });
+
+    let dashboardCalls = 0;
+    let branchTreeCalls = 0;
+    let rejectFirstDash: ((err: Error) => void) | null = null;
+    let resolveFirstBranchTree: ((val: BranchTreeResponse) => void) | null = null;
+
+    vi.mocked(invoke).mockImplementation((cmd, args) => {
+      if (cmd === "get_app_info") {
+        return Promise.resolve({ name: "GitQuay", version: "0.1.0", os: "windows", arch: "x86_64" });
+      }
+      if (cmd === "get_app_settings") return Promise.resolve(DEFAULT_SETTINGS_MOCK);
+      if (cmd === "list_projects") return Promise.resolve({ version: 1, projects: [proj] });
+      if (cmd === "get_project_dashboard") {
+        dashboardCalls += 1;
+        if (dashboardCalls === 1) {
+          return new Promise<ProjectDashboardResponse>((_resolve, reject) => {
+            rejectFirstDash = reject;
+          });
+        }
+        return Promise.resolve(recoveredDash);
+      }
+      if (cmd === "list_branch_tree") {
+        branchTreeCalls += 1;
+        if (branchTreeCalls === 1) {
+          return new Promise<BranchTreeResponse>((resolve) => {
+            resolveFirstBranchTree = resolve;
+          });
+        }
+        return Promise.resolve(makeBranchTree((args as { projectId: string }).projectId));
+      }
+      return Promise.resolve(null);
+    });
+
+    render(
+      <App
+        initialLocale="en"
+        initialState={{
+          settings: { uiLayout: "modern" },
+          projects: [proj],
+          activeProjectId: "proj-reject",
+          dashboard: initialDash,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-view")).toBeInTheDocument();
+      expect(updateHandler).not.toBeNull();
+    });
+
+    // 1. Trigger refresh #1 where both IPC calls are pending.
+    act(() => {
+      updateHandler?.({
+        payload: {
+          projectId: "proj-reject",
+          kind: "FS_CHANGED",
+          online: true,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(dashboardCalls).toBe(1);
+      expect(branchTreeCalls).toBe(1);
+      expect(rejectFirstDash).not.toBeNull();
+      expect(resolveFirstBranchTree).not.toBeNull();
+    });
+
+    // 2. Reject get_project_dashboard #1 with an Error while list_branch_tree #1 is STILL pending.
+    await act(async () => {
+      rejectFirstDash?.(new Error("Simulated IPC transport Error"));
+      await Promise.resolve();
+    });
+
+    // 3. Emit another FS_CHANGED while list_branch_tree #1 is STILL pending -> the slot MUST
+    //    remain held so no overlapping pair #2 starts before list_branch_tree #1 settles!
+    act(() => {
+      updateHandler?.({
+        payload: {
+          projectId: "proj-reject",
+          kind: "FS_CHANGED",
+          online: true,
+        },
+      });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(dashboardCalls).toBe(1);
+    expect(branchTreeCalls).toBe(1);
+
+    // 4. Now settle list_branch_tree #1 -> trailing pair #2 starts cleanly and publishes fresh data (8).
+    await act(async () => {
+      resolveFirstBranchTree?.(makeBranchTree("proj-reject"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(dashboardCalls).toBe(2);
+      expect(branchTreeCalls).toBe(2);
+      expect(screen.getByTestId("dashboard-modified-count")).toHaveTextContent("8");
+    });
+  });
 });
