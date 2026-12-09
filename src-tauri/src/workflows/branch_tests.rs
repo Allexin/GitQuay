@@ -2564,6 +2564,8 @@ async fn list_branch_tree_resolves_head_without_git_status_for_normal_detached_a
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path();
     git_ok(&git, repo, "init", &["--initial-branch=main"]).await;
+    git_ok(&git, repo, "config", &["user.name", "Allex"]).await;
+    git_ok(&git, repo, "config", &["user.email", "allex@gitquay.local"]).await;
 
     let manager = ProjectManager::new();
     let handle = open_test_handle(&manager, "lightweight-head-proj", repo, git.clone()).await;
