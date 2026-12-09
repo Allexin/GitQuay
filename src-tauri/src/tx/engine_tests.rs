@@ -1048,6 +1048,25 @@ async fn external_interrupted_merge_rebase_and_cherry_pick_can_be_detected_and_a
 // 8. Regression: File/directory, symlink, and case-only collisions (Finding 1)
 // ---------------------------------------------------------------------------
 
+fn probe_real_symlink_support() -> bool {
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(probe_dir) = tempfile::tempdir() else {
+            return false;
+        };
+        let target = probe_dir.path().join("target_dir");
+        let link = probe_dir.path().join("probe_link");
+        if fs::create_dir_all(&target).is_err() {
+            return false;
+        }
+        std::os::windows::fs::symlink_dir(&target, &link).is_ok()
+    }
+}
+
 #[tokio::test]
 async fn clean_worktree_handles_file_dir_symlink_and_case_only_collisions_safely() {
     let runner = test_runner().await;
@@ -1055,19 +1074,36 @@ async fn clean_worktree_handles_file_dir_symlink_and_case_only_collisions_safely
     let repo = dir.path();
     let git_dir = resolve_git_dirs(&runner, repo, None).await.unwrap().git_dir;
 
+    // On Unix and elevated/Developer-Mode Windows (including GitHub Actions `windows-latest`),
+    // explicitly enable `core.symlinks = true` so Git materializes real filesystem symlinks
+    // rather than falling back to plain text files.
+    let symlinks_supported = probe_real_symlink_support();
+    if symlinks_supported {
+        git_ok(&runner, repo, "config", &["core.symlinks", "true"]).await;
+    }
+
     // Create a sibling directory outside the worktree to prove symlink traversal never escapes.
     let outside_dir = tempfile::tempdir().expect("outside tempdir");
     let outside_sentinel = outside_dir.path().join("sentinel.txt");
     fs::write(&outside_sentinel, "do-not-delete\n").unwrap();
 
     // Commit a Git symlink entry `escape_link -> <outside_dir>` using update-index (works on
-    // Windows without needing elevated symlink privilege).
+    // Windows without needing elevated symlink privilege). Always store POSIX forward slashes
+    // (relative sibling path when under the same temp parent) so Git for Windows's `mingw_readlink`
+    // (which converts `\` -> `/`) matches the index blob byte-for-byte when `core.symlinks = true`
+    // on elevated Windows runners.
+    let link_target = outside_dir
+        .path()
+        .file_name()
+        .filter(|_| outside_dir.path().parent() == repo.parent())
+        .map(|name| format!("../{}", name.to_string_lossy()))
+        .unwrap_or_else(|| outside_dir.path().to_string_lossy().replace('\\', "/"));
     let link_target_blob = runner
         .run(
             GitCommand::new("hash-object")
                 .cwd(repo)
                 .args(["-w", "--stdin"])
-                .stdin_bytes(outside_dir.path().display().to_string().into_bytes()),
+                .stdin_bytes(link_target.into_bytes()),
         )
         .await
         .unwrap()
@@ -1091,6 +1127,24 @@ async fn clean_worktree_handles_file_dir_symlink_and_case_only_collisions_safely
     git_ok(&runner, repo, "add", &["CaseFile.txt"]).await;
     git_ok(&runner, repo, "commit", &["-m", "add symlink and CaseFile"]).await;
 
+    // Materialize `escape_link` into the working tree via Git and verify real symlink behavior
+    // when supported by the host OS/privileges.
+    git_ok(&runner, repo, "checkout", &["--", "escape_link"]).await;
+    let escape_path = repo.join("escape_link");
+    let materialized_meta =
+        fs::symlink_metadata(&escape_path).expect("Git should materialize escape_link");
+    if symlinks_supported {
+        assert!(
+            crate::platform::fs_ops::is_symlink_or_junction(&materialized_meta),
+            "when real symlinks are supported, Git must materialize escape_link as a real symlink"
+        );
+    }
+    let clean_status = git_ok(&runner, repo, "status", &["--porcelain=v2", "-z"]).await;
+    assert!(
+        clean_status.is_empty(),
+        "materialized symlink must be clean in git status, got: {clean_status:?}"
+    );
+
     // Server branch adds a file `docs` (D/F collision with untracked `docs/nested/note.txt`).
     git_ok(&runner, repo, "checkout", &["-b", "server"]).await;
     fs::write(repo.join("docs"), "server-docs-file\n").unwrap();
@@ -1105,9 +1159,15 @@ async fn clean_worktree_handles_file_dir_symlink_and_case_only_collisions_safely
     git_ok(&runner, repo, "checkout", &["main"]).await;
     fs::create_dir_all(repo.join("docs").join("nested")).unwrap();
     fs::write(repo.join("docs").join("nested").join("note.txt"), "local-note\n").unwrap();
-    let _ = fs::remove_file(repo.join("escape_link"));
-    fs::create_dir_all(repo.join("escape_link")).unwrap();
-    fs::write(repo.join("escape_link").join("sentinel.txt"), "local-child\n").unwrap();
+    if let Ok(meta) = fs::symlink_metadata(&escape_path) {
+        if crate::platform::fs_ops::is_symlink_dir(&meta) || meta.file_type().is_dir() {
+            fs::remove_dir(&escape_path).expect("remove materialized directory symlink");
+        } else {
+            fs::remove_file(&escape_path).expect("remove materialized file/symlink");
+        }
+    }
+    fs::create_dir_all(&escape_path).unwrap();
+    fs::write(escape_path.join("sentinel.txt"), "local-child\n").unwrap();
 
     // Also test case-only collision via `core.ignorecase = true`.
     git_ok(&runner, repo, "config", &["core.ignorecase", "true"]).await;
@@ -1144,6 +1204,11 @@ async fn clean_worktree_handles_file_dir_symlink_and_case_only_collisions_safely
     assert_eq!(
         fs::read_to_string(repo.join("docs").join("nested").join("note.txt")).unwrap(),
         "local-note\n"
+    );
+    assert_eq!(
+        fs::read_to_string(escape_path.join("sentinel.txt")).unwrap(),
+        "local-child\n",
+        "cancel must restore the original local colliding directory bytes"
     );
     assert_eq!(
         fs::read_to_string(&outside_sentinel).unwrap(),
@@ -2454,14 +2519,21 @@ async fn merge_tool_rejects_conflicted_symlink_without_touching_outside_target()
     git_ok(&runner, repo, "commit", &["-m", "server symlink change"]).await;
     let server_oid = head_oid(&runner, repo).await;
 
-    // Local `main` updates `ext_link` to point to `outside_target`.
+    // Local `main` updates `ext_link` to point to `outside_target` (using POSIX forward slashes
+    // so Git for Windows's `mingw_readlink` matches the index blob when `core.symlinks = true`).
     git_ok(&runner, repo, "checkout", &["main"]).await;
+    let local_link_target = outside_dir
+        .path()
+        .file_name()
+        .filter(|_| outside_dir.path().parent() == repo.parent())
+        .map(|name| format!("../{}/outside_secret.txt", name.to_string_lossy()))
+        .unwrap_or_else(|| outside_target.to_string_lossy().replace('\\', "/"));
     let local_blob = runner
         .run(
             GitCommand::new("hash-object")
                 .cwd(repo)
                 .args(["-w", "--stdin"])
-                .stdin_bytes(outside_target.display().to_string().into_bytes()),
+                .stdin_bytes(local_link_target.into_bytes()),
         )
         .await
         .unwrap()
@@ -3422,4 +3494,50 @@ async fn execute_transaction_refuses_during_resolved_staged_external_revert() {
     assert!(read_journal(&git_dir).unwrap().is_none());
     assert!(list_tx_refs(&runner, repo, None).await.unwrap().is_empty());
     assert_stash_is_empty(&runner, repo, &git_dir).await;
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn remove_colliding_worktree_entry_handles_windows_directory_reparse_points_safely() {
+    use std::process::Command;
+
+    let repo_dir = tempfile::tempdir().expect("repo tempdir");
+    let outside_dir = tempfile::tempdir().expect("outside tempdir");
+    let outside_sentinel = outside_dir.path().join("sentinel.txt");
+    fs::write(&outside_sentinel, "do-not-delete\n").unwrap();
+
+    let junction_path = repo_dir.path().join("escape_junction");
+    let status = Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            junction_path.to_str().unwrap(),
+            outside_dir.path().to_str().unwrap(),
+        ])
+        .status()
+        .expect("mklink /J should execute");
+    assert!(status.success(), "mklink /J must succeed");
+
+    // 1. Traversing through a directory junction ancestor must be rejected.
+    let ancestor_err = crate::tx::engine::remove_colliding_worktree_entry(
+        repo_dir.path(),
+        "escape_junction/sentinel.txt",
+    )
+    .expect_err("must refuse to traverse Windows directory junction ancestor");
+    assert_eq!(ancestor_err.stage, "tx.engine.unsafe_path");
+    assert_eq!(
+        fs::read_to_string(&outside_sentinel).unwrap(),
+        "do-not-delete\n"
+    );
+
+    // 2. Removing the colliding directory junction leaf itself must unlink only the reparse point
+    //    and leave the external target directory and sentinel completely untouched.
+    crate::tx::engine::remove_colliding_worktree_entry(repo_dir.path(), "escape_junction")
+        .expect("removing colliding directory junction leaf should succeed");
+    assert!(!junction_path.exists());
+    assert_eq!(
+        fs::read_to_string(&outside_sentinel).unwrap(),
+        "do-not-delete\n"
+    );
 }

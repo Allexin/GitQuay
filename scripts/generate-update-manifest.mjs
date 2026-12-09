@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Generates and cryptographically verifies GitQuay's Tauri v2 `latest.json` updater manifest.
  *

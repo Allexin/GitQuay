@@ -8,8 +8,34 @@
 //!   - **Unix:** creates the directory atomically with mode `0o700`.
 //!   - **Windows:** creates the directory inheriting the parent directory's DACL/ACLs.
 
+use std::fs;
 use std::io;
 use std::path::Path;
+
+/// Returns `true` when `meta` (obtained from `fs::symlink_metadata`) represents a symbolic
+/// link or (on Windows) a name-surrogate directory junction (`IO_REPARSE_TAG_MOUNT_POINT`),
+/// without matching non-surrogate reparse points such as ProjFS / VFS for Git or OneDrive
+/// cloud placeholders.
+pub fn is_symlink_or_junction(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || is_symlink_dir(meta)
+}
+
+/// Returns `true` when `meta` (obtained from `fs::symlink_metadata`) represents a Windows
+/// directory symbolic link or NTFS directory junction, which must be removed with
+/// `fs::remove_dir` (removing only the link itself without touching its target) rather than
+/// `fs::remove_file`.
+pub fn is_symlink_dir(meta: &fs::Metadata) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        meta.file_type().is_symlink_dir()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = meta;
+        false
+    }
+}
 
 /// Creates a directory at `path` with owner-only permissions (`0o700`) on Unix.
 ///
@@ -234,5 +260,46 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&second_file).unwrap(), "new-content");
         assert_eq!(fs::read_to_string(dst_dir.join("inside.txt")).unwrap(), "data");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_link_helpers_detect_ntfs_directory_junctions_and_ignore_regular_dirs() {
+        use super::{is_symlink_dir, is_symlink_or_junction};
+        use std::process::Command;
+
+        let tmp = TempDir::new().expect("temp dir");
+        let target_dir = tmp.path().join("target_dir");
+        let junction = tmp.path().join("junction_link");
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(target_dir.join("sentinel.txt"), "keep").unwrap();
+
+        let target_meta = fs::symlink_metadata(&target_dir).expect("target dir metadata");
+        assert!(!is_symlink_or_junction(&target_meta));
+        assert!(!is_symlink_dir(&target_meta));
+
+        let status = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                target_dir.to_str().unwrap(),
+            ])
+            .status()
+            .expect("mklink /J should run");
+        assert!(status.success(), "mklink /J must succeed");
+
+        let meta = fs::symlink_metadata(&junction).expect("junction symlink_metadata");
+        assert!(is_symlink_or_junction(&meta));
+        assert!(is_symlink_dir(&meta));
+
+        // Removing the directory junction with remove_dir deletes only the link, not the target.
+        fs::remove_dir(&junction).expect("remove_dir on junction should succeed");
+        assert!(!junction.exists());
+        assert_eq!(
+            fs::read_to_string(target_dir.join("sentinel.txt")).unwrap(),
+            "keep"
+        );
     }
 }

@@ -25,10 +25,10 @@ use crate::platform::shell::ShellLauncher;
 use crate::platform::unreal::{UnrealInstall, UnrealInstallLocator};
 use crate::platform::window::WindowFocuser;
 use crate::ue_plugin::installer::{
-    detect_plugin_status, install_or_update_plugin_internal, plugin_install_dir,
-    LegacyPluginMigrationMode, PluginInstallOptions, PluginInstallStatus, BUNDLED_PLUGIN_TEMPLATES,
-    BUNDLED_PLUGIN_VERSION, BUNDLED_PLUGIN_VERSION_NAME, LEGACY_DGS_PLUGIN_NAME,
-    PLUGIN_MANIFEST_FILENAME, UE_PLUGIN_NAME,
+    detect_plugin_status, install_or_update_plugin_in_dir, install_or_update_plugin_internal,
+    normalize_line_endings, normalized_text_sha256, plugin_install_dir, LegacyPluginMigrationMode,
+    PluginInstallOptions, PluginInstallStatus, BUNDLED_PLUGIN_TEMPLATES, BUNDLED_PLUGIN_VERSION,
+    BUNDLED_PLUGIN_VERSION_NAME, LEGACY_DGS_PLUGIN_NAME, PLUGIN_MANIFEST_FILENAME, UE_PLUGIN_NAME,
 };
 use crate::ue_plugin::legacy_udp::{
     decode_legacy_command, decode_legacy_heartbeat, decode_legacy_metadata_reply,
@@ -1711,8 +1711,13 @@ async fn unreal_adapter_toolbar_discovers_guards_and_executes_install_and_update
 
     // CRLF checkout and UE build output dirs (Binaries/Intermediate) must still report UpToDate.
     let uplugin_path = plugin_dir.join("GitQuayEditorPlugin.uplugin");
-    let crlf_uplugin = fs::read_to_string(&uplugin_path)
-        .unwrap()
+    let installed_uplugin = fs::read_to_string(&uplugin_path).unwrap();
+    assert!(
+        !installed_uplugin.contains("\r\n"),
+        "installer must write normalized LF template files regardless of checkout line endings"
+    );
+    let crlf_uplugin = installed_uplugin
+        .replace("\r\n", "\n")
         .replace('\n', "\r\n");
     fs::write(&uplugin_path, crlf_uplugin).unwrap();
     fs::create_dir_all(plugin_dir.join("Binaries").join("Win64")).unwrap();
@@ -2140,4 +2145,39 @@ async fn unreal_adapter_detects_legacy_dgs_plugin_blocks_duplicate_bridge_and_mi
         !plugin_install_dir(&proj4_dir).exists(),
         "newly installed GitQuayEditorPlugin must be removed on migration rollback"
     );
+}
+
+#[test]
+fn installer_normalizes_crlf_templates_and_keeps_crlf_checkouts_up_to_date() {
+    let lf = "{\n  \"Version\": 1,\n  \"VersionName\": \"1.0.0\"\n}\n";
+    let crlf = lf.replace('\n', "\r\n");
+    assert_eq!(normalize_line_endings(&crlf), lf);
+    assert_eq!(normalized_text_sha256(&crlf), normalized_text_sha256(lf));
+
+    let temp = TempDir::new().expect("tempdir");
+    let proj_dir = temp.path().join("CrlfTemplateGame");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    install_or_update_plugin_in_dir(&proj_dir, None).expect("install should succeed");
+    let plugin_dir = plugin_install_dir(&proj_dir);
+
+    for template in BUNDLED_PLUGIN_TEMPLATES {
+        let mut target = plugin_dir.clone();
+        for seg in template.relative_path.split('/') {
+            target.push(seg);
+        }
+        let installed = fs::read_to_string(&target).unwrap();
+        assert!(
+            !installed.contains("\r\n"),
+            "installed template '{}' must use LF line endings",
+            template.relative_path
+        );
+        // Simulate Windows `core.autocrlf=true` checking out every installed template with CRLF.
+        fs::write(&target, installed.replace('\n', "\r\n")).unwrap();
+    }
+
+    let info = detect_plugin_status(&proj_dir, None);
+    assert_eq!(info.status, PluginInstallStatus::UpToDate);
+    assert!(info.modified_files.is_empty());
+    assert!(info.outdated_reasons.is_empty());
 }

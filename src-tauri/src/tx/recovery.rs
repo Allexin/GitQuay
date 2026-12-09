@@ -758,7 +758,7 @@ fn validate_regular_worktree_target(abs_repo_root: &Path, rel_path: &str) -> Res
     for dir_part in &parts[..parts.len() - 1] {
         current.push(dir_part);
         if let Ok(meta) = fs::symlink_metadata(&current) {
-            if meta.file_type().is_symlink() {
+            if crate::platform::fs_ops::is_symlink_or_junction(&meta) {
                 return Err(AppError::transaction_failed(
                     "tx.rollback.restore_raw",
                     format!(
@@ -772,7 +772,8 @@ fn validate_regular_worktree_target(abs_repo_root: &Path, rel_path: &str) -> Res
     }
     current.push(parts[parts.len() - 1]);
     if let Ok(meta) = fs::symlink_metadata(&current) {
-        if meta.file_type().is_symlink() || meta.file_type().is_dir() {
+        if crate::platform::fs_ops::is_symlink_or_junction(&meta) || meta.file_type().is_dir()
+        {
             return Err(AppError::transaction_failed(
                 "tx.rollback.restore_raw",
                 format!(

@@ -578,15 +578,16 @@ pub(crate) fn install_or_update_plugin_internal(
     let stage_result: Result<(), AppError> = (|| {
         for template in BUNDLED_PLUGIN_TEMPLATES {
             let target_path = join_relative_template_path(&staging_dir, template.relative_path);
+            let normalized_contents = normalize_line_endings(template.contents);
             write_file(
                 &target_path,
-                template.contents.as_bytes(),
+                normalized_contents.as_bytes(),
                 "ue_plugin.installer.write",
             )?;
             files_written.push(template.relative_path.to_string());
             file_hashes.insert(
                 template.relative_path.to_string(),
-                normalized_text_sha256(template.contents),
+                normalized_text_sha256(&normalized_contents),
             );
         }
 
@@ -939,9 +940,15 @@ fn is_dir_empty(dir: &Path) -> bool {
     }
 }
 
+/// Normalizes CRLF line endings to LF so bundled templates written to disk and checksum
+/// comparisons stay identical regardless of Windows Git `core.autocrlf=true` checkouts.
+pub(crate) fn normalize_line_endings(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 /// Normalizes CRLF line endings to LF before hashing so Windows Git `core.autocrlf=true`
 /// checkouts do not trigger false "Outdated" or "LocallyModified" reports.
-fn normalized_text_sha256(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n");
+pub(crate) fn normalized_text_sha256(text: &str) -> String {
+    let normalized = normalize_line_endings(text);
     sha256_hex(normalized.as_bytes())
 }

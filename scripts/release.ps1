@@ -159,6 +159,7 @@ function Invoke-GitAddNulPathspecs {
         [string[]]$Paths
     )
     $gitCmd = (Get-Command git -ErrorAction Stop).Source
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $gitCmd
     $psi.WorkingDirectory = $Root
@@ -167,21 +168,50 @@ function Invoke-GitAddNulPathspecs {
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    if ($psi.PSObject.Properties['StandardInputEncoding']) {
+        $psi.StandardInputEncoding = $utf8NoBom
+    }
     $psi.EnvironmentVariables["LC_ALL"] = "C"
     $psi.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0"
     $psi.EnvironmentVariables["GIT_EDITOR"] = "true"
 
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
-    [void]$proc.Start()
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    # In Windows PowerShell 5.1 (.NET Framework), Process.Start() wraps StandardInput with a
+    # StreamWriter using [Console]::InputEncoding and immediately sets AutoFlush = $true.
+    # When the console code page is 65001 (UTF-8, e.g. on GitHub Actions windows-latest),
+    # [Console]::InputEncoding is UTF8Encoding($true) and emits a 3-byte UTF-8 BOM (EF BB BF)
+    # into stdin before any bytes are written. Force a BOM-less UTF8Encoding across Start().
+    $savedInputEncoding = $null
+    $changedInputEncoding = $false
+    try {
+        try {
+            $savedInputEncoding = [Console]::InputEncoding
+            [Console]::InputEncoding = $utf8NoBom
+            $changedInputEncoding = $true
+        } catch {
+            # Headless environments without a console handle cannot change console CP and do not emit a UTF-8 BOM.
+        }
+        [void]$proc.Start()
+    } finally {
+        if ($changedInputEncoding -and $null -ne $savedInputEncoding) {
+            try {
+                [Console]::InputEncoding = $savedInputEncoding
+            } catch {
+            }
+        }
+    }
+
     $payload = ($Paths -join "`0") + "`0"
     $bytes = $utf8NoBom.GetBytes($payload)
     $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
     $proc.StandardInput.BaseStream.Flush()
-    $proc.StandardInput.Close()
+    $proc.StandardInput.BaseStream.Close()
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
     $stderr = $proc.StandardError.ReadToEnd()
     $proc.WaitForExit()
+    [void]$stdoutTask.Result
     if ($proc.ExitCode -ne 0) {
         throw "git add --pathspec-from-file=- --pathspec-file-nul failed (exit $($proc.ExitCode)): $stderr"
     }

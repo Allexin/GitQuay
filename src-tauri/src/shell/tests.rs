@@ -692,6 +692,33 @@ fn release_workflow_structure_is_valid_for_github_actions_and_signing() {
             && workflow.contains("-c color.ui=never"),
         "workflow git commands must apply required AGENTS.md environment and -c overrides"
     );
+
+    // 8. Verification step explicitly runs under `shell: bash` so a pnpm test failure aborts
+    //    immediately on Windows instead of continuing into `cargo test`.
+    let verify_idx = lines
+        .iter()
+        .position(|l| l.trim() == "- name: Run verification checks")
+        .expect("workflow must contain Run verification checks step");
+    assert_eq!(
+        lines.get(verify_idx + 1).map(|l| l.trim()),
+        Some("shell: bash"),
+        "Run verification checks step must declare `shell: bash`"
+    );
+
+    // 9. All GitHub Actions are pinned to Node 24-compatible major versions (no legacy Node 20 @v4).
+    assert!(workflow.contains("uses: actions/checkout@v7"));
+    assert!(workflow.contains("uses: actions/setup-node@v7"));
+    assert!(workflow.contains("uses: actions/upload-artifact@v7"));
+    assert!(workflow.contains("uses: actions/download-artifact@v8"));
+    assert!(workflow.contains("uses: pnpm/action-setup@v6"));
+    assert!(
+        !workflow.contains("actions/checkout@v4")
+            && !workflow.contains("actions/setup-node@v4")
+            && !workflow.contains("actions/upload-artifact@v4")
+            && !workflow.contains("actions/download-artifact@v4")
+            && !workflow.contains("pnpm/action-setup@v4"),
+        "workflow must not retain deprecated Node 20 @v4 actions"
+    );
 }
 
 fn setup_release_sandbox(repo_root: &Path) -> TempDir {
@@ -876,6 +903,60 @@ fn release_ps1_behavioral_dry_run_stable_and_qa_execution() {
     let tags = String::from_utf8_lossy(&tags_out.stdout);
     assert!(tags.contains("v1.0.0"));
     assert!(tags.contains("v1.0.1-qa.1"));
+
+    // 5. Regression: simulate GitHub Actions windows-latest UTF-8 console code page (65001)
+    //    where `[Console]::InputEncoding` defaults to UTF8Encoding($true) with a 3-byte BOM.
+    //    `Invoke-GitAddNulPathspecs` must never emit a UTF-8 BOM into `git add` stdin.
+    let ps_cmd = format!(
+        "$prev = [Console]::InputEncoding; try {{ [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($true); & '{}' --channel qa --version 1.0.2-qa.1 --skip-push }} finally {{ [Console]::InputEncoding = $prev }}",
+        script.display().to_string().replace('\'', "''")
+    );
+    let bom_out = Command::new("powershell")
+        .current_dir(root)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd])
+        .output()
+        .expect("powershell should execute release.ps1 under UTF-8 BOM InputEncoding");
+    assert!(
+        bom_out.status.success(),
+        "release.ps1 failed under UTF-8 BOM Console.InputEncoding: stdout={}, stderr={}",
+        String::from_utf8_lossy(&bom_out.stdout),
+        String::from_utf8_lossy(&bom_out.stderr)
+    );
+    assert!(std::fs::read_to_string(root.join("package.json"))
+        .unwrap()
+        .contains("\"1.0.2-qa.1\""));
+
+    // 6. When PowerShell 7+ (`pwsh`) is installed, also cover the `StandardInputEncoding` branch
+    //    under a BOM-emitting `[Console]::InputEncoding`.
+    if matches!(
+        Command::new("pwsh").arg("--version").output(),
+        Ok(out) if out.status.success()
+    ) {
+        let pwsh_cmd = format!(
+            "$prev = [Console]::InputEncoding; try {{ [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($true); & '{}' --channel qa --version 1.0.3-qa.1 --skip-push }} finally {{ [Console]::InputEncoding = $prev }}",
+            script.display().to_string().replace('\'', "''")
+        );
+        let pwsh_out = Command::new("pwsh")
+            .current_dir(root)
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &pwsh_cmd,
+            ])
+            .output()
+            .expect("pwsh should execute release.ps1 under UTF-8 BOM InputEncoding");
+        assert!(
+            pwsh_out.status.success(),
+            "release.ps1 failed under pwsh UTF-8 BOM Console.InputEncoding: stdout={}, stderr={}",
+            String::from_utf8_lossy(&pwsh_out.stdout),
+            String::from_utf8_lossy(&pwsh_out.stderr)
+        );
+        assert!(std::fs::read_to_string(root.join("package.json"))
+            .unwrap()
+            .contains("\"1.0.3-qa.1\""));
+    }
 }
 
 #[test]

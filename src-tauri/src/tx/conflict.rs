@@ -1026,7 +1026,7 @@ fn validate_merge_tool_target_path(
     for dir_part in &parts[..parts.len() - 1] {
         current.push(dir_part);
         if let Ok(meta) = fs::symlink_metadata(&current) {
-            if meta.file_type().is_symlink() {
+            if crate::platform::fs_ops::is_symlink_or_junction(&meta) {
                 return Err(AppError::invalid_input(
                     "tx.merge_tool.symlink_unsupported",
                     format!(

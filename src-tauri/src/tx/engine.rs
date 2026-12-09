@@ -1236,7 +1236,10 @@ async fn clean_worktree_to_original_head(
 
 /// Removes a single snapshotted colliding path relative to `abs_repo_root` without ever
 /// traversing `..`, absolute components, or symlinks in any parent directory.
-fn remove_colliding_worktree_entry(abs_repo_root: &Path, rel_path: &str) -> Result<(), AppError> {
+pub(crate) fn remove_colliding_worktree_entry(
+    abs_repo_root: &Path,
+    rel_path: &str,
+) -> Result<(), AppError> {
     let rel = Path::new(rel_path);
     let mut components = Vec::new();
     for comp in rel.components() {
@@ -1255,13 +1258,13 @@ fn remove_colliding_worktree_entry(abs_repo_root: &Path, rel_path: &str) -> Resu
         return Ok(());
     }
 
-    // Walk every strict ancestor directory and refuse to traverse symlinks.
+    // Walk every strict ancestor directory and refuse to traverse symlinks or Windows junctions.
     let mut current = PathBuf::from(abs_repo_root);
     for dir_part in &components[..components.len() - 1] {
         current.push(dir_part);
         match fs::symlink_metadata(&current) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if crate::platform::fs_ops::is_symlink_or_junction(&meta) {
                     return Err(AppError::transaction_failed(
                         "tx.engine.unsafe_path",
                         format!(
@@ -1293,7 +1296,22 @@ fn remove_colliding_worktree_entry(abs_repo_root: &Path, rel_path: &str) -> Resu
     current.push(components[components.len() - 1]);
     match fs::symlink_metadata(&current) {
         Ok(meta) => {
-            if meta.file_type().is_dir() {
+            if crate::platform::fs_ops::is_symlink_dir(&meta) {
+                // Windows directory symlink or NTFS junction: `remove_dir` deletes ONLY the
+                // reparse point itself without following or touching its target directory.
+                if let Err(err) = fs::remove_dir(&current) {
+                    if err.kind() != ErrorKind::NotFound {
+                        return Err(AppError::io(
+                            "tx.engine.clean_untracked",
+                            format!(
+                                "Failed to remove colliding directory symlink '{}' after snapshot: {err}",
+                                current.display()
+                            ),
+                            Some(current.display().to_string()),
+                        ));
+                    }
+                }
+            } else if meta.file_type().is_dir() {
                 if let Err(err) = fs::remove_dir(&current) {
                     if err.kind() != ErrorKind::NotFound && err.kind() != ErrorKind::DirectoryNotEmpty
                     {
@@ -1308,7 +1326,7 @@ fn remove_colliding_worktree_entry(abs_repo_root: &Path, rel_path: &str) -> Resu
                     }
                 }
             } else {
-                // Regular file or symlink itself (never follows symlink target).
+                // Regular file or file symlink itself (never follows symlink target).
                 fs::remove_file(&current).map_err(|err| {
                     AppError::io(
                         "tx.engine.clean_untracked",
@@ -1345,7 +1363,10 @@ fn prune_empty_parent_dirs(file_path: &Path, repo_root: &Path) {
             break;
         }
         match fs::symlink_metadata(dir) {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_dir() => {
+            Ok(meta)
+                if !crate::platform::fs_ops::is_symlink_or_junction(&meta)
+                    && meta.file_type().is_dir() =>
+            {
                 if fs::remove_dir(dir).is_err() {
                     break;
                 }

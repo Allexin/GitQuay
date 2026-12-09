@@ -491,7 +491,12 @@ async fn inline_diff_and_external_or_engine_diff_launch_work_end_to_end() {
     assert_eq!(launched.pid, Some(9876));
     let recorded = launcher.launches();
     assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].cwd.as_deref(), Some(repo));
+    let expected_cwd = fs::canonicalize(repo).expect("canonicalize repo path");
+    let actual_cwd = recorded[0]
+        .cwd
+        .as_deref()
+        .map(|p| fs::canonicalize(p).expect("canonicalize recorded cwd"));
+    assert_eq!(actual_cwd, Some(expected_cwd));
     assert!(recorded[0].args[0].starts_with("--left="));
     assert!(recorded[0].args[1].starts_with("--right="));
 

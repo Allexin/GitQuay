@@ -1,0 +1,11 @@
+# Enforce LF line endings for cross-platform scripts, manifests, and bundled
+# UE plugin templates so Windows `core.autocrlf=true` checkouts never break
+# Vitest ESM loading, Bash execution, or plugin template checksum comparisons.
+*.mjs text eol=lf
+*.sh text eol=lf
+*.json text eol=lf
+src-tauri/templates/** text eol=lf
+*.uplugin text eol=lf
+*.cs text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
