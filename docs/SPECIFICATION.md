@@ -32,7 +32,7 @@
 ### 2.1. Core & Extended Git Workflows
 - **Multi-Project Workspace:** Manage multiple repositories/projects in one window (sidebar switcher), persisted in `%AppData%/GitQuay/projects.json`.
 - **Live Status & Background Polling:**
-  - Debounced filesystem watcher for instant local change detection.
+  - Debounced Git metadata filesystem watcher (`.git/` refs, index, HEAD, and GitQuay state) for lightweight external Git change detection without watching large working trees.
   - Configurable periodic lightweight remote check (`git ls-remote`) -> automatic `git fetch` when remote HEAD advances.
   - Online/offline connectivity badge and accurate ahead/behind counts.
 - **Transactional Pull / Update from Server:**

@@ -60,7 +60,7 @@ pub enum ProjectEvent {
         operation: MutationOperation,
         succeeded: bool,
     },
-    /// Debounced filesystem changes detected in the working tree or watched `.git` metadata.
+    /// Debounced filesystem changes detected in watched `.git` metadata.
     #[serde(rename_all = "camelCase")]
     FsChanged {
         project_id: String,

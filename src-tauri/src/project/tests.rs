@@ -446,8 +446,77 @@ async fn multithreaded_fs_notifications_never_emit_during_mutation_and_never_los
     assert_eq!(seen.len(), total_paths);
 }
 
+async fn collect_fs_changed_paths_until<F>(
+    rx: &mut broadcast::Receiver<ProjectEvent>,
+    limit: Duration,
+    mut satisfied: F,
+) -> BTreeSet<String>
+where
+    F: FnMut(&BTreeSet<String>) -> bool,
+{
+    let mut seen = BTreeSet::new();
+    let res = timeout(limit, async {
+        loop {
+            match rx.recv().await {
+                Ok(ProjectEvent::FsChanged {
+                    changed_paths,
+                    git_metadata_changed,
+                    ..
+                }) => {
+                    assert!(
+                        git_metadata_changed,
+                        "expected git_metadata_changed: true for FsChanged({changed_paths:?})"
+                    );
+                    for p in changed_paths {
+                        seen.insert(p);
+                    }
+                    if satisfied(&seen) {
+                        return;
+                    }
+                }
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => {
+                    panic!(
+                        "project event channel closed before expected FsChanged paths arrived; seen={seen:?}"
+                    );
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        res.is_ok(),
+        "timed out waiting for expected FsChanged paths; seen={seen:?}"
+    );
+    seen
+}
+
+async fn assert_no_fs_changed(
+    rx: &mut broadcast::Receiver<ProjectEvent>,
+    window: Duration,
+    context: &str,
+) {
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        match timeout(remaining, rx.recv()).await {
+            Ok(Ok(ev @ ProjectEvent::FsChanged { .. })) => {
+                panic!("unexpected FsChanged during {context}: {ev:?}");
+            }
+            Ok(Ok(_)) => continue,
+            Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(broadcast::error::RecvError::Closed)) => return,
+            Err(_) => return,
+        }
+    }
+}
+
 #[test]
-fn fs_watcher_path_filter_and_selective_watch_dirs_exclude_noise_and_include_common_refs() {
+fn fs_watcher_path_filter_and_selective_watch_dirs_watch_only_git_metadata() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("worktree");
     let git_dir = dir.path().join("main/.git/worktrees/worktree");
@@ -461,15 +530,32 @@ fn fs_watcher_path_filter_and_selective_watch_dirs_exclude_noise_and_include_com
     fs::create_dir_all(git_common_dir.join("refs/heads")).unwrap();
     fs::create_dir_all(git_common_dir.join("objects/ab")).unwrap();
     fs::create_dir_all(git_common_dir.join("logs/refs/heads")).unwrap();
+    fs::create_dir_all(git_common_dir.join("lfs/objects/ab")).unwrap();
 
-    assert_eq!(
-        classify_watched_path(&repo, &git_dir, &git_common_dir, &repo.join("Source/Main.cpp")),
-        Some(WatchedPathKind::WorkingTree("Source/Main.cpp".to_string()))
-    );
+    // Watched Git metadata paths (per-worktree git_dir & shared git_common_dir).
     assert_eq!(
         classify_watched_path(&repo, &git_dir, &git_common_dir, &git_dir.join("HEAD")),
         Some(WatchedPathKind::GitMetadata(".git/HEAD".to_string()))
     );
+    assert_eq!(
+        classify_watched_path(&repo, &git_dir, &git_common_dir, &git_dir.join("index")),
+        Some(WatchedPathKind::GitMetadata(".git/index".to_string()))
+    );
+    assert_eq!(
+        classify_watched_path(
+            &repo,
+            &git_dir,
+            &git_common_dir,
+            &git_common_dir.join("packed-refs")
+        ),
+        Some(WatchedPathKind::GitMetadata(".git/packed-refs".to_string()))
+    );
+    for state_file in ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "FETCH_HEAD"] {
+        assert_eq!(
+            classify_watched_path(&repo, &git_dir, &git_common_dir, &git_dir.join(state_file)),
+            Some(WatchedPathKind::GitMetadata(format!(".git/{state_file}")))
+        );
+    }
     assert_eq!(
         classify_watched_path(
             &repo,
@@ -481,25 +567,39 @@ fn fs_watcher_path_filter_and_selective_watch_dirs_exclude_noise_and_include_com
             ".git/refs/heads/main".to_string()
         ))
     );
-    assert_eq!(
-        classify_watched_path(
-            &repo,
-            &git_dir,
-            &git_common_dir,
-            &git_dir.join("gitquay/state.json")
-        ),
-        Some(WatchedPathKind::GitMetadata(
-            ".git/gitquay/state.json".to_string()
-        ))
-    );
+    for gq_file in [
+        "transaction.json",
+        "state.json",
+        "ignore",
+        "config.cached.json",
+    ] {
+        assert_eq!(
+            classify_watched_path(
+                &repo,
+                &git_dir,
+                &git_common_dir,
+                &git_dir.join("gitquay").join(gq_file)
+            ),
+            Some(WatchedPathKind::GitMetadata(format!(
+                ".git/gitquay/{gq_file}"
+            )))
+        );
+    }
 
-    // Noisy build dirs and internal Git/GitQuay temp files must be ignored.
+    // All working-tree files and internal Git/GitQuay noise/lock/temp files must be ignored.
     for ignored in [
+        repo.join("README.md"),
+        repo.join("Source/Main.cpp"),
         repo.join("Intermediate/Build/foo.obj"),
         repo.join("node_modules/pkg/index.js"),
         repo.join("target/debug/app"),
         git_common_dir.join("objects/ab/cdef1234"),
         git_common_dir.join("logs/refs/heads/main"),
+        git_common_dir.join("lfs/objects/ab/cdef1234"),
+        git_dir.join("index.lock"),
+        git_dir.join("HEAD.lock"),
+        git_common_dir.join("packed-refs.lock"),
+        git_common_dir.join("refs/heads/main.lock"),
         git_dir.join("gitquay/tmp_index"),
         git_dir.join("gitquay/.state.json.123.1.tmp"),
         git_dir.join("gitquay/raw/tx-1/0.bin"),
@@ -512,14 +612,15 @@ fn fs_watcher_path_filter_and_selective_watch_dirs_exclude_noise_and_include_com
         );
     }
 
-    // Selective directory watch list excludes noisy trees and `.git/objects`/`logs`/`raw`,
-    // while including worktree dirs, per-worktree `git_dir`, and shared `git_common_dir/refs`.
+    // Selective directory watch list includes ONLY `.git` metadata directories
+    // (never `repo_root` or any working-tree subdirectory, and never `objects`/`logs`/`lfs`/`raw`).
     let watched_dirs = collect_selective_watch_dirs(&repo, &git_dir, &git_common_dir);
-    assert!(watched_dirs.contains(&repo));
-    assert!(watched_dirs.contains(&repo.join("Source")));
+    assert!(!watched_dirs.contains(&repo));
+    assert!(!watched_dirs.iter().any(|p| p.starts_with(&repo)));
     assert!(watched_dirs.contains(&git_dir));
     assert!(watched_dirs.contains(&git_dir.join("gitquay")));
     assert!(watched_dirs.contains(&git_common_dir));
+    assert!(watched_dirs.contains(&git_common_dir.join("refs")));
     assert!(watched_dirs.contains(&git_common_dir.join("refs/heads")));
 
     assert!(!watched_dirs.iter().any(|p| p.ends_with("Intermediate")));
@@ -527,16 +628,21 @@ fn fs_watcher_path_filter_and_selective_watch_dirs_exclude_noise_and_include_com
     assert!(!watched_dirs.iter().any(|p| p.ends_with("target")));
     assert!(!watched_dirs.iter().any(|p| p.ends_with("objects")));
     assert!(!watched_dirs.iter().any(|p| p.ends_with("logs")));
+    assert!(!watched_dirs.iter().any(|p| p.ends_with("lfs")));
     assert!(!watched_dirs.iter().any(|p| p.ends_with("raw")));
 }
 
 #[tokio::test]
-async fn debounced_fs_watcher_coalesces_writes_and_defers_during_mutation_in_real_repo() {
+async fn debounced_fs_watcher_ignores_worktree_watches_git_metadata_and_defers_during_mutation() {
     let git = resolve_test_git().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let repo_root = dir.path().to_path_buf();
     init_real_git_repo(&git, &repo_root).await;
+    fs::create_dir_all(repo_root.join("Source")).expect("create Source dir");
     fs::create_dir_all(repo_root.join("Intermediate")).expect("create Intermediate dir");
+    let git_dir = repo_root.join(".git");
+    // Ensure `.git/gitquay` does not exist yet so we also verify dynamic watch attachment.
+    assert!(!git_dir.join("gitquay").exists());
 
     let manager = ProjectManager::new();
     let handle = manager
@@ -544,7 +650,7 @@ async fn debounced_fs_watcher_coalesces_writes_and_defers_during_mutation_in_rea
             project_id: "proj-watch".to_string(),
             repo_path: repo_root.clone(),
             git_dirs: None,
-            git_runner: git,
+            git_runner: git.clone(),
             watcher: FsWatcherConfig {
                 enabled: true,
                 debounce: Duration::from_millis(120),
@@ -560,10 +666,28 @@ async fn debounced_fs_watcher_coalesces_writes_and_defers_during_mutation_in_rea
     let mut events = handle.subscribe();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // 1. Rapid writes to BOTH alpha.txt and beta.txt must coalesce into a single FsChanged event.
+    // 1. Working-tree edits & creations must NOT emit FsChanged.
     fs::write(repo_root.join("alpha.txt"), "hello").expect("write alpha");
-    fs::write(repo_root.join("beta.txt"), "world").expect("write beta");
+    fs::write(repo_root.join("Source/Main.cpp"), "int main() {}").expect("write Source/Main.cpp");
     fs::write(repo_root.join("Intermediate/ignored.obj"), "noise").expect("write ignored");
+    assert_no_fs_changed(&mut events, Duration::from_millis(300), "working-tree writes").await;
+
+    // 2. Ignored `.git` internals (objects, logs, lfs, lock files) must NOT emit FsChanged.
+    fs::create_dir_all(git_dir.join("objects/ff")).expect("create objects subdir");
+    fs::write(git_dir.join("objects/ff/deadbeef"), "obj").expect("write object");
+    fs::create_dir_all(git_dir.join("logs")).expect("create logs dir");
+    fs::write(git_dir.join("logs/custom.log"), "log").expect("write log");
+    fs::create_dir_all(git_dir.join("lfs/objects/aa")).expect("create lfs dir");
+    fs::write(git_dir.join("lfs/objects/aa/blob.bin"), "lfs").expect("write lfs");
+    fs::write(git_dir.join("index.lock"), "lock").expect("write index.lock");
+    fs::remove_file(git_dir.join("index.lock")).expect("remove index.lock");
+    assert_no_fs_changed(&mut events, Duration::from_millis(300), "ignored git internals").await;
+
+    // 3. Rapid Git metadata updates coalesce into a single FsChanged event with git_metadata_changed: true.
+    fs::write(git_dir.join("FETCH_HEAD"), "0000000000000000000000000000000000000000\n")
+        .expect("write FETCH_HEAD");
+    fs::write(git_dir.join("packed-refs"), "# pack-refs with: peeled fully-peeled sorted \n")
+        .expect("write packed-refs");
 
     let ev = recv_matching_event(&mut events, Duration::from_secs(5), |e| {
         matches!(e, ProjectEvent::FsChanged { .. })
@@ -572,22 +696,79 @@ async fn debounced_fs_watcher_coalesces_writes_and_defers_during_mutation_in_rea
     if let ProjectEvent::FsChanged {
         project_id,
         changed_paths,
-        ..
+        git_metadata_changed,
     } = ev
     {
         assert_eq!(project_id, "proj-watch");
+        assert!(git_metadata_changed);
         assert!(
-            changed_paths.iter().any(|p| p == "alpha.txt")
-                && changed_paths.iter().any(|p| p == "beta.txt"),
-            "expected BOTH alpha.txt and beta.txt coalesced in one event, got {changed_paths:?}"
-        );
-        assert!(
-            !changed_paths.iter().any(|p| p.contains("Intermediate")),
-            "Intermediate must be filtered out: {changed_paths:?}"
+            changed_paths.iter().any(|p| p == ".git/FETCH_HEAD")
+                && changed_paths.iter().any(|p| p == ".git/packed-refs"),
+            "expected BOTH .git/FETCH_HEAD and .git/packed-refs coalesced, got {changed_paths:?}"
         );
     }
 
-    // 2. Changes during an active mutation are suppressed until the mutation completes.
+    // 4. Staging & branching via real Git updates `.git/index`, `.git/HEAD`, and `.git/refs/heads/*`.
+    git.add_paths(&repo_root, ["alpha.txt"], None)
+        .await
+        .expect("git add");
+    let index_seen = collect_fs_changed_paths_until(&mut events, Duration::from_secs(5), |seen| {
+        seen.contains(".git/index")
+    })
+    .await;
+    assert!(index_seen.contains(".git/index"));
+
+    git.run(
+        GitCommand::new("checkout")
+            .cwd(&repo_root)
+            .args(["-b", "feature/watch-test"]),
+    )
+    .await
+    .expect("git checkout -b");
+    let checkout_seen =
+        collect_fs_changed_paths_until(&mut events, Duration::from_secs(5), |seen| {
+            seen.contains(".git/HEAD") && seen.contains(".git/refs/heads/feature/watch-test")
+        })
+        .await;
+    assert!(
+        checkout_seen.contains(".git/HEAD"),
+        "expected exact .git/HEAD in {checkout_seen:?}"
+    );
+    assert!(
+        checkout_seen.contains(".git/refs/heads/feature/watch-test"),
+        "expected exact .git/refs/heads/feature/watch-test in {checkout_seen:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    while events.try_recv().is_ok() {}
+
+    // 5. Dynamically creating `.git/gitquay` after watcher start attaches watching so
+    //    `transaction.json` emits FsChanged while `.git/gitquay/raw/*` remains ignored.
+    fs::create_dir_all(git_dir.join("gitquay/raw/tx-1")).expect("create gitquay/raw");
+    fs::write(git_dir.join("gitquay/raw/tx-1/0.bin"), "backup").expect("write raw backup");
+    assert_no_fs_changed(&mut events, Duration::from_millis(260), "gitquay/raw writes").await;
+
+    fs::write(git_dir.join("gitquay/transaction.json"), r#"{"id":"tx-1"}"#)
+        .expect("write transaction.json");
+    let tx_ev = recv_matching_event(&mut events, Duration::from_secs(5), |e| {
+        matches!(
+            e,
+            ProjectEvent::FsChanged {
+                git_metadata_changed: true,
+                ..
+            }
+        )
+    })
+    .await;
+    if let ProjectEvent::FsChanged { changed_paths, .. } = tx_ev {
+        assert!(
+            changed_paths
+                .iter()
+                .any(|p| p == ".git/gitquay/transaction.json"),
+            "expected .git/gitquay/transaction.json in {changed_paths:?}"
+        );
+    }
+
+    // 6. Git metadata changes during an active mutation are deferred until the mutation completes.
     let mutation_entered = Arc::new(Notify::new());
     let mutation_release = Arc::new(Notify::new());
     let h_mut = handle.clone();
@@ -611,14 +792,14 @@ async fn debounced_fs_watcher_coalesces_writes_and_defers_during_mutation_in_rea
     mutation_entered.notified().await;
     while events.try_recv().is_ok() {}
 
-    fs::write(repo_root.join("during_mutation.txt"), "deferred").expect("write during mutation");
-    tokio::time::sleep(Duration::from_millis(260)).await;
-    while let Ok(ev) = events.try_recv() {
-        assert!(
-            !matches!(ev, ProjectEvent::FsChanged { .. }),
-            "FsChanged must be suppressed while mutation is active, got {ev:?}"
-        );
-    }
+    fs::write(git_dir.join("gitquay/state.json"), r#"{"ok":true}"#)
+        .expect("write state.json during mutation");
+    assert_no_fs_changed(
+        &mut events,
+        Duration::from_millis(260),
+        "active mutation deferral",
+    )
+    .await;
 
     mutation_release.notify_one();
     mut_task.await.unwrap().expect("mutation succeeds");
@@ -627,10 +808,16 @@ async fn debounced_fs_watcher_coalesces_writes_and_defers_during_mutation_in_rea
         matches!(e, ProjectEvent::FsChanged { .. })
     })
     .await;
-    if let ProjectEvent::FsChanged { changed_paths, .. } = deferred_ev {
+    if let ProjectEvent::FsChanged {
+        changed_paths,
+        git_metadata_changed,
+        ..
+    } = deferred_ev
+    {
+        assert!(git_metadata_changed);
         assert!(
-            changed_paths.iter().any(|p| p == "during_mutation.txt"),
-            "expected deferred during_mutation.txt in {changed_paths:?}"
+            changed_paths.iter().any(|p| p == ".git/gitquay/state.json"),
+            "expected deferred .git/gitquay/state.json in {changed_paths:?}"
         );
     }
 
@@ -678,6 +865,15 @@ async fn linked_worktree_watcher_detects_shared_common_dir_ref_updates() {
     let mut events = handle.subscribe();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
+    // Working-tree edits inside the linked worktree must NOT emit FsChanged.
+    fs::write(linked_wt.join("local_edit.txt"), "worktree edit").expect("write worktree file");
+    assert_no_fs_changed(
+        &mut events,
+        Duration::from_millis(240),
+        "linked worktree working-tree write",
+    )
+    .await;
+
     // Create a new branch in the main repo -> updates shared `git_common_dir/refs/heads/shared-feature`.
     git.run(
         GitCommand::new("branch")
@@ -687,32 +883,110 @@ async fn linked_worktree_watcher_detects_shared_common_dir_ref_updates() {
     .await
     .expect("create shared branch");
 
-    let ev = recv_matching_event(&mut events, Duration::from_secs(5), |e| {
-        matches!(
-            e,
-            ProjectEvent::FsChanged {
-                git_metadata_changed: true,
-                ..
-            }
-        )
+    let shared_seen =
+        collect_fs_changed_paths_until(&mut events, Duration::from_secs(5), |seen| {
+            seen.contains(".git/refs/heads/shared-feature")
+        })
+        .await;
+    assert!(
+        shared_seen.contains(".git/refs/heads/shared-feature"),
+        "expected exact .git/refs/heads/shared-feature in {shared_seen:?}"
+    );
+
+    // Creating per-worktree `git_dir/gitquay/transaction.json` dynamically attaches watching.
+    let wt_gitquay = handle.git_dir().join("gitquay");
+    fs::create_dir_all(&wt_gitquay).expect("create linked worktree gitquay dir");
+    fs::write(wt_gitquay.join("transaction.json"), r#"{"id":"wt-tx"}"#)
+        .expect("write linked worktree transaction.json");
+    let tx_seen = collect_fs_changed_paths_until(&mut events, Duration::from_secs(5), |seen| {
+        seen.contains(".git/gitquay/transaction.json")
     })
     .await;
-    if let ProjectEvent::FsChanged {
-        changed_paths,
-        git_metadata_changed,
-        ..
-    } = ev
-    {
-        assert!(git_metadata_changed);
-        assert!(
-            changed_paths
-                .iter()
-                .any(|p| p.contains("refs/heads/shared-feature") || p.contains("refs")),
-            "expected shared ref update in {changed_paths:?}"
-        );
-    }
+    assert!(
+        tx_seen.contains(".git/gitquay/transaction.json"),
+        "expected linked worktree .git/gitquay/transaction.json in {tx_seen:?}"
+    );
 
     manager.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn fs_watcher_dynamically_attaches_missing_refs_root_and_detects_subsequent_ref_updates() {
+    let git = resolve_test_git().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo_root = dir.path().to_path_buf();
+    init_real_git_repo(&git, &repo_root).await;
+
+    // Pack all refs and remove `.git/refs` BEFORE starting the watcher so the `refs/` root
+    // does not exist at initial watch registration time.
+    git.run(GitCommand::new("pack-refs").cwd(&repo_root).arg("--all"))
+        .await
+        .expect("git pack-refs --all");
+    let git_dir = repo_root.join(".git");
+    let refs_dir = git_dir.join("refs");
+    fs::remove_dir_all(&refs_dir).expect("remove .git/refs before watcher start");
+    assert!(!refs_dir.exists());
+
+    let core = ProjectActorCore::new("proj-missing-refs", &repo_root, dummy_git_dirs(&repo_root));
+    let mut events = core.subscribe();
+    let watcher = ProjectFsWatcher::spawn(
+        Arc::clone(&core),
+        FsWatcherConfig {
+            enabled: true,
+            debounce: Duration::from_millis(60),
+        },
+    )
+    .expect("spawn watcher when .git/refs is missing");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // 1. Create the missing `.git/refs/heads` directory first, wait for dynamic attachment,
+    //    and drain any directory-creation event so the subsequent ref update is tested cleanly.
+    fs::create_dir_all(refs_dir.join("heads")).expect("create .git/refs/heads");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while events.try_recv().is_ok() {}
+
+    // 2. Perform a separate ref update inside the newly attached `refs/` tree and assert the
+    //    exact ref file path is observed.
+    let head_oid_out = git
+        .run(GitCommand::new("rev-parse").cwd(&repo_root).arg("HEAD"))
+        .await
+        .expect("rev-parse HEAD");
+    let head_oid = String::from_utf8(head_oid_out.stdout)
+        .expect("rev-parse HEAD utf8")
+        .trim()
+        .to_string();
+    fs::write(refs_dir.join("heads/late-branch"), format!("{head_oid}\n"))
+        .expect("write .git/refs/heads/late-branch");
+
+    let late_seen = collect_fs_changed_paths_until(&mut events, Duration::from_secs(5), |seen| {
+        seen.contains(".git/refs/heads/late-branch")
+    })
+    .await;
+    assert!(
+        late_seen.contains(".git/refs/heads/late-branch"),
+        "expected exact .git/refs/heads/late-branch in {late_seen:?}"
+    );
+
+    // 3. Also verify a nested ref subdir created afterward AND an existing root metadata file
+    //    update both continue to emit exact events without gaps.
+    git.run(
+        GitCommand::new("branch")
+            .cwd(&repo_root)
+            .arg("nested/deep-branch"),
+    )
+    .await
+    .expect("create nested/deep-branch");
+    fs::write(git_dir.join("FETCH_HEAD"), format!("{head_oid}\n")).expect("write FETCH_HEAD");
+
+    let post_seen = collect_fs_changed_paths_until(&mut events, Duration::from_secs(5), |seen| {
+        seen.contains(".git/refs/heads/nested/deep-branch") && seen.contains(".git/FETCH_HEAD")
+    })
+    .await;
+    assert!(post_seen.contains(".git/refs/heads/nested/deep-branch"));
+    assert!(post_seen.contains(".git/FETCH_HEAD"));
+
+    core.signal_shutdown();
+    watcher.join().await;
 }
 
 #[test]
@@ -1119,7 +1393,7 @@ async fn project_actor_start_rejects_invalid_poller_remote_without_leaking_watch
 }
 
 #[tokio::test]
-async fn fs_watcher_detects_edits_inside_directory_moved_into_checkout() {
+async fn fs_watcher_ignores_directory_moved_into_checkout_and_edits_in_worktree() {
     let git = resolve_test_git().await;
     let outer = tempfile::tempdir().expect("outer tempdir");
     let repo_root = outer.path().join("repo");
@@ -1134,7 +1408,7 @@ async fn fs_watcher_detects_edits_inside_directory_moved_into_checkout() {
             project_id: "proj-move".to_string(),
             repo_path: repo_root.clone(),
             git_dirs: None,
-            git_runner: git,
+            git_runner: git.clone(),
             watcher: FsWatcherConfig {
                 enabled: true,
                 debounce: Duration::from_millis(60),
@@ -1150,27 +1424,30 @@ async fn fs_watcher_detects_edits_inside_directory_moved_into_checkout() {
     let mut events = handle.subscribe();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // Move the external directory into the watched checkout.
+    // Move the external directory into the working tree and edit files inside it ->
+    // working-tree watching is disabled so no FsChanged event may fire.
     let moved_dir = repo_root.join("moved_folder");
     fs::rename(&external_dir, &moved_dir).expect("move directory into checkout");
-    tokio::time::sleep(Duration::from_millis(180)).await;
-    while events.try_recv().is_ok() {}
-
-    // Now edit a file inside the moved directory -> watcher must detect it.
     fs::write(moved_dir.join("notes.txt"), "after move edit").expect("edit inside moved dir");
+    assert_no_fs_changed(
+        &mut events,
+        Duration::from_millis(260),
+        "moving and editing directory inside working tree",
+    )
+    .await;
 
-    let ev = recv_matching_event(&mut events, Duration::from_secs(5), |e| {
-        matches!(e, ProjectEvent::FsChanged { .. })
+    // Staging that file updates `.git/index`, which MUST emit FsChanged with `git_metadata_changed: true`.
+    git.add_paths(&repo_root, ["moved_folder/notes.txt"], None)
+        .await
+        .expect("git add moved file");
+    let seen = collect_fs_changed_paths_until(&mut events, Duration::from_secs(5), |seen| {
+        seen.contains(".git/index")
     })
     .await;
-    if let ProjectEvent::FsChanged { changed_paths, .. } = ev {
-        assert!(
-            changed_paths
-                .iter()
-                .any(|p| p == "moved_folder/notes.txt" || p.starts_with("moved_folder")),
-            "expected edit inside moved_folder in {changed_paths:?}"
-        );
-    }
+    assert!(
+        seen.contains(".git/index"),
+        "expected .git/index in {seen:?}"
+    );
 
     manager.shutdown_all().await;
 }
@@ -1681,21 +1958,35 @@ async fn opening_subdirectory_first_anchors_toplevel_watches_siblings_and_blocks
     let canonical_handle_root = fs::canonicalize(handle.repo_path()).unwrap();
     assert_eq!(canonical_handle_root, canonical_root);
 
-    // Watcher anchored at top-level must detect edits in root AND sibling directories.
+    // Working-tree edits in sibling directories must NOT emit FsChanged, while Git metadata
+    // updates at the anchored top-level repository MUST emit FsChanged.
     let mut events = handle.subscribe();
     tokio::time::sleep(Duration::from_millis(100)).await;
     fs::write(sibling_dir.join("hello.txt"), "sibling edit").unwrap();
-
-    let ev = recv_matching_event(&mut events, Duration::from_secs(5), |e| {
-        matches!(e, ProjectEvent::FsChanged { .. })
-    })
+    assert_no_fs_changed(
+        &mut events,
+        Duration::from_millis(240),
+        "sibling working-tree write",
+    )
     .await;
-    if let ProjectEvent::FsChanged { changed_paths, .. } = ev {
-        assert!(
-            changed_paths.iter().any(|p| p == "sibling/hello.txt"),
-            "expected sibling/hello.txt in {changed_paths:?}"
-        );
-    }
+
+    git.run(
+        GitCommand::new("branch")
+            .cwd(dir.path())
+            .arg("anchored-branch"),
+    )
+    .await
+    .expect("create branch at top-level repo");
+
+    let anchored_seen =
+        collect_fs_changed_paths_until(&mut events, Duration::from_secs(5), |seen| {
+            seen.contains(".git/refs/heads/anchored-branch")
+        })
+        .await;
+    assert!(
+        anchored_seen.contains(".git/refs/heads/anchored-branch"),
+        "expected exact .git/refs/heads/anchored-branch in {anchored_seen:?}"
+    );
 
     // Opening the checkout root under another ID must now be rejected.
     let err = manager
@@ -1721,13 +2012,13 @@ async fn opening_subdirectory_first_anchors_toplevel_watches_siblings_and_blocks
 }
 
 #[tokio::test]
-async fn fs_watcher_detects_edits_after_deleting_and_recreating_directory() {
+async fn fs_watcher_detects_edits_after_deleting_and_recreating_gitquay_metadata_dir() {
     let git = resolve_test_git().await;
     let dir = tempfile::tempdir().expect("tempdir");
     init_real_git_repo(&git, dir.path()).await;
-    let ephemeral = dir.path().join("ephemeral");
-    fs::create_dir_all(&ephemeral).unwrap();
-    fs::write(ephemeral.join("before.txt"), "v1").unwrap();
+    let gitquay_dir = dir.path().join(".git/gitquay");
+    fs::create_dir_all(&gitquay_dir).unwrap();
+    fs::write(gitquay_dir.join("state.json"), r#"{"v":1}"#).unwrap();
 
     let manager = ProjectManager::new();
     let handle = manager
@@ -1751,26 +2042,33 @@ async fn fs_watcher_detects_edits_after_deleting_and_recreating_directory() {
     let mut events = handle.subscribe();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // Delete the watched directory completely, then recreate it at the exact same path.
-    fs::remove_dir_all(&ephemeral).expect("delete ephemeral dir");
+    // Delete `.git/gitquay` completely, then recreate it at the exact same path.
+    fs::remove_dir_all(&gitquay_dir).expect("delete gitquay dir");
     tokio::time::sleep(Duration::from_millis(150)).await;
-    fs::create_dir_all(&ephemeral).expect("recreate ephemeral dir");
+    fs::create_dir_all(&gitquay_dir).expect("recreate gitquay dir");
     tokio::time::sleep(Duration::from_millis(150)).await;
     while events.try_recv().is_ok() {}
 
-    // Write a new file inside the recreated directory -> watcher MUST detect it.
-    fs::write(ephemeral.join("after_recreate.txt"), "v2").expect("write after recreate");
+    // Write `transaction.json` inside recreated `.git/gitquay` -> watcher MUST dynamically re-attach and detect it.
+    fs::write(gitquay_dir.join("transaction.json"), r#"{"v":2}"#)
+        .expect("write transaction.json after recreate");
 
     let ev = recv_matching_event(&mut events, Duration::from_secs(5), |e| {
-        matches!(e, ProjectEvent::FsChanged { .. })
+        matches!(
+            e,
+            ProjectEvent::FsChanged {
+                git_metadata_changed: true,
+                ..
+            }
+        )
     })
     .await;
     if let ProjectEvent::FsChanged { changed_paths, .. } = ev {
         assert!(
             changed_paths
                 .iter()
-                .any(|p| p == "ephemeral/after_recreate.txt"),
-            "expected ephemeral/after_recreate.txt in {changed_paths:?}"
+                .any(|p| p == ".git/gitquay/transaction.json"),
+            "expected .git/gitquay/transaction.json in {changed_paths:?}"
         );
     }
 
@@ -2287,7 +2585,12 @@ async fn fs_watcher_rejects_symlink_to_external_directory_created_after_start() 
     let mut events = handle.subscribe();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let link_path = repo_root.join("ext_link");
+    // Seed a state file in the external target BEFORE linking `.git/gitquay` to verify
+    // that neither creating the symlink nor updating the seeded target triggers a watch
+    // or emits `FsChanged`.
+    fs::write(external_dir.join("transaction.json"), r#"{"seeded":true}"#).unwrap();
+
+    let link_path = handle.git_dir().join("gitquay");
     #[cfg(unix)]
     let link_res = std::os::unix::fs::symlink(&external_dir, &link_path);
     #[cfg(windows)]
@@ -2298,26 +2601,30 @@ async fn fs_watcher_rejects_symlink_to_external_directory_created_after_start() 
             !is_real_dir(&link_path),
             "symlink to directory must be rejected by is_real_dir"
         );
-        let watched = collect_selective_watch_dirs(&repo_root, handle.git_dir(), handle.git_common_dir());
+        let watched =
+            collect_selective_watch_dirs(&repo_root, handle.git_dir(), handle.git_common_dir());
         assert!(
             !watched.contains(&link_path) && !watched.contains(&external_dir),
             "symlink root and external target must never be registered for watching"
         );
 
-        tokio::time::sleep(Duration::from_millis(160)).await;
-        while events.try_recv().is_ok() {}
+        // Linking a symlinked `.git/gitquay` whose target already contains `transaction.json`
+        // must NOT emit FsChanged.
+        assert_no_fs_changed(
+            &mut events,
+            Duration::from_millis(240),
+            "creating symlinked .git/gitquay with seeded target",
+        )
+        .await;
 
-        // Editing inside the external directory must NOT emit FsChanged for the checkout.
-        fs::write(external_dir.join("outside.txt"), "external edit").unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        while let Ok(ev) = events.try_recv() {
-            if let ProjectEvent::FsChanged { changed_paths, .. } = ev {
-                assert!(
-                    !changed_paths.iter().any(|p| p.contains("outside.txt")),
-                    "edits in external symlink target must not be watched: {changed_paths:?}"
-                );
-            }
-        }
+        // Updating the seeded file inside the external directory must also NOT emit FsChanged.
+        fs::write(external_dir.join("transaction.json"), r#"{"outside":true}"#).unwrap();
+        assert_no_fs_changed(
+            &mut events,
+            Duration::from_millis(240),
+            "external symlink target write",
+        )
+        .await;
     }
 
     manager.shutdown_all().await;

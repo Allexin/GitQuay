@@ -22,6 +22,6 @@ pub use poller::{
     RemotePollConfig, RemotePollOutcome, DEFAULT_REMOTE_NAME,
 };
 pub use watcher::{
-    classify_watched_path, collect_selective_watch_dirs, is_ignored_worktree_dir_name,
-    is_real_dir, FsWatcherConfig, ProjectFsWatcher, WatchedPathKind, DEFAULT_FS_DEBOUNCE,
+    classify_watched_path, collect_selective_watch_dirs, is_real_dir, FsWatcherConfig,
+    ProjectFsWatcher, WatchedPathKind, DEFAULT_FS_DEBOUNCE,
 };

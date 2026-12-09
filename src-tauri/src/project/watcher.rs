@@ -1,42 +1,63 @@
-//! Debounced filesystem watcher (`notify`) for a single project repository.
+//! Debounced Git metadata filesystem watcher for a single project repository.
 //!
-//! Watches the working tree, per-worktree `.git` metadata (`HEAD`, `index`, `gitquay/*`),
-//! and shared Git common directory refs (`refs/**`, `packed-refs`) for linked worktrees.
-//! Filters noisy build/temp/internal directories (excluding them at registration time on
-//! per-directory watch backends like Linux inotify), debounces bursts into consolidated
-//! [`ProjectEvent::FsChanged`] events, defers refresh notifications while the Exclusive
-//! Mutation Lane is active, and surfaces backend errors or rescan-required signals.
+//! Watches only lightweight `.git` metadata directories — per-worktree `git_dir` (`HEAD`,
+//! `index`, `packed-refs`, `MERGE_HEAD`, `REBASE_HEAD`, `CHERRY_PICK_HEAD`, `FETCH_HEAD`,
+//! `refs/**`, `gitquay/*`) and, for linked worktrees, shared `git_common_dir` — and never
+//! registers OS watches on the repository working tree.
+//!
+//! Platform watch strategies exclude `.git/objects/`, `.git/logs/`, `.git/lfs/`, and
+//! `.git/gitquay/raw/` at the OS level:
+//! - **Windows:** `ReadDirectoryChangesW` (`NonRecursive` on `git_dir` and `git_dir/gitquay`,
+//!   `Recursive` on `git_dir/refs`, plus dynamic attachment when `refs/` or `gitquay/` appear).
+//! - **Linux:** `inotify` (`NonRecursive` per directory on `collect_selective_watch_dirs`, plus
+//!   dynamic attachment for `refs/**` and `gitquay/`).
+//! - **macOS:** Delegates to [`crate::platform::fs_watcher::MacOsGitMetadataWatcher`] (hybrid
+//!   `kqueue` for `git_dir` / `gitquay` + independent per-`refs/` `FSEvents` streams).
+//!
+//! Debounces bursts into consolidated [`ProjectEvent::FsChanged`] events, defers refresh
+//! notifications while the Exclusive Mutation Lane is active, and surfaces backend errors or
+//! rescan-required signals.
 
 use std::collections::BTreeSet;
-#[cfg(target_os = "linux")]
-use std::collections::HashSet;
+#[cfg(not(target_os = "macos"))]
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 use notify::event::ModifyKind;
+#[cfg(not(target_os = "macos"))]
 use notify::{Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::error::AppError;
+#[cfg(target_os = "macos")]
+use crate::platform::fs_watcher::{MacOsGitMetadataWatcher, PlatformFsEvent};
 use crate::project::actor::ProjectActorCore;
 use crate::project::events::ProjectEvent;
 
 /// Default debounce window for coalescing bursts of filesystem events.
 pub const DEFAULT_FS_DEBOUNCE: Duration = Duration::from_millis(300);
 
-/// Directory names excluded from working-tree watch registration and notifications.
-const IGNORED_WORKTREE_DIRS: &[&str] = &[
-    "Intermediate",
-    "Saved",
-    "Binaries",
-    "DerivedDataCache",
-    "node_modules",
-    "target",
-    ".vs",
-    ".idea",
+/// Watched root-level Git metadata files directly inside `git_dir` / `git_common_dir`.
+const WATCHED_GIT_ROOT_FILES: &[&str] = &[
+    "HEAD",
+    "index",
+    "packed-refs",
+    "MERGE_HEAD",
+    "REBASE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "FETCH_HEAD",
+];
+
+/// Watched persistent GitQuay metadata files directly inside `.git/gitquay/`.
+const WATCHED_GITQUAY_FILES: &[&str] = &[
+    "transaction.json",
+    "state.json",
+    "ignore",
+    "config.cached.json",
 ];
 
 /// Configuration for a project's debounced filesystem watcher.
@@ -60,35 +81,42 @@ impl Default for FsWatcherConfig {
 /// Classification of a relevant filesystem event path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchedPathKind {
-    /// A file or directory inside the repository working tree (repo-relative POSIX path).
-    WorkingTree(String),
     /// Relevant Git metadata (`.git/HEAD`, `.git/index`, `.git/refs/...`, `.git/gitquay/...`).
     GitMetadata(String),
+}
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DynamicWatchTarget {
+    /// `<git_root>/refs` (watched `Recursive` on Windows; `NonRecursive` + subdirs on Linux).
+    RefsRoot,
+    /// `<git_root>/refs/<nested...>` (Linux inotify watches each directory non-recursively).
+    #[cfg(target_os = "linux")]
+    RefsSubdir,
+    /// `<git_root>/gitquay` (watched `NonRecursive`; never descends into `raw/`).
+    GitQuayDir,
 }
 
 enum WatcherMessage {
     Path(WatchedPathKind),
     Rescan(String),
-    Error(String),
-    #[cfg(target_os = "linux")]
-    NewDir(PathBuf),
-    #[cfg(target_os = "linux")]
+    Error(AppError),
+    #[cfg(not(target_os = "macos"))]
+    EnsureDir {
+        path: PathBuf,
+        target: DynamicWatchTarget,
+        force_rewatch: bool,
+    },
+    #[cfg(not(target_os = "macos"))]
     RemoveDir(PathBuf),
 }
 
-/// Returns `true` if `dir_name` is a noisy build/cache directory that should be ignored.
-pub fn is_ignored_worktree_dir_name(dir_name: &str) -> bool {
-    IGNORED_WORKTREE_DIRS
-        .iter()
-        .any(|ignored| ignored.eq_ignore_ascii_case(dir_name))
-}
-
-/// Classifies `event_path` relative to `repo_root`, `git_dir` (per-worktree), and
-/// `git_common_dir` (shared refs/packed-refs in linked worktrees), returning `None` for
-/// ignored build/cache/temp paths and irrelevant `.git` internals (such as `.git/objects`
-/// or `.git/gitquay/tmp_*`).
+/// Classifies `event_path` relative to `git_dir` (per-worktree) and `git_common_dir`
+/// (shared refs/packed-refs in linked worktrees), returning `None` for any working-tree
+/// path outside `.git` and for irrelevant `.git` internals (such as `.git/objects`,
+/// `.git/logs`, `.git/lfs`, lock files, or `.git/gitquay/raw` / temp files).
 pub fn classify_watched_path(
-    repo_root: &Path,
+    _repo_root: &Path,
     git_dir: &Path,
     git_common_dir: &Path,
     event_path: &Path,
@@ -103,51 +131,19 @@ pub fn classify_watched_path(
         }
     }
 
-    if let Some(rel_worktree) = strip_path_prefix(event_path, repo_root) {
-        let mut components = rel_worktree.components();
-        let first = components.next()?;
-        if let Component::Normal(name) = first {
-            if name == ".git" {
-                let rest: PathBuf = components.collect();
-                return classify_git_dir_relative(&rest);
-            }
-        }
-
-        // Ignore noisy build/temp/cache directories anywhere in the path.
-        for comp in rel_worktree.components() {
-            if let Component::Normal(seg) = comp {
-                if let Some(s) = seg.to_str() {
-                    if is_ignored_worktree_dir_name(s) {
-                        return None;
-                    }
-                }
-            }
-        }
-
-        let posix = to_posix_rel_path(&rel_worktree);
-        if posix.is_empty() {
-            return None;
-        }
-        return Some(WatchedPathKind::WorkingTree(posix));
-    }
-
     None
 }
 
-/// Collects the non-ignored directories to watch selectively on per-directory watch backends
-/// (such as Linux `inotify`), excluding noisy worktree trees (`node_modules`, `target`,
-/// `Intermediate`, etc.) and `.git/objects`, `.git/logs`, `.git/gitquay/raw`.
+/// Collects the Git metadata directories to watch selectively on per-directory watch backends
+/// (such as Linux `inotify`). Never walks `repo_root` and excludes `.git/objects`,
+/// `.git/logs`, `.git/lfs`, and `.git/gitquay/raw`.
 pub fn collect_selective_watch_dirs(
-    repo_root: &Path,
+    _repo_root: &Path,
     git_dir: &Path,
     git_common_dir: &Path,
 ) -> Vec<PathBuf> {
     let mut dirs = BTreeSet::new();
 
-    // Walk working tree, pruning `.git` and noisy build/cache directories before descending.
-    collect_worktree_dirs_recursive(repo_root, &mut dirs);
-
-    // Explicitly add watched Git metadata directories (never `.git/objects` or `.git/logs`).
     collect_git_metadata_dirs(git_dir, &mut dirs);
     if git_common_dir != git_dir {
         collect_git_metadata_dirs(git_common_dir, &mut dirs);
@@ -163,29 +159,11 @@ pub fn is_real_dir(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn collect_worktree_dirs_recursive(dir: &Path, out: &mut BTreeSet<PathBuf>) {
-    // Reject symlink roots before descending so a symlink to an external directory can never
-    // register watches outside the checkout.
-    if !is_real_dir(dir) {
-        return;
-    }
-    out.insert(dir.to_path_buf());
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !is_real_dir(&path) {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
-            continue;
-        };
-        if name == ".git" || is_ignored_worktree_dir_name(&name) {
-            continue;
-        }
-        collect_worktree_dirs_recursive(&path, out);
-    }
+#[cfg(not(target_os = "macos"))]
+fn is_real_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| !meta.file_type().is_symlink() && meta.is_file())
+        .unwrap_or(false)
 }
 
 fn collect_git_metadata_dirs(git_root: &Path, out: &mut BTreeSet<PathBuf>) {
@@ -222,23 +200,38 @@ fn collect_all_subdirs(dir: &Path, out: &mut BTreeSet<PathBuf>) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn classify_dynamic_watch_dir(
+    git_dir: &Path,
+    git_common_dir: &Path,
+    path: &Path,
+) -> Option<DynamicWatchTarget> {
+    let rel = strip_path_prefix(path, git_dir).or_else(|| {
+        if git_common_dir != git_dir {
+            strip_path_prefix(path, git_common_dir)
+        } else {
+            None
+        }
+    })?;
+    let posix = to_posix_rel_path(&rel);
+    match posix.as_str() {
+        "refs" => Some(DynamicWatchTarget::RefsRoot),
+        "gitquay" => Some(DynamicWatchTarget::GitQuayDir),
+        #[cfg(target_os = "linux")]
+        s if s.starts_with("refs/") => Some(DynamicWatchTarget::RefsSubdir),
+        _ => None,
+    }
+}
+
 fn classify_git_dir_relative(rel_git: &Path) -> Option<WatchedPathKind> {
     let posix = to_posix_rel_path(rel_git);
-    if posix.is_empty() {
+    if posix.is_empty() || posix.ends_with(".lock") {
         return None;
     }
 
     // Explicitly watched Git state files and ref trees.
-    if matches!(
-        posix.as_str(),
-        "HEAD"
-            | "index"
-            | "packed-refs"
-            | "MERGE_HEAD"
-            | "REBASE_HEAD"
-            | "CHERRY_PICK_HEAD"
-            | "FETCH_HEAD"
-    ) || posix == "refs"
+    if WATCHED_GIT_ROOT_FILES.contains(&posix.as_str())
+        || posix == "refs"
         || posix.starts_with("refs/")
     {
         return Some(WatchedPathKind::GitMetadata(format!(".git/{posix}")));
@@ -254,17 +247,42 @@ fn classify_git_dir_relative(rel_git: &Path) -> Option<WatchedPathKind> {
         {
             return None;
         }
-        if matches!(
-            rest,
-            "transaction.json" | "state.json" | "ignore" | "config.cached.json"
-        ) {
+        if WATCHED_GITQUAY_FILES.contains(&rest) {
             return Some(WatchedPathKind::GitMetadata(format!(".git/gitquay/{rest}")));
         }
         return None;
     }
 
-    // Ignore `.git/objects`, `.git/logs`, lock files, etc.
+    // Ignore `.git/objects`, `.git/logs`, `.git/lfs`, lock files, etc.
     None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn scan_refs_files_into<F>(
+    dir: &Path,
+    repo_root: &Path,
+    git_dir: &Path,
+    git_common_dir: &Path,
+    emit: &mut F,
+) where
+    F: FnMut(WatchedPathKind),
+{
+    if !is_real_dir(dir) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_real_dir(&path) {
+            scan_refs_files_into(&path, repo_root, git_dir, git_common_dir, emit);
+        } else if is_real_file(&path) {
+            if let Some(kind) = classify_watched_path(repo_root, git_dir, git_common_dir, &path) {
+                emit(kind);
+            }
+        }
+    }
 }
 
 fn strip_path_prefix(path: &Path, base: &Path) -> Option<PathBuf> {
@@ -274,6 +292,11 @@ fn strip_path_prefix(path: &Path, base: &Path) -> Option<PathBuf> {
     let norm_path = strip_windows_verbatim_prefix(path);
     let norm_base = strip_windows_verbatim_prefix(base);
     norm_path.strip_prefix(&norm_base).ok().map(Path::to_path_buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn normalize_watch_key(path: &Path) -> PathBuf {
+    strip_windows_verbatim_prefix(path)
 }
 
 fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
@@ -303,7 +326,7 @@ pub struct ProjectFsWatcher {
 }
 
 impl ProjectFsWatcher {
-    /// Spawns a debounced `notify` watcher bound to `core`.
+    /// Spawns a debounced watcher bound to `core` covering only Git metadata directories.
     ///
     /// Returns a structured [`AppError`] instead of panicking if called without an entered
     /// Tokio runtime.
@@ -322,175 +345,564 @@ impl ProjectFsWatcher {
         let git_common_dir = std::fs::canonicalize(core.git_common_dir())
             .unwrap_or_else(|_| core.git_common_dir().to_path_buf());
 
-        let (tx, mut rx) = mpsc::unbounded_channel::<WatcherMessage>();
+        let debounce = config.debounce.max(Duration::from_millis(10));
+        let shutdown = core.shutdown_token();
 
-        let cb_repo = repo_root.clone();
-        let cb_git = git_dir.clone();
-        let cb_common = git_common_dir.clone();
-        let mut watcher = RecommendedWatcher::new(
-            move |res: notify::Result<Event>| match res {
-                Err(err) => {
-                    let _ = tx.send(WatcherMessage::Error(err.to_string()));
-                }
-                Ok(event) => {
-                    if event.need_rescan() {
-                        let _ = tx.send(WatcherMessage::Rescan(
-                            "OS filesystem watcher indicated events may have been dropped."
-                                .to_string(),
-                        ));
-                    }
-                    if matches!(event.kind, EventKind::Access(_)) {
-                        return;
-                    }
-                    for path in event.paths {
-                        #[cfg(target_os = "linux")]
-                        if matches!(
-                            event.kind,
-                            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
-                        ) && !is_real_dir(&path)
-                        {
-                            let _ = tx.send(WatcherMessage::RemoveDir(path.clone()));
-                        }
+        #[cfg(target_os = "macos")]
+        {
+            let (tx, mut rx) = mpsc::unbounded_channel::<WatcherMessage>();
+            let mut git_roots = vec![git_dir.clone()];
+            if git_common_dir != git_dir && is_real_dir(&git_common_dir) {
+                git_roots.push(git_common_dir.clone());
+            }
 
-                        #[cfg(target_os = "linux")]
-                        if matches!(
-                            event.kind,
-                            EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
-                        ) && is_real_dir(&path)
-                            && classify_watched_path(&cb_repo, &cb_git, &cb_common, &path).is_some()
-                        {
-                            let _ = tx.send(WatcherMessage::NewDir(path.clone()));
-                        }
-
+            let cb_repo = repo_root;
+            let cb_git = git_dir;
+            let cb_common = git_common_dir;
+            let macos_watcher = MacOsGitMetadataWatcher::spawn(
+                git_roots,
+                WATCHED_GIT_ROOT_FILES,
+                WATCHED_GITQUAY_FILES,
+                move |event| match event {
+                    PlatformFsEvent::Path(path) => {
                         if let Some(kind) =
                             classify_watched_path(&cb_repo, &cb_git, &cb_common, &path)
                         {
                             let _ = tx.send(WatcherMessage::Path(kind));
                         }
                     }
+                    PlatformFsEvent::Rescan(reason) => {
+                        let _ = tx.send(WatcherMessage::Rescan(reason));
+                    }
+                    PlatformFsEvent::Error(err) => {
+                        let _ = tx.send(WatcherMessage::Error(err));
+                    }
+                },
+            )?;
+
+            let task = rt.spawn(async move {
+                // Keep `macos_watcher` alive inside this task until shutdown so closing/dropping
+                // the actor stops the kqueue thread and dedicated FSEvents refs watchers cleanly.
+                let _watcher_guard = macos_watcher;
+                let mut pending_paths = BTreeSet::new();
+                let mut pending_git_metadata = false;
+                let mut has_pending = false;
+
+                loop {
+                    if has_pending {
+                        let sleep = tokio::time::sleep(debounce);
+                        tokio::pin!(sleep);
+
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.cancelled() => break,
+                            maybe_msg = rx.recv() => {
+                                match maybe_msg {
+                                    Some(msg) => handle_macos_watcher_message(
+                                        msg,
+                                        &core,
+                                        &mut pending_paths,
+                                        &mut pending_git_metadata,
+                                        &mut has_pending,
+                                    ),
+                                    None => break,
+                                }
+                            }
+                            _ = &mut sleep => {
+                                let paths: Vec<String> =
+                                    std::mem::take(&mut pending_paths).into_iter().collect();
+                                let git_meta = pending_git_metadata;
+                                pending_git_metadata = false;
+                                has_pending = false;
+                                core.notify_fs_changes(paths, git_meta);
+                            }
+                        }
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.cancelled() => break,
+                            maybe_msg = rx.recv() => {
+                                match maybe_msg {
+                                    Some(msg) => handle_macos_watcher_message(
+                                        msg,
+                                        &core,
+                                        &mut pending_paths,
+                                        &mut pending_git_metadata,
+                                        &mut has_pending,
+                                    ),
+                                    None => break,
+                                }
+                            }
+                        }
+                    }
                 }
-            },
-            NotifyConfig::default(),
-        )
-        .map_err(|err| {
-            AppError::platform(
-                "project.watcher.init",
-                format!(
-                    "Failed to initialize filesystem watcher for '{}': {err}",
-                    repo_root.display()
-                ),
+            });
+
+            Ok(Self { task })
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let (tx, mut rx) = mpsc::unbounded_channel::<WatcherMessage>();
+
+            let cb_repo = repo_root.clone();
+            let cb_git = git_dir.clone();
+            let cb_common = git_common_dir.clone();
+            let mut watcher = RecommendedWatcher::new(
+                move |res: notify::Result<Event>| match res {
+                    Err(err) => {
+                        let _ = tx.send(WatcherMessage::Error(AppError::platform(
+                            "project.watcher.event",
+                            format!("Filesystem watcher error: {err}"),
+                        )));
+                    }
+                    Ok(event) => {
+                        if event.need_rescan() {
+                            let _ = tx.send(WatcherMessage::Rescan(
+                                "OS filesystem watcher indicated events may have been dropped."
+                                    .to_string(),
+                            ));
+                        }
+                        if matches!(event.kind, EventKind::Access(_)) {
+                            return;
+                        }
+                        for path in event.paths {
+                            if let Some(target) =
+                                classify_dynamic_watch_dir(&cb_git, &cb_common, &path)
+                            {
+                                if matches!(
+                                    event.kind,
+                                    EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+                                ) && !is_real_dir(&path)
+                                {
+                                    let _ = tx.send(WatcherMessage::RemoveDir(path.clone()));
+                                } else if is_real_dir(&path) {
+                                    let force_rewatch = matches!(
+                                        event.kind,
+                                        EventKind::Create(_)
+                                            | EventKind::Modify(ModifyKind::Name(_))
+                                    );
+                                    let _ = tx.send(WatcherMessage::EnsureDir {
+                                        path: path.clone(),
+                                        target,
+                                        force_rewatch,
+                                    });
+                                }
+                            }
+
+                            if let Some(kind) =
+                                classify_watched_path(&cb_repo, &cb_git, &cb_common, &path)
+                            {
+                                let _ = tx.send(WatcherMessage::Path(kind));
+                            }
+                        }
+                    }
+                },
+                NotifyConfig::default(),
             )
-        })?;
+            .map_err(|err| {
+                AppError::platform(
+                    "project.watcher.init",
+                    format!(
+                        "Failed to initialize filesystem watcher for '{}': {err}",
+                        repo_root.display()
+                    ),
+                )
+            })?;
 
-        #[cfg(target_os = "linux")]
-        let mut registered_dirs =
-            register_initial_watches(&mut watcher, &repo_root, &git_dir, &git_common_dir)?;
-        #[cfg(not(target_os = "linux"))]
-        register_initial_watches(&mut watcher, &repo_root, &git_dir, &git_common_dir)?;
+            let registered_dirs =
+                register_initial_watches(&mut watcher, &repo_root, &git_dir, &git_common_dir)?;
 
-        let debounce = config.debounce.max(Duration::from_millis(10));
-        let shutdown = core.shutdown_token();
+            let task = rt.spawn(async move {
+                // Keep `watcher` alive inside `state` until shutdown so closing/dropping the actor
+                // drops the OS watcher cleanly.
+                let mut state = WatcherLoopState {
+                    core,
+                    watcher,
+                    registered_dirs,
+                    repo_root,
+                    git_dir,
+                    git_common_dir,
+                    pending_paths: BTreeSet::new(),
+                    pending_git_metadata: false,
+                    has_pending: false,
+                };
 
-        let task = rt.spawn(async move {
-            // Keep `watcher` alive inside this task until shutdown so closing/dropping the actor
-            // drops the OS watcher cleanly.
-            #[cfg(target_os = "linux")]
-            let mut watcher_guard = watcher;
-            #[cfg(not(target_os = "linux"))]
-            let _watcher_guard = watcher;
+                loop {
+                    if state.has_pending {
+                        let sleep = tokio::time::sleep(debounce);
+                        tokio::pin!(sleep);
 
-            let mut pending_paths = BTreeSet::new();
-            let mut pending_git_metadata = false;
-            let mut has_pending = false;
-
-            loop {
-                if has_pending {
-                    let sleep = tokio::time::sleep(debounce);
-                    tokio::pin!(sleep);
-
-                    tokio::select! {
-                        biased;
-                        _ = shutdown.cancelled() => break,
-                        maybe_msg = rx.recv() => {
-                            match maybe_msg {
-                                Some(msg) => {
-                                    #[cfg(target_os = "linux")]
-                                    handle_watcher_message(
-                                        msg,
-                                        &core,
-                                        &mut watcher_guard,
-                                        &mut registered_dirs,
-                                        &repo_root,
-                                        &git_dir,
-                                        &git_common_dir,
-                                        &mut pending_paths,
-                                        &mut pending_git_metadata,
-                                        &mut has_pending,
-                                    );
-                                    #[cfg(not(target_os = "linux"))]
-                                    handle_watcher_message(
-                                        msg,
-                                        &core,
-                                        &mut pending_paths,
-                                        &mut pending_git_metadata,
-                                        &mut has_pending,
-                                    );
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.cancelled() => break,
+                            maybe_msg = rx.recv() => {
+                                match maybe_msg {
+                                    Some(msg) => state.handle_message(msg),
+                                    None => break,
                                 }
-                                None => break,
+                            }
+                            _ = &mut sleep => {
+                                state.flush_pending();
                             }
                         }
-                        _ = &mut sleep => {
-                            let paths: Vec<String> =
-                                std::mem::take(&mut pending_paths).into_iter().collect();
-                            let git_meta = pending_git_metadata;
-                            pending_git_metadata = false;
-                            has_pending = false;
-                            core.notify_fs_changes(paths, git_meta);
-                        }
-                    }
-                } else {
-                    tokio::select! {
-                        biased;
-                        _ = shutdown.cancelled() => break,
-                        maybe_msg = rx.recv() => {
-                            match maybe_msg {
-                                Some(msg) => {
-                                    #[cfg(target_os = "linux")]
-                                    handle_watcher_message(
-                                        msg,
-                                        &core,
-                                        &mut watcher_guard,
-                                        &mut registered_dirs,
-                                        &repo_root,
-                                        &git_dir,
-                                        &git_common_dir,
-                                        &mut pending_paths,
-                                        &mut pending_git_metadata,
-                                        &mut has_pending,
-                                    );
-                                    #[cfg(not(target_os = "linux"))]
-                                    handle_watcher_message(
-                                        msg,
-                                        &core,
-                                        &mut pending_paths,
-                                        &mut pending_git_metadata,
-                                        &mut has_pending,
-                                    );
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.cancelled() => break,
+                            maybe_msg = rx.recv() => {
+                                match maybe_msg {
+                                    Some(msg) => state.handle_message(msg),
+                                    None => break,
                                 }
-                                None => break,
                             }
                         }
                     }
                 }
-            }
-        });
+            });
 
-        Ok(Self { task })
+            Ok(Self { task })
+        }
     }
 
     /// Waits for the watcher background task to exit after shutdown has been signaled.
     pub async fn join(self) {
         let _ = self.task.await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn handle_macos_watcher_message(
+    msg: WatcherMessage,
+    core: &Arc<ProjectActorCore>,
+    pending_paths: &mut BTreeSet<String>,
+    pending_git_metadata: &mut bool,
+    has_pending: &mut bool,
+) {
+    match msg {
+        WatcherMessage::Path(WatchedPathKind::GitMetadata(p)) => {
+            *pending_git_metadata = true;
+            pending_paths.insert(p);
+            *has_pending = true;
+        }
+        WatcherMessage::Rescan(reason) => {
+            core.notify_fs_rescan_required(reason);
+        }
+        WatcherMessage::Error(error) => {
+            let reason = format!(
+                "Filesystem watcher error occurred; full refresh recommended: {}",
+                error.message
+            );
+            core.emit(ProjectEvent::FsWatcherError {
+                project_id: core.project_id().to_string(),
+                error,
+            });
+            core.notify_fs_rescan_required(reason);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+struct WatcherLoopState {
+    core: Arc<ProjectActorCore>,
+    watcher: RecommendedWatcher,
+    /// Maps normalized watch keys to the exact path passed to `watcher.watch(...)`.
+    registered_dirs: HashMap<PathBuf, PathBuf>,
+    repo_root: PathBuf,
+    git_dir: PathBuf,
+    git_common_dir: PathBuf,
+    pending_paths: BTreeSet<String>,
+    pending_git_metadata: bool,
+    has_pending: bool,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl WatcherLoopState {
+    fn handle_message(&mut self, msg: WatcherMessage) {
+        match msg {
+            WatcherMessage::Path(item) => {
+                self.record_item(item);
+            }
+            WatcherMessage::Rescan(reason) => {
+                self.rescan_watches();
+                self.core.notify_fs_rescan_required(reason);
+            }
+            WatcherMessage::Error(error) => {
+                let reason = format!(
+                    "Filesystem watcher error occurred; full refresh recommended: {}",
+                    error.message
+                );
+                self.core.emit(ProjectEvent::FsWatcherError {
+                    project_id: self.core.project_id().to_string(),
+                    error,
+                });
+                self.core.notify_fs_rescan_required(reason);
+            }
+            WatcherMessage::RemoveDir(removed_path) => {
+                self.remove_dir_watches(&removed_path);
+            }
+            WatcherMessage::EnsureDir {
+                path,
+                target,
+                force_rewatch,
+            } => {
+                self.ensure_dir_watch(path, target, force_rewatch);
+            }
+        }
+    }
+
+    fn record_item(&mut self, item: WatchedPathKind) {
+        let WatchedPathKind::GitMetadata(p) = item;
+        self.pending_git_metadata = true;
+        self.pending_paths.insert(p);
+        self.has_pending = true;
+    }
+
+    fn flush_pending(&mut self) {
+        let paths: Vec<String> = std::mem::take(&mut self.pending_paths).into_iter().collect();
+        let git_meta = self.pending_git_metadata;
+        self.pending_git_metadata = false;
+        self.has_pending = false;
+        self.core.notify_fs_changes(paths, git_meta);
+    }
+
+    fn remove_dir_watches(&mut self, removed_path: &Path) {
+        let removed_key = normalize_watch_key(removed_path);
+        let to_remove: Vec<PathBuf> = self
+            .registered_dirs
+            .keys()
+            .filter(|k| *k == &removed_key || k.starts_with(&removed_key))
+            .cloned()
+            .collect();
+        for key in to_remove {
+            if let Some(watched) = self.registered_dirs.remove(&key) {
+                let _ = self.watcher.unwatch(&watched);
+            }
+        }
+    }
+
+    fn ensure_dir_watch(
+        &mut self,
+        dir_path: PathBuf,
+        target: DynamicWatchTarget,
+        force_rewatch: bool,
+    ) {
+        // Reject symlink roots before registering watches so a symlink pointing outside `.git`
+        // can never attach watches outside Git metadata.
+        if !is_real_dir(&dir_path) {
+            return;
+        }
+        let canonical = std::fs::canonicalize(&dir_path).unwrap_or(dir_path);
+        let key = normalize_watch_key(&canonical);
+
+        if !force_rewatch && self.registered_dirs.contains_key(&key) {
+            return;
+        }
+
+        if self.attach_dynamic_watch(&canonical, target) {
+            self.scan_newly_watched_metadata_dir(&canonical, target);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn attach_dynamic_watch(&mut self, canonical: &Path, target: DynamicWatchTarget) -> bool {
+        let mode = match target {
+            DynamicWatchTarget::RefsRoot => RecursiveMode::Recursive,
+            DynamicWatchTarget::GitQuayDir => RecursiveMode::NonRecursive,
+        };
+        let key = normalize_watch_key(canonical);
+        if let Some(prev) = self.registered_dirs.remove(&key) {
+            let _ = self.watcher.unwatch(&prev);
+        }
+        match self.watcher.watch(canonical, mode) {
+            Ok(()) => {
+                self.registered_dirs.insert(key, canonical.to_path_buf());
+                true
+            }
+            Err(err) => {
+                self.emit_dynamic_watch_error(canonical, &err);
+                false
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn attach_dynamic_watch(&mut self, canonical: &Path, target: DynamicWatchTarget) -> bool {
+        let mut dirs = BTreeSet::new();
+        match target {
+            DynamicWatchTarget::RefsRoot | DynamicWatchTarget::RefsSubdir => {
+                collect_all_subdirs(canonical, &mut dirs);
+            }
+            DynamicWatchTarget::GitQuayDir => {
+                // Non-recursive: never descend into `.git/gitquay/raw`.
+                dirs.insert(canonical.to_path_buf());
+            }
+        }
+        let mut any_attached = false;
+        for sub in dirs {
+            let key = normalize_watch_key(&sub);
+            if let Some(prev) = self.registered_dirs.remove(&key) {
+                let _ = self.watcher.unwatch(&prev);
+            }
+            match self.watcher.watch(&sub, RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    self.registered_dirs.insert(key, sub);
+                    any_attached = true;
+                }
+                Err(err) => {
+                    self.emit_dynamic_watch_error(&sub, &err);
+                }
+            }
+        }
+        any_attached
+    }
+
+    fn emit_dynamic_watch_error(&self, path: &Path, err: &notify::Error) {
+        self.core.emit(ProjectEvent::FsWatcherError {
+            project_id: self.core.project_id().to_string(),
+            error: AppError::platform(
+                "project.watcher.dynamic_watch",
+                format!(
+                    "Failed to watch newly created/moved Git metadata directory '{}': {err}",
+                    path.display()
+                ),
+            ),
+        });
+        self.core.notify_fs_rescan_required(format!(
+            "Failed to watch new Git metadata directory '{}'; full refresh recommended.",
+            path.display()
+        ));
+    }
+
+    /// Scans newly attached Git metadata directories once after attaching the OS watch so
+    /// files written immediately after directory creation (before `watcher.watch` completes)
+    /// are never missed.
+    fn scan_newly_watched_metadata_dir(&mut self, dir: &Path, target: DynamicWatchTarget) {
+        match target {
+            DynamicWatchTarget::GitQuayDir => {
+                // Non-recursive scan of `.git/gitquay` immediate files only (never `raw/`).
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if is_real_file(&path) {
+                        if let Some(kind) = classify_watched_path(
+                            &self.repo_root,
+                            &self.git_dir,
+                            &self.git_common_dir,
+                            &path,
+                        ) {
+                            self.record_item(kind);
+                        }
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            DynamicWatchTarget::RefsRoot | DynamicWatchTarget::RefsSubdir => {
+                let mut found = Vec::new();
+                scan_refs_files_into(
+                    dir,
+                    &self.repo_root,
+                    &self.git_dir,
+                    &self.git_common_dir,
+                    &mut |kind| found.push(kind),
+                );
+                for kind in found {
+                    self.record_item(kind);
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            DynamicWatchTarget::RefsRoot => {
+                let mut found = Vec::new();
+                scan_refs_files_into(
+                    dir,
+                    &self.repo_root,
+                    &self.git_dir,
+                    &self.git_common_dir,
+                    &mut |kind| found.push(kind),
+                );
+                for kind in found {
+                    self.record_item(kind);
+                }
+            }
+        }
+    }
+
+    fn rescan_watches(&mut self) {
+        // Prune stale registrations whose directories were deleted/replaced.
+        let stale: Vec<PathBuf> = self
+            .registered_dirs
+            .iter()
+            .filter(|(_, watched)| !is_real_dir(watched))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in stale {
+            if let Some(watched) = self.registered_dirs.remove(&key) {
+                let _ = self.watcher.unwatch(&watched);
+            }
+        }
+
+        // Re-ensure all live Git metadata directories are watched.
+        #[cfg(target_os = "linux")]
+        {
+            for dir in
+                collect_selective_watch_dirs(&self.repo_root, &self.git_dir, &self.git_common_dir)
+            {
+                let key = normalize_watch_key(&dir);
+                if !self.registered_dirs.contains_key(&key)
+                    && self.watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok()
+                {
+                    self.registered_dirs.insert(key, dir);
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut roots = vec![self.git_dir.clone()];
+            if self.git_common_dir != self.git_dir {
+                roots.push(self.git_common_dir.clone());
+            }
+            for root in roots {
+                if !is_real_dir(&root) {
+                    continue;
+                }
+                let root_key = normalize_watch_key(&root);
+                if !self.registered_dirs.contains_key(&root_key)
+                    && self
+                        .watcher
+                        .watch(&root, RecursiveMode::NonRecursive)
+                        .is_ok()
+                {
+                    self.registered_dirs.insert(root_key, root.clone());
+                }
+                let refs_dir = root.join("refs");
+                if is_real_dir(&refs_dir) {
+                    let refs_key = normalize_watch_key(&refs_dir);
+                    if !self.registered_dirs.contains_key(&refs_key)
+                        && self
+                            .watcher
+                            .watch(&refs_dir, RecursiveMode::Recursive)
+                            .is_ok()
+                    {
+                        self.registered_dirs.insert(refs_key, refs_dir);
+                    }
+                }
+                let gitquay_dir = root.join("gitquay");
+                if is_real_dir(&gitquay_dir) {
+                    let gq_key = normalize_watch_key(&gitquay_dir);
+                    if !self.registered_dirs.contains_key(&gq_key)
+                        && self
+                            .watcher
+                            .watch(&gitquay_dir, RecursiveMode::NonRecursive)
+                            .is_ok()
+                    {
+                        self.registered_dirs.insert(gq_key, gitquay_dir);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -500,12 +912,12 @@ fn register_initial_watches(
     repo_root: &Path,
     git_dir: &Path,
     git_common_dir: &Path,
-) -> Result<HashSet<PathBuf>, AppError> {
-    // Linux inotify uses one watch descriptor per directory; exclude noisy subtrees at
-    // registration time so `node_modules`, `target`, `Intermediate`, and `.git/objects`
-    // cannot exhaust inotify watch capacity.
+) -> Result<HashMap<PathBuf, PathBuf>, AppError> {
+    // Linux inotify uses one watch descriptor per directory; watch only Git metadata
+    // directories so large working trees and `.git/objects`/`.git/logs`/`.git/lfs`
+    // never consume inotify watch capacity.
     let dirs = collect_selective_watch_dirs(repo_root, git_dir, git_common_dir);
-    let mut registered = HashSet::with_capacity(dirs.len());
+    let mut registered = HashMap::with_capacity(dirs.len());
     for dir in dirs {
         watcher
             .watch(&dir, RecursiveMode::NonRecursive)
@@ -516,227 +928,97 @@ fn register_initial_watches(
                     Some(dir.display().to_string()),
                 )
             })?;
-        registered.insert(dir);
+        registered.insert(normalize_watch_key(&dir), dir);
     }
     Ok(registered)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn register_initial_watches(
     watcher: &mut RecommendedWatcher,
-    repo_root: &Path,
+    _repo_root: &Path,
     git_dir: &Path,
     git_common_dir: &Path,
-) -> Result<(), AppError> {
-    watcher
-        .watch(repo_root, RecursiveMode::Recursive)
-        .map_err(|err| {
-            AppError::io(
-                "project.watcher.watch",
-                format!(
-                    "Failed to watch repository directory '{}': {err}",
-                    repo_root.display()
-                ),
-                Some(repo_root.display().to_string()),
-            )
-        })?;
+) -> Result<HashMap<PathBuf, PathBuf>, AppError> {
+    let mut registered = HashMap::new();
 
-    // Watch per-worktree `git_dir` when it lives outside `repo_root` (linked worktree / submodule).
-    if strip_path_prefix(git_dir, repo_root).is_none() && git_dir.is_dir() {
-        watcher
-            .watch(git_dir, RecursiveMode::Recursive)
-            .map_err(|err| {
-                AppError::io(
-                    "project.watcher.watch_git_dir",
-                    format!(
-                        "Failed to watch external Git directory '{}': {err}",
-                        git_dir.display()
-                    ),
-                    Some(git_dir.display().to_string()),
-                )
-            })?;
+    watch_git_metadata_root(
+        watcher,
+        git_dir,
+        &mut registered,
+        "project.watcher.watch_git_dir",
+    )?;
+
+    if git_common_dir != git_dir && is_real_dir(git_common_dir) {
+        watch_git_metadata_root(
+            watcher,
+            git_common_dir,
+            &mut registered,
+            "project.watcher.watch_common_dir",
+        )?;
     }
 
-    // Watch shared `git_common_dir` (where shared `refs/` and `packed-refs` live in linked worktrees).
-    if git_common_dir != git_dir
-        && strip_path_prefix(git_common_dir, repo_root).is_none()
-        && git_common_dir.is_dir()
-    {
+    Ok(registered)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn watch_git_metadata_root(
+    watcher: &mut RecommendedWatcher,
+    git_root: &Path,
+    registered: &mut HashMap<PathBuf, PathBuf>,
+    stage: &'static str,
+) -> Result<(), AppError> {
+    // Watch `git_root` non-recursively so HEAD, index, packed-refs, MERGE_HEAD, REBASE_HEAD,
+    // CHERRY_PICK_HEAD, FETCH_HEAD, and newly created `refs/` or `gitquay/` dirs are observed
+    // without receiving `.git/objects/`, `.git/logs/`, or `.git/lfs/` churn.
+    watcher
+        .watch(git_root, RecursiveMode::NonRecursive)
+        .map_err(|err| {
+            AppError::io(
+                stage,
+                format!(
+                    "Failed to watch Git metadata directory '{}': {err}",
+                    git_root.display()
+                ),
+                Some(git_root.display().to_string()),
+            )
+        })?;
+    registered.insert(normalize_watch_key(git_root), git_root.to_path_buf());
+
+    let refs_dir = git_root.join("refs");
+    if is_real_dir(&refs_dir) {
         watcher
-            .watch(git_common_dir, RecursiveMode::NonRecursive)
+            .watch(&refs_dir, RecursiveMode::Recursive)
             .map_err(|err| {
                 AppError::io(
-                    "project.watcher.watch_common_dir",
+                    "project.watcher.watch_refs",
                     format!(
-                        "Failed to watch shared Git common directory '{}': {err}",
-                        git_common_dir.display()
+                        "Failed to watch Git refs directory '{}': {err}",
+                        refs_dir.display()
                     ),
-                    Some(git_common_dir.display().to_string()),
+                    Some(refs_dir.display().to_string()),
                 )
             })?;
-        let common_refs = git_common_dir.join("refs");
-        if common_refs.is_dir() {
-            watcher
-                .watch(&common_refs, RecursiveMode::Recursive)
-                .map_err(|err| {
-                    AppError::io(
-                        "project.watcher.watch_common_refs",
-                        format!(
-                            "Failed to watch shared Git refs directory '{}': {err}",
-                            common_refs.display()
-                        ),
-                        Some(common_refs.display().to_string()),
-                    )
-                })?;
-        }
+        registered.insert(normalize_watch_key(&refs_dir), refs_dir);
+    }
+
+    let gitquay_dir = git_root.join("gitquay");
+    if is_real_dir(&gitquay_dir) {
+        // Non-recursive: never subscribe to `.git/gitquay/raw/`.
+        watcher
+            .watch(&gitquay_dir, RecursiveMode::NonRecursive)
+            .map_err(|err| {
+                AppError::io(
+                    "project.watcher.watch_gitquay",
+                    format!(
+                        "Failed to watch GitQuay metadata directory '{}': {err}",
+                        gitquay_dir.display()
+                    ),
+                    Some(gitquay_dir.display().to_string()),
+                )
+            })?;
+        registered.insert(normalize_watch_key(&gitquay_dir), gitquay_dir);
     }
 
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-#[allow(clippy::too_many_arguments)]
-fn handle_watcher_message(
-    msg: WatcherMessage,
-    core: &Arc<ProjectActorCore>,
-    watcher: &mut RecommendedWatcher,
-    registered_dirs: &mut HashSet<PathBuf>,
-    repo_root: &Path,
-    git_dir: &Path,
-    git_common_dir: &Path,
-    pending_paths: &mut BTreeSet<String>,
-    pending_git_metadata: &mut bool,
-    has_pending: &mut bool,
-) {
-    match msg {
-        WatcherMessage::Path(item) => {
-            record_item(item, pending_paths, pending_git_metadata);
-            *has_pending = true;
-        }
-        WatcherMessage::Rescan(reason) => {
-            // Prune stale registrations whose directories were deleted/replaced, and re-watch
-            // all live non-ignored directories so recreated paths are never missed.
-            let stale: Vec<PathBuf> = registered_dirs
-                .iter()
-                .filter(|p| !is_real_dir(p))
-                .cloned()
-                .collect();
-            for p in stale {
-                let _ = watcher.unwatch(&p);
-                registered_dirs.remove(&p);
-            }
-            for dir in collect_selective_watch_dirs(repo_root, git_dir, git_common_dir) {
-                if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
-                    registered_dirs.insert(dir);
-                }
-            }
-            core.notify_fs_rescan_required(reason);
-        }
-        WatcherMessage::Error(err_msg) => {
-            core.emit(ProjectEvent::FsWatcherError {
-                project_id: core.project_id().to_string(),
-                error: AppError::platform(
-                    "project.watcher.event",
-                    format!("Filesystem watcher error: {err_msg}"),
-                ),
-            });
-            core.notify_fs_rescan_required(format!(
-                "Filesystem watcher error occurred; full refresh recommended: {err_msg}"
-            ));
-        }
-        WatcherMessage::RemoveDir(removed_path) => {
-            let to_remove: Vec<PathBuf> = registered_dirs
-                .iter()
-                .filter(|p| *p == &removed_path || p.starts_with(&removed_path))
-                .cloned()
-                .collect();
-            for p in to_remove {
-                let _ = watcher.unwatch(&p);
-                registered_dirs.remove(&p);
-            }
-        }
-        WatcherMessage::NewDir(dir_path) => {
-            // Reject symlink roots before traversing or registering watches so a symlink
-            // pointing outside the checkout can never attach watches outside the repo.
-            if !is_real_dir(&dir_path) {
-                return;
-            }
-            // Always re-register (even if a stale path entry existed before RemoveDir arrived)
-            // so delete-and-recreate at the same path always gets a fresh inotify watch.
-            let mut subdirs = BTreeSet::new();
-            collect_worktree_dirs_recursive(&dir_path, &mut subdirs);
-            for sub in subdirs {
-                let _ = watcher.unwatch(&sub);
-                match watcher.watch(&sub, RecursiveMode::NonRecursive) {
-                    Ok(()) => {
-                        registered_dirs.insert(sub);
-                    }
-                    Err(err) => {
-                        registered_dirs.remove(&sub);
-                        core.emit(ProjectEvent::FsWatcherError {
-                            project_id: core.project_id().to_string(),
-                            error: AppError::platform(
-                                "project.watcher.dynamic_watch",
-                                format!(
-                                    "Failed to watch newly created/moved directory '{}': {err}",
-                                    sub.display()
-                                ),
-                            ),
-                        });
-                        core.notify_fs_rescan_required(format!(
-                            "Failed to watch new directory '{}'; full refresh recommended.",
-                            sub.display()
-                        ));
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn handle_watcher_message(
-    msg: WatcherMessage,
-    core: &Arc<ProjectActorCore>,
-    pending_paths: &mut BTreeSet<String>,
-    pending_git_metadata: &mut bool,
-    has_pending: &mut bool,
-) {
-    match msg {
-        WatcherMessage::Path(item) => {
-            record_item(item, pending_paths, pending_git_metadata);
-            *has_pending = true;
-        }
-        WatcherMessage::Rescan(reason) => {
-            core.notify_fs_rescan_required(reason);
-        }
-        WatcherMessage::Error(err_msg) => {
-            core.emit(ProjectEvent::FsWatcherError {
-                project_id: core.project_id().to_string(),
-                error: AppError::platform(
-                    "project.watcher.event",
-                    format!("Filesystem watcher error: {err_msg}"),
-                ),
-            });
-            core.notify_fs_rescan_required(format!(
-                "Filesystem watcher error occurred; full refresh recommended: {err_msg}"
-            ));
-        }
-    }
-}
-
-fn record_item(
-    item: WatchedPathKind,
-    pending_paths: &mut BTreeSet<String>,
-    pending_git_metadata: &mut bool,
-) {
-    match item {
-        WatchedPathKind::WorkingTree(p) => {
-            pending_paths.insert(p);
-        }
-        WatchedPathKind::GitMetadata(p) => {
-            *pending_git_metadata = true;
-            pending_paths.insert(p);
-        }
-    }
 }
