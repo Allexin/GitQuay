@@ -1,6 +1,6 @@
 [package]
 name = "gitquay"
-version = "0.1.0"
+version = "0.1.0-qa.1"
 description = "GitQuay — Modern, zero-stash desktop Git client with pluggable engine integration"
 authors = ["Allex"]
 edition = "2021"
