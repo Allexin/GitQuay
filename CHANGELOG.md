@@ -2,6 +2,10 @@
 
 All notable changes to GitQuay are documented in this file.
 
+## [v0.1.0-qa.2] - 2026-12-09 (QA)
+
+- Release v0.1.0-qa.2
+
 ## [v0.1.0-qa.1] - 2026-12-09 (QA)
 
 - Add AIDE toolbar buttons for QA and Stable channel deploys (08dbe2b)
