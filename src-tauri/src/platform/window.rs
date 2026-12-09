@@ -197,6 +197,119 @@ fn find_wmctrl_window_id(output: &str, pid: u32) -> Option<String> {
     None
 }
 
+/// Guard holding an OS-native window minimize observer.
+///
+/// On macOS, Tao's backend only emits `WindowEvent::Resized` from `windowDidResize` and does not
+/// forward `NSWindowDidMiniaturizeNotification`. This guard keeps an AppKit notification observer
+/// registered for `NSWindowDidMiniaturizeNotification` and removes it cleanly on drop.
+/// On Windows and Linux, native minimize is already delivered via Tauri window events.
+pub struct NativeMinimizeObserverGuard {
+    #[cfg(target_os = "macos")]
+    _observer: macos_minimize::MacOsMinimizeObserver,
+}
+
+/// Installs an OS-native minimize observer on `window` that invokes `on_minimized` whenever the
+/// window is miniaturized/minimized natively (AppKit `NSWindowDidMiniaturizeNotification` on macOS;
+/// no-op on Windows/Linux where `WindowEvent::Resized` handles minimize).
+pub fn install_native_minimize_observer<R, F>(
+    window: &tauri::WebviewWindow<R>,
+    on_minimized: F,
+) -> Result<NativeMinimizeObserverGuard, AppError>
+where
+    R: tauri::Runtime,
+    F: Fn() + Send + Sync + 'static,
+{
+    #[cfg(target_os = "macos")]
+    {
+        let observer = macos_minimize::install(window, on_minimized)?;
+        Ok(NativeMinimizeObserverGuard {
+            _observer: observer,
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, on_minimized);
+        Ok(NativeMinimizeObserverGuard {})
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_minimize {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, ProtocolObject};
+    use objc2_app_kit::NSWindowDidMiniaturizeNotification;
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
+
+    use crate::error::AppError;
+
+    pub struct MacOsMinimizeObserver {
+        token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    }
+
+    // SAFETY: `NSNotificationCenter` observer tokens returned by
+    // `addObserverForName:object:queue:usingBlock:` are opaque thread-safe tokens in AppKit
+    // that may be held across threads and removed via `defaultCenter().removeObserver(...)`.
+    unsafe impl Send for MacOsMinimizeObserver {}
+    unsafe impl Sync for MacOsMinimizeObserver {}
+
+    impl Drop for MacOsMinimizeObserver {
+        fn drop(&mut self) {
+            let center = NSNotificationCenter::defaultCenter();
+            // SAFETY: `self.token` is a valid observer returned by `addObserverForName:...`.
+            unsafe {
+                let observer: &AnyObject = (*self.token).as_ref();
+                center.removeObserver(observer);
+            }
+        }
+    }
+
+    pub fn install<R, F>(
+        window: &tauri::WebviewWindow<R>,
+        on_minimized: F,
+    ) -> Result<MacOsMinimizeObserver, AppError>
+    where
+        R: tauri::Runtime,
+        F: Fn() + Send + Sync + 'static,
+    {
+        let raw_ns_window = window.ns_window().map_err(|err| {
+            AppError::platform(
+                "platform.window.macos_minimize_observer",
+                format!("Failed to access macOS NSWindow handle: {err}"),
+            )
+        })?;
+        let ns_window_ptr = NonNull::new(raw_ns_window.cast::<AnyObject>()).ok_or_else(|| {
+            AppError::platform(
+                "platform.window.macos_minimize_observer",
+                "macOS NSWindow handle was unexpectedly null.",
+            )
+        })?;
+
+        let block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+            on_minimized();
+        });
+        let center = NSNotificationCenter::defaultCenter();
+
+        // SAFETY: `ns_window_ptr` is a live `NSWindow` pointer owned by Tauri for this window,
+        // `NSWindowDidMiniaturizeNotification` is a static AppKit notification name, and `block`
+        // is a valid heap-retained Objective-C block capturing only `'static + Send + Sync` state.
+        let token = unsafe {
+            let ns_window_ref: &AnyObject = ns_window_ptr.as_ref();
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSWindowDidMiniaturizeNotification),
+                Some(ns_window_ref),
+                None,
+                &block,
+            )
+        };
+
+        Ok(MacOsMinimizeObserver { token })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

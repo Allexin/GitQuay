@@ -1,0 +1,405 @@
+name: Release GitQuay
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v1.0.0 or v1.0.0-qa.1)"
+        required: true
+        type: string
+      channel:
+        description: "Release channel override (auto detects QA from prerelease suffix)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - stable
+          - qa
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      updater_pubkey: ${{ steps.meta.outputs.updater_pubkey }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve tag, channel, production pubkey & validate manifests
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          VERSION="${TAG#v}"
+
+          if [[ -n "${INPUT_CHANNEL}" && "${INPUT_CHANNEL}" != "auto" ]]; then
+            CHANNEL="${INPUT_CHANNEL}"
+          elif [[ "$VERSION" == *-* ]]; then
+            CHANNEL="qa"
+          else
+            CHANNEL="stable"
+          fi
+
+          if [[ "$CHANNEL" == "qa" ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          # Verify manifest versions match the release tag AND verify a non-placeholder production
+          # Ed25519 updater public key is configured before spending CI build minutes.
+          RESOLVED_PUBKEY="$(node --input-type=module -e '
+            import fs from "node:fs";
+            import { parseMinisignPublicKey } from "./scripts/generate-update-manifest.mjs";
+
+            const expected = process.argv[1];
+            const tauriConf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+            const tauriVer = tauriConf.version;
+            const pkgVer = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const cargoRaw = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const pkgSection = cargoRaw.split(/^\[/m).find((s) => s.startsWith("package]")) || "";
+            const cargoMatch = pkgSection.match(/^\s*version\s*=\s*"([^"]+)"/m);
+            const cargoVer = cargoMatch ? cargoMatch[1] : "";
+            if (tauriVer !== expected || pkgVer !== expected || cargoVer !== expected) {
+              console.error(`Version mismatch for tag v${expected}: tauri.conf.json=${tauriVer}, Cargo.toml=${cargoVer}, package.json=${pkgVer}`);
+              process.exit(1);
+            }
+
+            const effectivePubkey = (process.env.TAURI_UPDATER_PUBKEY || tauriConf?.plugins?.updater?.pubkey || "").trim();
+            parseMinisignPublicKey(effectivePubkey, { allowPlaceholder: false });
+            process.stdout.write(effectivePubkey);
+          ' "$VERSION")"
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "updater_pubkey=${RESOLVED_PUBKEY}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build & sign (${{ matrix.platform_key }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform_key: windows-x86_64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            tauri_args: ""
+          - platform_key: darwin-aarch64
+            os: macos-latest
+            rust_target: aarch64-apple-darwin
+            tauri_args: "--target aarch64-apple-darwin"
+          - platform_key: darwin-x86_64
+            os: macos-latest
+            rust_target: x86_64-apple-darwin
+            tauri_args: "--target x86_64-apple-darwin"
+          - platform_key: linux-x86_64
+            os: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            tauri_args: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install Linux Tauri & packaging dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm \
+            libssl-dev \
+            git \
+            git-lfs
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run verification checks
+        run: |
+          pnpm run typecheck
+          pnpm run test
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build & sign Tauri release artifacts
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM_KEY: ${{ matrix.platform_key }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          EFFECTIVE_UPDATER_PUBKEY: ${{ needs.prepare.outputs.updater_pubkey }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "Error: TAURI_SIGNING_PRIVATE_KEY secret must be configured to sign release artifacts." >&2
+            exit 1
+          fi
+          if [[ -z "${EFFECTIVE_UPDATER_PUBKEY:-}" ]]; then
+            echo "Error: Production updater public key is required." >&2
+            exit 1
+          fi
+
+          EXTRA_ARGS=(
+            --config "{\"plugins\":{\"updater\":{\"pubkey\":\"${EFFECTIVE_UPDATER_PUBKEY}\"}}}"
+          )
+
+          # Build both NSIS and MSI on Windows for BOTH Stable and QA channels so Windows MSI users
+          # can seamlessly switch to QA. For prerelease versions (e.g. 1.2.3-qa.1), derive a
+          # WiX-compatible numeric `bundle.windows.wix.version` (1.2.3.1) while preserving the app's
+          # full QA semver in tauri.conf.json / Cargo.toml / latest.json.
+          if [[ "${PLATFORM_KEY}" == "windows-x86_64" ]]; then
+            EXTRA_ARGS+=(--bundles nsis,msi)
+            if [[ "${VERSION}" == *-* ]]; then
+              WIX_VERSION="$(node --input-type=module -e '
+                import { deriveWixInstallerVersion } from "./scripts/generate-update-manifest.mjs";
+                process.stdout.write(deriveWixInstallerVersion(process.argv[1]));
+              ' "${VERSION}")"
+              EXTRA_ARGS+=(--config "{\"bundle\":{\"windows\":{\"wix\":{\"version\":\"${WIX_VERSION}\"}}}}")
+            fi
+          fi
+
+          # shellcheck disable=SC2086
+          pnpm exec tauri build ${{ matrix.tauri_args }} "${EXTRA_ARGS[@]}"
+
+      - name: Ensure all Linux installer bundles (.deb/.rpm/.AppImage) are signed
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="src-tauri/target/${RUST_TARGET}/release/bundle"
+          if [[ ! -d "$BUNDLE_DIR" ]]; then
+            BUNDLE_DIR="src-tauri/target/release/bundle"
+          fi
+
+          SIGNER_ARGS=()
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]]; then
+            SIGNER_ARGS+=(--password "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD}")
+          fi
+
+          while IFS= read -r -d '' artifact; do
+            if [[ ! -f "${artifact}.sig" ]]; then
+              pnpm exec tauri signer sign --private-key "${TAURI_SIGNING_PRIVATE_KEY}" "${SIGNER_ARGS[@]}" "${artifact}"
+            fi
+          done < <(find "$BUNDLE_DIR" -maxdepth 3 -type f \( -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" \) -print0)
+
+      - name: Collect release & updater artifacts with unique platform filenames
+        shell: bash
+        env:
+          PLATFORM_KEY: ${{ matrix.platform_key }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="release-artifacts/${PLATFORM_KEY}"
+          mkdir -p "$OUT_DIR"
+
+          BUNDLE_DIR="src-tauri/target/${RUST_TARGET}/release/bundle"
+          if [[ ! -d "$BUNDLE_DIR" ]]; then
+            BUNDLE_DIR="src-tauri/target/release/bundle"
+          fi
+
+          while IFS= read -r -d '' file; do
+            base="$(basename "$file")"
+            # Tauri names macOS updater archives `GitQuay.app.tar.gz` regardless of arch;
+            # rename uniquely per architecture so darwin-aarch64 and darwin-x86_64 never collide.
+            if [[ "${PLATFORM_KEY}" == darwin-* ]]; then
+              if [[ "$base" == *.app.tar.gz ]]; then
+                base="GitQuay_${VERSION}_${PLATFORM_KEY}.app.tar.gz"
+              elif [[ "$base" == *.app.tar.gz.sig ]]; then
+                base="GitQuay_${VERSION}_${PLATFORM_KEY}.app.tar.gz.sig"
+              fi
+            fi
+            cp -v "$file" "${OUT_DIR}/${base}"
+          done < <(find "$BUNDLE_DIR" -maxdepth 3 -type f \( \
+            -name "*.exe" -o -name "*.msi" -o -name "*.dmg" -o \
+            -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o \
+            -name "*.tar.gz" -o -name "*.zip" -o -name "*.sig" \
+          \) -print0)
+
+          ls -la "$OUT_DIR"
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform_key }}
+          path: release-artifacts/${{ matrix.platform_key }}
+          if-no-files-found: error
+
+  publish:
+    name: Verify signatures, generate latest.json & publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-artifacts
+
+      - name: Verify Ed25519 signatures & generate signed channel latest.json
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          REPO: ${{ github.repository }}
+          EFFECTIVE_UPDATER_PUBKEY: ${{ needs.prepare.outputs.updater_pubkey }}
+        run: |
+          set -euo pipefail
+          node scripts/generate-update-manifest.mjs \
+            --artifacts-dir release-artifacts \
+            --upload-dir release-upload \
+            --tag "${TAG}" \
+            --version "${VERSION}" \
+            --channel "${CHANNEL}" \
+            --repo "${REPO}" \
+            --pubkey "${EFFECTIVE_UPDATER_PUBKEY}" \
+            --changelog CHANGELOG.md
+
+      - name: Upload verified assets to draft GitHub Release and publish atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          TITLE="GitQuay ${TAG}"
+          PUBLISH_FLAGS=(--draft=false --latest)
+          CREATE_FLAGS=(--draft)
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            TITLE="GitQuay ${TAG} (QA)"
+            PUBLISH_FLAGS=(--draft=false --prerelease)
+            CREATE_FLAGS=(--draft --prerelease)
+          fi
+
+          # Always create/update as a draft first so `/releases/latest/download/latest.json`
+          # is never broken before every signed binary and manifest finishes uploading.
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --title "${TITLE}" \
+              --notes-file release-upload/release-notes.md
+          else
+            gh release create "${TAG}" \
+              --title "${TITLE}" \
+              "${CREATE_FLAGS[@]}" \
+              --notes-file release-upload/release-notes.md
+          fi
+
+          shopt -s nullglob
+          ASSETS=()
+          for f in release-upload/*; do
+            [[ "$(basename "$f")" == "release-notes.md" ]] && continue
+            ASSETS+=("$f")
+          done
+          if [[ ${#ASSETS[@]} -eq 0 ]]; then
+            echo "Error: no verified release assets found to upload." >&2
+            exit 1
+          fi
+
+          gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+          gh release edit "${TAG}" "${PUBLISH_FLAGS[@]}"
+
+      - name: Update rolling QA channel latest.json release
+        if: needs.prepare.outputs.channel == 'qa'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          LC_ALL: C
+          GIT_TERMINAL_PROMPT: "0"
+          GIT_EDITOR: "true"
+        run: |
+          set -euo pipefail
+          # Keep the rolling `qa` tag/release updated so
+          # https://github.com/Allexin/GitQuay/releases/download/qa/latest.json
+          # always serves the newest cryptographically verified QA release manifest.
+          git \
+            -c core.quotePath=false \
+            -c color.ui=never \
+            -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            tag -f qa "${TAG}"
+          git \
+            -c core.quotePath=false \
+            -c color.ui=never \
+            push -f origin refs/tags/qa
+
+          if gh release view qa >/dev/null 2>&1; then
+            gh release edit qa \
+              --title "GitQuay QA Channel (Latest: ${TAG})" \
+              --notes-file release-upload/release-notes.md \
+              --prerelease
+          else
+            gh release create qa \
+              --title "GitQuay QA Channel (Latest: ${TAG})" \
+              --notes-file release-upload/release-notes.md \
+              --draft \
+              --prerelease
+          fi
+
+          gh release upload qa release-upload/latest.json --clobber
+          gh release edit qa --draft=false --prerelease

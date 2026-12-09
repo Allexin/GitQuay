@@ -845,9 +845,11 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
           pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
           return false;
         }
-        confirmedSettingsRef.current = nextSettings;
-        settingsRef.current = nextSettings;
-        setSettings(nextSettings);
+        const confirmedSettings =
+          result.data && typeof result.data === "object" ? result.data : nextSettings;
+        confirmedSettingsRef.current = confirmedSettings;
+        settingsRef.current = confirmedSettings;
+        setSettings(confirmedSettings);
         return true;
       } catch (err: unknown) {
         settingsRef.current = confirmedSettingsRef.current;

@@ -13,6 +13,7 @@ pub mod migration;
 pub mod platform;
 pub mod project;
 pub mod scripts;
+pub mod shell;
 pub mod tracker;
 pub mod tx;
 pub mod ue_plugin;
@@ -29,7 +30,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::adapter::{AdapterRegistry, DetectedProject, ProjectContext};
 use crate::config::{
     load_app_settings, load_projects_registry, save_projects_registry, ConfigPaths, ProjectEntry,
-    DEFAULT_ADAPTER_ID,
+    TraySettings, DEFAULT_ADAPTER_ID,
 };
 use crate::error::AppError;
 use crate::git::GitRunner;
@@ -38,14 +39,22 @@ use crate::mcp::{
     McpUiCancelledEvent, McpUiRequestEvent, McpUiRequestSink, McpWindowFocusHook,
 };
 use crate::platform::keyring::{OsKeyringStore, SecretStore};
-use crate::project::{ProjectEvent, ProjectHandle, ProjectManager};
+use crate::project::{MutationAdmissionGuard, ProjectEvent, ProjectHandle, ProjectManager};
+use crate::shell::{evaluate_exit_guard, ExitGuardController, ExitGuardStatus, UpdaterService};
 use crate::tracker::{find_matched_task_for_branch, TaskItem};
 use crate::ue_plugin::{UePluginService, UePluginServiceConfig};
 use crate::workflows::{
-    load_trusted_directories, CloneManager, CloneProgressSink, CloneRepositoryRequest,
-    CloneRepositoryResult, OperationCancelRegistry, ProjectUpdateEvent, ProjectUpdateKind,
-    ProjectUpdateSink, WorkflowContext,
+    load_trusted_directories, CloneAdmissionGuard, CloneManager, CloneProgressSink,
+    CloneRepositoryRequest, CloneRepositoryResult, OperationCancelRegistry, ProjectUpdateEvent,
+    ProjectUpdateKind, ProjectUpdateSink, WorkflowContext,
 };
+
+/// RAII guard pausing admission of new project exclusive mutations and new repository clones
+/// during sensitive application maintenance (signed update installation / restart).
+pub struct MaintenanceAdmissionGuard {
+    _mutation_guard: MutationAdmissionGuard,
+    _clone_guard: CloneAdmissionGuard,
+}
 
 /// Shared backend services initialized during desktop startup and torn down on app exit.
 ///
@@ -63,6 +72,9 @@ pub struct DesktopServices {
     pub secret_store: Arc<dyn SecretStore>,
     pub cached_tasks: Arc<RwLock<BTreeMap<String, Vec<TaskItem>>>>,
     pub mcp_ui_bridge: Arc<McpUiBridge>,
+    pub exit_guard: Arc<ExitGuardController>,
+    pub updater_service: Arc<UpdaterService>,
+    tray_settings: RwLock<TraySettings>,
     mcp_ipc_server: RwLock<Option<Arc<McpIpcServer>>>,
     project_update_sink: RwLock<Option<ProjectUpdateSink>>,
     project_open_lock: AsyncMutex<()>,
@@ -92,6 +104,9 @@ impl DesktopServices {
         let operation_registry = Arc::new(OperationCancelRegistry::new());
         let initial_trusted = load_trusted_directories(config_paths.app_dir()).unwrap_or_default();
         let trusted_directories = Arc::new(RwLock::new(initial_trusted));
+        let initial_tray = load_app_settings(config_paths.app_dir())
+            .map(|s| s.tray)
+            .unwrap_or_default();
         let services = Self {
             config_paths,
             plugin_service,
@@ -103,6 +118,9 @@ impl DesktopServices {
             secret_store: Arc::new(OsKeyringStore),
             cached_tasks: Arc::new(RwLock::new(BTreeMap::new())),
             mcp_ui_bridge: Arc::new(McpUiBridge::new()),
+            exit_guard: Arc::new(ExitGuardController::new()),
+            updater_service: Arc::new(UpdaterService::new()),
+            tray_settings: RwLock::new(initial_tray),
             mcp_ipc_server: RwLock::new(None),
             project_update_sink: RwLock::new(None),
             project_open_lock: AsyncMutex::new(()),
@@ -539,6 +557,33 @@ impl DesktopServices {
             .clone()
     }
 
+    /// Returns the cached [`TraySettings`] snapshot used by synchronous window/tray handlers.
+    pub fn tray_settings_snapshot(&self) -> TraySettings {
+        self.tray_settings
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Updates the in-memory [`TraySettings`] snapshot after settings load or save.
+    pub fn update_tray_settings(&self, tray: TraySettings) {
+        *self.tray_settings.write().unwrap_or_else(|p| p.into_inner()) = tray;
+    }
+
+    /// Evaluates the application Exit Guard against active project mutations and clones.
+    pub async fn check_exit_guard(&self) -> ExitGuardStatus {
+        evaluate_exit_guard(&self.project_manager, &self.clone_manager).await
+    }
+
+    /// Freezes admission of any new project exclusive mutations and new repository clones until
+    /// the returned guard is dropped (used to prevent races during update install & restart).
+    pub fn pause_mutation_and_clone_admission(&self) -> MaintenanceAdmissionGuard {
+        MaintenanceAdmissionGuard {
+            _mutation_guard: self.project_manager.pause_mutation_admission(),
+            _clone_guard: self.clone_manager.pause_admission(),
+        }
+    }
+
     /// Gracefully shuts down all active clone/pull operations, pending MCP UI requests,
     /// the MCP localhost IPC server, open project actors, and the shared plugin IPC service.
     pub async fn shutdown(&self) {
@@ -585,7 +630,15 @@ pub fn run() -> Result<(), AppError> {
     let builder = ipc::build_specta_builder();
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            shell::focus_main_window(app);
+        }))
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(builder.invoke_handler())
+        .on_window_event(|window, event| {
+            shell::handle_main_window_event(window, event);
+        })
         .setup(move |app| {
             let services = Arc::new(
                 tauri::async_runtime::block_on(DesktopServices::start_for_paths(config_paths))
@@ -608,12 +661,7 @@ pub fn run() -> Result<(), AppError> {
             });
             let mcp_focus_handle = app.handle().clone();
             let mcp_focus_hook: McpWindowFocusHook = Arc::new(move || {
-                if let Some(window) = mcp_focus_handle.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-                let _ = platform::window::focus_process_window(std::process::id());
+                shell::focus_main_window(&mcp_focus_handle);
             });
             services
                 .mcp_ui_bridge
@@ -624,6 +672,17 @@ pub fn run() -> Result<(), AppError> {
             };
             tauri::async_runtime::block_on(services.start_mcp_ipc_server(mcp_ipc_config))
                 .map_err(|err| std::io::Error::other(err.message))?;
+
+            // Initialize System Tray, macOS native minimize observer, and `startMinimized` visibility.
+            shell::setup_system_tray(app)
+                .map_err(|err| std::io::Error::other(err.message))?;
+            if let Some(minimize_guard) = shell::install_main_window_minimize_observer(app)
+                .map_err(|err| std::io::Error::other(err.message))?
+            {
+                app.manage(minimize_guard);
+            }
+            let initial_tray = services.tray_settings_snapshot();
+            shell::apply_initial_window_visibility(app.handle(), &initial_tray);
 
             app.manage(Arc::clone(&services.plugin_service));
             app.manage(Arc::clone(&services.adapter_registry));
@@ -640,12 +699,16 @@ pub fn run() -> Result<(), AppError> {
             )
         })?;
 
-    app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, .. } => {
+            shell::handle_exit_requested(app_handle, &api);
+        }
+        tauri::RunEvent::Exit => {
             if let Some(services) = app_handle.try_state::<Arc<DesktopServices>>() {
                 tauri::async_runtime::block_on(services.shutdown());
             }
         }
+        _ => {}
     });
 
     Ok(())

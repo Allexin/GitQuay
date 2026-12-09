@@ -9,11 +9,15 @@ use tauri_specta::Event;
 
 use crate::config::{
     load_app_settings, load_projects_registry, save_app_settings as persist_app_settings,
-    AppSettings, ProjectsRegistry,
+    AppSettings, ProjectsRegistry, UpdateChannel,
 };
 use crate::error::AppError;
 use crate::mcp::{McpUiRequestEvent, ResolveMcpUiRequest, ResolveMcpUiResult};
 use crate::platform::window::focus_process_window;
+use crate::shell::{
+    self, AutostartStatus, ExitGuardStatus, RequestExitResult, UpdateCheckResult,
+    UpdateInstallResult, UpdateProgressEvent, UpdateProgressSink,
+};
 use crate::tracker::{
     self, AddTaskCommentRequest, AddTaskCommentResult, ApproveTaskTrackerTrustRequest,
     FetchTasksResponse, GetTaskActionsRequest, GetTaskBranchNameRequest, GetTaskDetailsRequest,
@@ -79,21 +83,42 @@ pub fn get_app_info() -> Result<AppInfo, AppError> {
     })
 }
 
-/// Loads persisted application settings (`<AppData>/GitQuay/settings.json`).
+/// Loads persisted application settings (`<AppData>/GitQuay/settings.json`), synchronizing
+/// `tray.autostart` with the real OS autostart state when available.
 #[tauri::command]
 #[specta::specta]
-pub fn get_app_settings(services: State<'_, Arc<DesktopServices>>) -> Result<AppSettings, AppError> {
-    load_app_settings(services.config_paths.app_dir())
+pub fn get_app_settings(
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<AppSettings, AppError> {
+    let mut settings = load_app_settings(services.config_paths.app_dir())?;
+    if let Ok(os_autostart) = shell::query_autostart_enabled(&app) {
+        settings.tray.autostart = os_autostart;
+    }
+    services.update_tray_settings(settings.tray.clone());
+    Ok(settings)
 }
 
-/// Atomically persists application settings (`<AppData>/GitQuay/settings.json`).
+/// Atomically persists application settings (`<AppData>/GitQuay/settings.json`), applying OS
+/// autostart changes via `tauri-plugin-autostart` whenever `tray.autostart` changes.
 #[tauri::command]
 #[specta::specta]
 pub fn save_app_settings(
-    settings: AppSettings,
+    mut settings: AppSettings,
+    app: AppHandle,
     services: State<'_, Arc<DesktopServices>>,
 ) -> Result<AppSettings, AppError> {
+    let previous_autostart = shell::query_autostart_enabled(&app)
+        .ok()
+        .unwrap_or_else(|| services.tray_settings_snapshot().autostart);
+
+    if settings.tray.autostart != previous_autostart {
+        let confirmed = shell::apply_autostart_enabled(&app, settings.tray.autostart)?;
+        settings.tray.autostart = confirmed;
+    }
+
     persist_app_settings(services.config_paths.app_dir(), &settings)?;
+    services.update_tray_settings(settings.tray.clone());
     Ok(settings)
 }
 
@@ -1401,6 +1426,141 @@ pub fn resolve_mcp_ui_request(
         request_id: trimmed.to_string(),
         resolved,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Desktop Shell — Autostart, System Tray Exit Guard & GitHub Releases Updater
+// ---------------------------------------------------------------------------
+
+/// Queries the real OS autostart registration state via `tauri-plugin-autostart`.
+#[tauri::command]
+#[specta::specta]
+pub fn get_autostart_enabled(app: AppHandle) -> Result<AutostartStatus, AppError> {
+    let enabled = shell::query_autostart_enabled(&app)?;
+    Ok(AutostartStatus {
+        enabled,
+        supported: true,
+    })
+}
+
+/// Enables or disables OS autostart via `tauri-plugin-autostart` and keeps `settings.json`
+/// synchronized with the resulting OS state.
+#[tauri::command]
+#[specta::specta]
+pub fn set_autostart_enabled(
+    enabled: bool,
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<AutostartStatus, AppError> {
+    let confirmed = shell::apply_autostart_enabled(&app, enabled)?;
+    if let Ok(mut settings) = load_app_settings(services.config_paths.app_dir()) {
+        settings.tray.autostart = confirmed;
+        persist_app_settings(services.config_paths.app_dir(), &settings)?;
+        services.update_tray_settings(settings.tray);
+    } else {
+        let mut tray = services.tray_settings_snapshot();
+        tray.autostart = confirmed;
+        services.update_tray_settings(tray);
+    }
+    Ok(AutostartStatus {
+        enabled: confirmed,
+        supported: true,
+    })
+}
+
+/// Inspects whether GitQuay can exit immediately or has active exclusive project mutations / clones.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_exit_guard_status(
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ExitGuardStatus, AppError> {
+    Ok(services.check_exit_guard().await)
+}
+
+/// Requests application exit, honoring the Exit Guard unless `force` is explicitly `true`.
+#[tauri::command]
+#[specta::specta]
+pub async fn request_app_exit(
+    force: bool,
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<RequestExitResult, AppError> {
+    let status = services.check_exit_guard().await;
+    if !force && !status.can_exit_immediately {
+        return Ok(RequestExitResult {
+            exiting: false,
+            status,
+        });
+    }
+    services.exit_guard.allow_force_exit();
+    app.exit(0);
+    Ok(RequestExitResult {
+        exiting: true,
+        status,
+    })
+}
+
+/// Checks GitHub Releases for a cryptographically signed (Ed25519) update on the requested
+/// channel (or the currently persisted `AppSettings::update_channel` when `channel` is `None`).
+#[tauri::command]
+#[specta::specta]
+pub async fn check_for_updates(
+    channel: Option<UpdateChannel>,
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<UpdateCheckResult, AppError> {
+    let resolved_channel = match channel {
+        Some(ch) => ch,
+        None => load_app_settings(services.config_paths.app_dir())
+            .map(|s| s.update_channel)
+            .unwrap_or_default(),
+    };
+    shell::check_for_updates(&app, resolved_channel, &services.updater_service).await
+}
+
+/// Downloads, cryptographically verifies (Ed25519), and installs an update from GitHub Releases
+/// for the requested channel, emitting live `UpdateProgressEvent` updates, serializing installs,
+/// freezing new mutation admission, and refusing to interrupt active exclusive mutations.
+#[tauri::command]
+#[specta::specta]
+pub async fn install_update(
+    channel: Option<UpdateChannel>,
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<UpdateInstallResult, AppError> {
+    let resolved_channel = match channel {
+        Some(ch) => ch,
+        None => load_app_settings(services.config_paths.app_dir())
+            .map(|s| s.update_channel)
+            .unwrap_or_default(),
+    };
+    let emit_handle = app.clone();
+    let sink: UpdateProgressSink = Arc::new(move |event: UpdateProgressEvent| {
+        let _ = event.emit(&emit_handle);
+    });
+    shell::install_update(&app, resolved_channel, services.as_ref(), Some(sink)).await
+}
+
+/// Gracefully shuts down desktop services and restarts GitQuay after installing an update,
+/// serialized with update installation and freezing new mutation/clone admission before rechecking
+/// the Exit Guard so no active mutation can be interrupted.
+#[tauri::command]
+#[specta::specta]
+pub async fn restart_after_update(
+    app: AppHandle,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<(), AppError> {
+    let _install_guard = services.updater_service.try_lock_install()?;
+    let _admission_freeze = services.pause_mutation_and_clone_admission();
+    let status = services.check_exit_guard().await;
+    shell::ensure_exit_guard_idle(
+        "updater.restart.busy",
+        &status,
+        "Wait for active Git or clone operations to finish before restarting GitQuay.",
+    )?;
+    services.exit_guard.allow_force_exit();
+    services.shutdown().await;
+    app.restart();
 }
 
 #[cfg(test)]

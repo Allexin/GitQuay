@@ -18,7 +18,8 @@ async getAppInfo() : Promise<Result<AppInfo, AppError>> {
 }
 },
 /**
- * Loads persisted application settings (`<AppData>/GitQuay/settings.json`).
+ * Loads persisted application settings (`<AppData>/GitQuay/settings.json`), synchronizing
+ * `tray.autostart` with the real OS autostart state when available.
  */
 async getAppSettings() : Promise<Result<AppSettings, AppError>> {
     try {
@@ -29,7 +30,8 @@ async getAppSettings() : Promise<Result<AppSettings, AppError>> {
 }
 },
 /**
- * Atomically persists application settings (`<AppData>/GitQuay/settings.json`).
+ * Atomically persists application settings (`<AppData>/GitQuay/settings.json`), applying OS
+ * autostart changes via `tauri-plugin-autostart` whenever `tray.autostart` changes.
  */
 async saveAppSettings(settings: AppSettings) : Promise<Result<AppSettings, AppError>> {
     try {
@@ -960,6 +962,89 @@ async resolveMcpUiRequest(request: ResolveMcpUiRequest) : Promise<Result<Resolve
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Queries the real OS autostart registration state via `tauri-plugin-autostart`.
+ */
+async getAutostartEnabled() : Promise<Result<AutostartStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_autostart_enabled") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Enables or disables OS autostart via `tauri-plugin-autostart` and keeps `settings.json`
+ * synchronized with the resulting OS state.
+ */
+async setAutostartEnabled(enabled: boolean) : Promise<Result<AutostartStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_autostart_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Inspects whether GitQuay can exit immediately or has active exclusive project mutations / clones.
+ */
+async getExitGuardStatus() : Promise<Result<ExitGuardStatus, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_exit_guard_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Requests application exit, honoring the Exit Guard unless `force` is explicitly `true`.
+ */
+async requestAppExit(force: boolean) : Promise<Result<RequestExitResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("request_app_exit", { force }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Checks GitHub Releases for a cryptographically signed (Ed25519) update on the requested
+ * channel (or the currently persisted `AppSettings::update_channel` when `channel` is `None`).
+ */
+async checkForUpdates(channel: UpdateChannel | null) : Promise<Result<UpdateCheckResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_for_updates", { channel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Downloads, cryptographically verifies (Ed25519), and installs an update from GitHub Releases
+ * for the requested channel, emitting live `UpdateProgressEvent` updates, serializing installs,
+ * freezing new mutation admission, and refusing to interrupt active exclusive mutations.
+ */
+async installUpdate(channel: UpdateChannel | null) : Promise<Result<UpdateInstallResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("install_update", { channel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Gracefully shuts down desktop services and restarts GitQuay after installing an update,
+ * serialized with update installation and freezing new mutation/clone admission before rechecking
+ * the Exit Guard so no active mutation can be interrupted.
+ */
+async restartAfterUpdate() : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("restart_after_update") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -968,16 +1053,20 @@ async resolveMcpUiRequest(request: ResolveMcpUiRequest) : Promise<Result<Resolve
 
 export const events = __makeEvents__<{
 cloneProgressEvent: CloneProgressEvent,
+exitGuardTriggeredEvent: ExitGuardTriggeredEvent,
 mcpUiCancelledEvent: McpUiCancelledEvent,
 mcpUiRequestEvent: McpUiRequestEvent,
 operationProgressEvent: OperationProgressEvent,
-projectUpdateEvent: ProjectUpdateEvent
+projectUpdateEvent: ProjectUpdateEvent,
+updateProgressEvent: UpdateProgressEvent
 }>({
 cloneProgressEvent: "clone-progress-event",
+exitGuardTriggeredEvent: "exit-guard-triggered-event",
 mcpUiCancelledEvent: "mcp-ui-cancelled-event",
 mcpUiRequestEvent: "mcp-ui-request-event",
 operationProgressEvent: "operation-progress-event",
-projectUpdateEvent: "project-update-event"
+projectUpdateEvent: "project-update-event",
+updateProgressEvent: "update-progress-event"
 })
 
 /** user-defined constants **/
@@ -986,6 +1075,10 @@ projectUpdateEvent: "project-update-event"
 
 /** user-defined types **/
 
+/**
+ * Summary of a single active exclusive mutation blocking immediate application exit.
+ */
+export type ActiveMutationSummary = { projectId: string; operation: MutationOperation }
 /**
  * Request payload for `add_tracker_comment`.
  */
@@ -1057,6 +1150,18 @@ export type ApplyTransactionRequest = { projectId: string; transactionId: string
  * Request payload for `approve_task_tracker_trust`.
  */
 export type ApproveTaskTrackerTrustRequest = { projectId: string; expected: TrackerTrustFingerprint }
+/**
+ * Snapshot of OS autostart state exposed to Settings UI.
+ */
+export type AutostartStatus = {
+/**
+ * Whether GitQuay is currently registered to launch automatically on OS login.
+ */
+enabled: boolean;
+/**
+ * Whether the autostart backend is available on the current runtime.
+ */
+supported: boolean }
 /**
  * Single changed file entry returned by [`diff_with_branch`].
  */
@@ -1614,6 +1719,35 @@ isPrimary: boolean }
  */
 export type ErrorCategory = "GIT_REPO_OWNERSHIP" | "GIT_AUTH_SSH" | "GIT_AUTH_HTTPS" | "GIT_PUSH_REJECTED" | "GIT_COMMAND_FAILED" | "FS_FILE_LOCKED" | "EDITOR_RUNNING" | "TRANSACTION_FAILED" | "NETWORK" | "IO" | "KEYRING" | "PLATFORM" | "CANCELLED" | "INVALID_INPUT" | "INTERNAL"
 /**
+ * Snapshot describing whether GitQuay can exit immediately or has active mutations/clones.
+ */
+export type ExitGuardStatus = {
+/**
+ * `true` when no project has an active exclusive mutation and no clone is running.
+ */
+canExitImmediately: boolean;
+/**
+ * Active per-project exclusive mutations currently running on Mutation Lanes.
+ */
+activeMutations: ActiveMutationSummary[];
+/**
+ * Number of active repository clone operations currently in flight.
+ */
+activeClones: number;
+/**
+ * Human-readable summary when `can_exit_immediately` is `false`.
+ */
+message?: string | null }
+/**
+ * Typed event emitted to the frontend when a window-close or tray-Quit request is intercepted
+ * by the Exit Guard because an exclusive mutation or clone is still running.
+ */
+export type ExitGuardTriggeredEvent = { status: ExitGuardStatus;
+/**
+ * Source of the intercepted exit request (`"window_close"`, `"tray_quit"`, or `"app_exit"`).
+ */
+source: string }
+/**
  * Structured result describing an external in-progress Git operation.
  */
 export type ExternalGitState = { kind: ExternalGitStateKind;
@@ -2089,6 +2223,12 @@ export type MergeToolVerificationStatus =
  */
 "CONFLICT_MARKERS_REMAIN"
 /**
+ * Exclusive mutation operations (`docs/SPECIFICATION.md` §3.2).
+ *
+ * At most one [`MutationOperation`] may execute per project at any time.
+ */
+export type MutationOperation = "pull" | "integrate" | "commit" | "push" | "switch_branch" | "create_branch" | "delete_branch" | "update_favorites" | "transaction" | "reset" | "revert" | "lfs_lock" | "build" | "script"
+/**
  * Warning emitted when a file modified in the branch being integrated has an older commit
  * timestamp than the current branch's latest commit touching that same file.
  */
@@ -2456,6 +2596,14 @@ export type RepoIdentityResponse = { projectId: string; userName?: string | null
  * Outcome returned by [`update_repo_remote_url`].
  */
 export type RepoRemoteUrlResponse = { projectId: string; remoteName: string; remoteUrl: string }
+/**
+ * Result of calling the `request_app_exit` IPC command.
+ */
+export type RequestExitResult = {
+/**
+ * `true` if exit was permitted and initiated; `false` if blocked by active mutations.
+ */
+exiting: boolean; status: ExitGuardStatus }
 /**
  * Request payload for Safe Reset to Commit (`git reset --mixed <commit>`).
  */
@@ -3005,6 +3153,26 @@ export type UiLayout = "classic" | "modern"
  * Release update channel (`docs/SPECIFICATION.md` §2.5).
  */
 export type UpdateChannel = "stable" | "qa"
+/**
+ * Result of checking GitHub Releases for a signed update on a target channel.
+ */
+export type UpdateCheckResult = { channel: UpdateChannel; endpoint: string; currentVersion: string; updateAvailable: boolean; version?: string | null; pubDate?: string | null; releaseNotes?: string | null;
+/**
+ * Cryptographic signature policy enforced before installation (not yet verified until download).
+ */
+signaturePolicy: string }
+/**
+ * Result returned when an update bundle has been verified (Ed25519) and installed.
+ */
+export type UpdateInstallResult = { channel: UpdateChannel; installedVersion: string; requiresRestart: boolean; signatureVerifiedBy: string }
+/**
+ * Real-time progress event emitted during `install_update`.
+ */
+export type UpdateProgressEvent = { channel: UpdateChannel; version: string; stage: UpdateProgressStage; downloadedBytes: number; totalBytes?: number | null; percent?: number | null; message?: string | null }
+/**
+ * Lifecycle stage of an in-progress update download & installation.
+ */
+export type UpdateProgressStage = "CHECKING" | "DOWNLOADING" | "VERIFYING" | "INSTALLING" | "READY_TO_RESTART" | "FAILED"
 /**
  * Request payload for updating repo-local `user.email` (and optionally `user.name`).
  */

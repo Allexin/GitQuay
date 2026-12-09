@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::{broadcast, RwLock};
@@ -229,6 +230,13 @@ impl ProjectActor {
     /// - Validates poller configuration before starting tasks, and tears down any already-started
     ///   task if a later startup step fails so no background task or OS watcher is leaked.
     pub async fn start(config: ProjectActorConfig) -> Result<Self, AppError> {
+        Self::start_with_pause_counter(config, Arc::new(AtomicUsize::new(0))).await
+    }
+
+    pub(crate) async fn start_with_pause_counter(
+        config: ProjectActorConfig,
+        mutations_paused: Arc<AtomicUsize>,
+    ) -> Result<Self, AppError> {
         // Check for an active Tokio runtime BEFORE invoking Git subprocesses or spawning tasks.
         let _rt = tokio::runtime::Handle::try_current().map_err(|_| {
             AppError::platform(
@@ -257,7 +265,12 @@ impl ProjectActor {
             None => resolve_git_dirs(&config.git_runner, &repo_path, None).await?,
         };
 
-        let core = ProjectActorCore::new(config.project_id, repo_path, git_dirs);
+        let core = ProjectActorCore::with_mutations_paused(
+            config.project_id,
+            repo_path,
+            git_dirs,
+            mutations_paused,
+        );
 
         let watcher = if config.watcher.enabled {
             Some(ProjectFsWatcher::spawn(Arc::clone(&core), config.watcher)?)
@@ -338,6 +351,8 @@ enum ProjectSlot {
     },
     Closing {
         worktree_key: String,
+        /// Retained so exit-guard checks still see in-flight mutations draining during close.
+        handle: ProjectHandle,
         /// Sticky completion signal: resolves immediately even if awaited after signalling.
         done: CancellationToken,
     },
@@ -418,6 +433,25 @@ fn canonical_path_key(path: &Path) -> String {
     normalize_project_path_key(&resolved.to_string_lossy())
 }
 
+/// Snapshot of an open project currently executing an exclusive mutation on its Mutation Lane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveProjectMutation {
+    pub project_id: String,
+    pub operation: MutationOperation,
+}
+
+/// RAII guard that pauses admission of new exclusive mutations across all projects managed
+/// by a [`ProjectManager`] until dropped.
+pub struct MutationAdmissionGuard {
+    mutations_paused: Arc<AtomicUsize>,
+}
+
+impl Drop for MutationAdmissionGuard {
+    fn drop(&mut self) {
+        self.mutations_paused.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Manages all currently opened isolated project actors without global mutable state.
 ///
 /// Dropping a [`ProjectManager`] drops all owned [`ProjectActor`]s, immediately signalling
@@ -425,12 +459,27 @@ fn canonical_path_key(path: &Path) -> String {
 #[derive(Default)]
 pub struct ProjectManager {
     slots: Arc<RwLock<HashMap<String, ProjectSlot>>>,
+    mutations_paused: Arc<AtomicUsize>,
 }
 
 impl ProjectManager {
     /// Creates an empty [`ProjectManager`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Pauses admission of any new exclusive mutations across all open projects until the
+    /// returned RAII guard is dropped (used during signed update install & app restart).
+    pub fn pause_mutation_admission(&self) -> MutationAdmissionGuard {
+        self.mutations_paused.fetch_add(1, Ordering::SeqCst);
+        MutationAdmissionGuard {
+            mutations_paused: Arc::clone(&self.mutations_paused),
+        }
+    }
+
+    /// Returns `true` if new mutation admission is currently paused for application maintenance.
+    pub fn is_mutation_admission_paused(&self) -> bool {
+        self.mutations_paused.load(Ordering::SeqCst) > 0
     }
 
     /// Opens a project actor and registers it under `config.project_id`.
@@ -515,7 +564,9 @@ impl ProjectManager {
             committed: false,
         };
 
-        let actor = ProjectActor::start(config).await?;
+        let actor =
+            ProjectActor::start_with_pause_counter(config, Arc::clone(&self.mutations_paused))
+                .await?;
         let handle = actor.handle();
 
         {
@@ -568,6 +619,46 @@ impl ProjectManager {
         ids
     }
 
+    /// Returns a sorted snapshot of all open projects currently running an exclusive mutation.
+    pub async fn active_mutations(&self) -> Vec<ActiveProjectMutation> {
+        let slots = self.slots.read().await;
+        Self::collect_active_mutations(&slots)
+    }
+
+    /// Best-effort non-blocking snapshot of open projects currently running an exclusive mutation.
+    ///
+    /// Returns `None` only if the slot map is momentarily write-locked during open/close.
+    pub fn try_active_mutations(&self) -> Option<Vec<ActiveProjectMutation>> {
+        let slots = self.slots.try_read().ok()?;
+        Some(Self::collect_active_mutations(&slots))
+    }
+
+    fn collect_active_mutations(
+        slots: &HashMap<String, ProjectSlot>,
+    ) -> Vec<ActiveProjectMutation> {
+        let mut active = Vec::new();
+        for (id, slot) in slots {
+            let handle = match slot {
+                ProjectSlot::Open { actor, .. } => Some(actor.handle()),
+                ProjectSlot::Closing { handle, .. } => Some(handle.clone()),
+                ProjectSlot::Opening { .. } => None,
+            };
+            if let Some(handle) = handle {
+                if handle.is_mutation_active() {
+                    let operation = handle
+                        .active_mutation()
+                        .unwrap_or(MutationOperation::Transaction);
+                    active.push(ActiveProjectMutation {
+                        project_id: id.clone(),
+                        operation,
+                    });
+                }
+            }
+        }
+        active.sort_by(|a, b| a.project_id.cmp(&b.project_id));
+        active
+    }
+
     /// Closes an open project, keeping its slot reserved while both lanes, watcher, and poller
     /// drain completely so no concurrent reopen can race with an in-flight mutation.
     ///
@@ -588,13 +679,18 @@ impl ProjectManager {
                     return true;
                 }
                 ProjectSlot::Opening { .. } => return false,
-                ProjectSlot::Open { .. } => {
-                    let worktree_key = slot.worktree_key().to_string();
+                ProjectSlot::Open {
+                    actor,
+                    worktree_key,
+                } => {
+                    let worktree_key = worktree_key.clone();
+                    let closing_handle = actor.handle();
                     let done = CancellationToken::new();
                     let prev = std::mem::replace(
                         slot,
                         ProjectSlot::Closing {
                             worktree_key,
+                            handle: closing_handle,
                             done: done.clone(),
                         },
                     );

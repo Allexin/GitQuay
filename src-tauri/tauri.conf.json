@@ -12,11 +12,13 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "GitQuay",
         "width": 1280,
         "height": 800,
         "minWidth": 960,
-        "minHeight": 640
+        "minHeight": 640,
+        "visible": false
       }
     ],
     "security": {
@@ -26,6 +28,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "resources": {
       "../providers/jira.js": "providers/jira.js"
     },
@@ -35,6 +38,31 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "git",
+          "git-lfs"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "git",
+          "git-lfs"
+        ]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IEdpdFF1YXkgdXBkYXRlciBwdWJsaWMga2V5IChyZXBsYWNlIHdpdGggcHJvZHVjdGlvbiBrZXkgYmVmb3JlIHJlbGVhc2UpClJXUWY2TFJDR0E5aTUzbWxZZWNPNEl6VDUxVEdQcHZXdWNOU0NoMUNCTTBRVGFMbjczWTdHRk8zCg==",
+      "endpoints": [
+        "https://github.com/Allexin/GitQuay/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

@@ -16,7 +16,7 @@ use std::fs;
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -387,10 +387,22 @@ struct CloneRegistryState {
     reserved_destinations: HashSet<String>,
 }
 
+/// RAII guard that pauses admission of new clone operations until dropped.
+pub struct CloneAdmissionGuard {
+    paused: Arc<AtomicUsize>,
+}
+
+impl Drop for CloneAdmissionGuard {
+    fn drop(&mut self) {
+        self.paused.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Coordinates cancellation tokens and destination reservations for all in-flight clone operations.
 #[derive(Debug, Default)]
 pub struct CloneManager {
     state: Mutex<CloneRegistryState>,
+    admission_paused: Arc<AtomicUsize>,
 }
 
 impl CloneManager {
@@ -398,7 +410,22 @@ impl CloneManager {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(CloneRegistryState::default()),
+            admission_paused: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Pauses admission of new clone operations until the returned RAII guard is dropped
+    /// (used during signed update install & app restart).
+    pub fn pause_admission(&self) -> CloneAdmissionGuard {
+        self.admission_paused.fetch_add(1, Ordering::SeqCst);
+        CloneAdmissionGuard {
+            paused: Arc::clone(&self.admission_paused),
+        }
+    }
+
+    /// Returns `true` if new clone admission is currently paused for application maintenance.
+    pub fn is_admission_paused(&self) -> bool {
+        self.admission_paused.load(Ordering::SeqCst) > 0
     }
 
     /// Atomically reserves both `clone_id` and normalized `destination_dir` for an in-flight
@@ -428,6 +455,17 @@ impl CloneManager {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.admission_paused.load(Ordering::SeqCst) > 0 {
+                return Err(AppError::new(
+                    ErrorCategory::InvalidInput,
+                    "clone.updating",
+                    "Application Update In Progress",
+                    "Cannot start a repository clone while GitQuay is installing an update or restarting.",
+                    TechnicalDetails::default(),
+                    vec![RecoveryAction::Retry],
+                    true,
+                ));
+            }
             if guard.active.contains_key(&clone_id) {
                 return Err(AppError::invalid_input(
                     "clone.duplicate_id",

@@ -936,6 +936,37 @@ export interface Messages {
   settingsMcpCommentPolicyLabel: string;
   settingsMcpPolicyConfirm: string;
   settingsMcpPolicyAuto: string;
+  // Shell: Autostart, Exit Guard & GitHub Releases Updater
+  settingsAutostartSyncing: string;
+  settingsAutostartEnabledBadge: string;
+  settingsAutostartDisabledBadge: string;
+  settingsUpdaterEndpointLabel: string;
+  settingsUpdaterCheckBtn: string;
+  settingsUpdaterChecking: string;
+  settingsUpdaterUpToDate: string;
+  settingsUpdaterAvailableTitle: string;
+  settingsUpdaterPublishedLabel: string;
+  settingsUpdaterReleaseNotesTitle: string;
+  settingsUpdaterSignaturePolicyBadge: string;
+  settingsUpdaterSignatureVerifiedBadge: string;
+  settingsUpdaterInstallBtn: string;
+  settingsUpdaterInstalling: string;
+  settingsUpdaterStageDownloading: string;
+  settingsUpdaterStageDownloadingBytes: string;
+  settingsUpdaterStageVerifying: string;
+  settingsUpdaterStageInstalling: string;
+  settingsUpdaterReadyTitle: string;
+  settingsUpdaterReadyDescription: string;
+  settingsUpdaterRestartBtn: string;
+  settingsUpdaterRestarting: string;
+  settingsUpdaterDesktopOnlyHint: string;
+  exitGuardTitle: string;
+  exitGuardDescription: string;
+  exitGuardActiveMutationsTitle: string;
+  exitGuardActiveClonesSummary: string;
+  exitGuardKeepRunningBtn: string;
+  exitGuardQuitAnywayBtn: string;
+  exitGuardQuittingBtn: string;
 }
 
 export const MESSAGES: Record<Locale, Messages> = {
@@ -1780,7 +1811,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       "Release standard Git LFS locks when tracked files are reverted.",
     settingsTraySection: "System Tray & Startup",
     settingsMinimizeToTrayLabel: "Minimize to system tray",
-    settingsMinimizeToTrayHint: "Keep GitQuay running in the system tray when closing the window.",
+    settingsMinimizeToTrayHint: "Keep GitQuay running in the system tray when closing or minimizing the window.",
     settingsStartMinimizedLabel: "Start minimized",
     settingsStartMinimizedHint: "Start GitQuay minimized to the tray on launch.",
     settingsAutostartLabel: "Launch on system startup",
@@ -1938,6 +1969,39 @@ export const MESSAGES: Record<Locale, Messages> = {
     settingsMcpCommentPolicyLabel: "Task Comments (add_task_comment)",
     settingsMcpPolicyConfirm: "Always confirm in GitQuay (Recommended)",
     settingsMcpPolicyAuto: "Auto-approve without prompt",
+    settingsAutostartSyncing: "Checking OS startup status...",
+    settingsAutostartEnabledBadge: "OS Enabled",
+    settingsAutostartDisabledBadge: "OS Disabled",
+    settingsUpdaterEndpointLabel: "Manifest Endpoint",
+    settingsUpdaterCheckBtn: "Check for Updates",
+    settingsUpdaterChecking: "Checking GitHub Releases...",
+    settingsUpdaterUpToDate: "GitQuay v{version} is up to date on the {channel} channel.",
+    settingsUpdaterAvailableTitle: "Update Available: v{version}",
+    settingsUpdaterPublishedLabel: "Published",
+    settingsUpdaterReleaseNotesTitle: "Release Notes",
+    settingsUpdaterSignaturePolicyBadge: "Requires {algorithm} signature",
+    settingsUpdaterSignatureVerifiedBadge: "Signature verified ({algorithm})",
+    settingsUpdaterInstallBtn: "Download & Install Update",
+    settingsUpdaterInstalling: "Installing update...",
+    settingsUpdaterStageDownloading: "Downloading update ({percent}%)...",
+    settingsUpdaterStageDownloadingBytes: "Downloading update...",
+    settingsUpdaterStageVerifying: "Verifying Ed25519 signature...",
+    settingsUpdaterStageInstalling: "Applying verified update...",
+    settingsUpdaterReadyTitle: "Update v{version} Ready",
+    settingsUpdaterReadyDescription:
+      "The update was cryptographically verified and installed. Restart GitQuay to finish applying it.",
+    settingsUpdaterRestartBtn: "Restart GitQuay",
+    settingsUpdaterRestarting: "Restarting...",
+    settingsUpdaterDesktopOnlyHint:
+      "Signed GitHub Releases updates are available in the Tauri desktop app.",
+    exitGuardTitle: "Active Operations In Progress",
+    exitGuardDescription:
+      "Closing GitQuay now may interrupt an in-progress Git or repository operation. Keep GitQuay running until it finishes to avoid leaving work interrupted.",
+    exitGuardActiveMutationsTitle: "Active Repository Operations",
+    exitGuardActiveClonesSummary: "{count} active repository clone(s) in progress",
+    exitGuardKeepRunningBtn: "Keep Running",
+    exitGuardQuitAnywayBtn: "Quit Anyway",
+    exitGuardQuittingBtn: "Quitting...",
   },
   ru: {
     appName: "GitQuay",
@@ -2787,7 +2851,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       "Автоматически освобождать стандартные блокировки Git LFS при откате файлов.",
     settingsTraySection: "Системный трей и автозапуск",
     settingsMinimizeToTrayLabel: "Сворачивать в системный трей",
-    settingsMinimizeToTrayHint: "Оставлять GitQuay в системном трее при закрытии окна.",
+    settingsMinimizeToTrayHint: "Оставлять GitQuay в системном трее при закрытии или сворачивании окна.",
     settingsStartMinimizedLabel: "Запускать свёрнутым",
     settingsStartMinimizedHint: "Запускать GitQuay сразу свёрнутым в трей.",
     settingsAutostartLabel: "Запускать при входе в систему",
@@ -2945,5 +3009,38 @@ export const MESSAGES: Record<Locale, Messages> = {
     settingsMcpCommentPolicyLabel: "Комментарии к задачам (add_task_comment)",
     settingsMcpPolicyConfirm: "Всегда подтверждать в GitQuay (рекомендуется)",
     settingsMcpPolicyAuto: "Одобрять автоматически без запроса",
+    settingsAutostartSyncing: "Проверка статуса автозапуска ОС...",
+    settingsAutostartEnabledBadge: "Включено в ОС",
+    settingsAutostartDisabledBadge: "Отключено в ОС",
+    settingsUpdaterEndpointLabel: "URL манифеста",
+    settingsUpdaterCheckBtn: "Проверить обновления",
+    settingsUpdaterChecking: "Проверка GitHub Releases...",
+    settingsUpdaterUpToDate: "GitQuay v{version} актуален для канала {channel}.",
+    settingsUpdaterAvailableTitle: "Доступно обновление: v{version}",
+    settingsUpdaterPublishedLabel: "Опубликовано",
+    settingsUpdaterReleaseNotesTitle: "Что нового",
+    settingsUpdaterSignaturePolicyBadge: "Требуется подпись {algorithm}",
+    settingsUpdaterSignatureVerifiedBadge: "Подпись проверена ({algorithm})",
+    settingsUpdaterInstallBtn: "Скачать и установить обновление",
+    settingsUpdaterInstalling: "Установка обновления...",
+    settingsUpdaterStageDownloading: "Загрузка обновления ({percent}%)...",
+    settingsUpdaterStageDownloadingBytes: "Загрузка обновления...",
+    settingsUpdaterStageVerifying: "Проверка подписи Ed25519...",
+    settingsUpdaterStageInstalling: "Применение проверенного обновления...",
+    settingsUpdaterReadyTitle: "Обновление v{version} установлено",
+    settingsUpdaterReadyDescription:
+      "Обновление прошло криптографическую проверку и установлено. Перезапустите GitQuay для завершения.",
+    settingsUpdaterRestartBtn: "Перезапустить GitQuay",
+    settingsUpdaterRestarting: "Перезапуск...",
+    settingsUpdaterDesktopOnlyHint:
+      "Подписанные обновления GitHub Releases доступны в настольном приложении Tauri.",
+    exitGuardTitle: "Выполняются активные операции",
+    exitGuardDescription:
+      "Закрытие GitQuay сейчас может прервать выполняющуюся операцию Git или репозитория. Рекомендуется дождаться её завершения.",
+    exitGuardActiveMutationsTitle: "Активные операции репозитория",
+    exitGuardActiveClonesSummary: "Активных клонирований репозиториев: {count}",
+    exitGuardKeepRunningBtn: "Продолжить работу",
+    exitGuardQuitAnywayBtn: "Выйти всё равно",
+    exitGuardQuittingBtn: "Выход...",
   },
 };

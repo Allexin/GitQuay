@@ -2,6 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commands,
+  events,
   type BranchNamingRulesResponse,
   type McpTaskActionPolicy,
   type RepoConfigSource,
@@ -12,6 +13,9 @@ import {
   type TrackerTrustFingerprint,
   type UiLayout,
   type UpdateChannel,
+  type UpdateCheckResult,
+  type UpdateInstallResult,
+  type UpdateProgressEvent,
 } from "../bindings";
 import { useI18n, type Locale, type Messages } from "../i18n";
 import { copyTextToClipboard } from "../lib/diagnostics";
@@ -19,6 +23,11 @@ import { normalizeIpcError } from "../lib/errors";
 import { useWorkspace } from "../store/workspaceStore";
 
 export type SettingsTabId = "general" | "git-tools" | "task-tracker" | "updates";
+
+const UPDATER_ENDPOINTS: Record<UpdateChannel, string> = {
+  stable: "https://github.com/Allexin/GitQuay/releases/latest/download/latest.json",
+  qa: "https://github.com/Allexin/GitQuay/releases/download/qa/latest.json",
+};
 
 function resolveTabForSection(section: string | null): SettingsTabId {
   if (!section) return "general";
@@ -233,6 +242,19 @@ export function SettingsView() {
   const [sshHostFeedback, setSshHostFeedback] = useState<string | null>(null);
   const [copiedKeyName, setCopiedKeyName] = useState<string | null>(null);
 
+  // OS Autostart live status
+  const [osAutostartEnabled, setOsAutostartEnabled] = useState<boolean | null>(null);
+  const [autostartSyncing, setAutostartSyncing] = useState(false);
+
+  // Signed GitHub Releases Updater state (Stable / QA channels)
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateInstallResult, setUpdateInstallResult] = useState<UpdateInstallResult | null>(null);
+  const [updateRestarting, setUpdateRestarting] = useState(false);
+  const updaterReqSeqRef = useRef(0);
+
   // Task Tracker repo config & per-repo user settings (state.json + OS Keyring),
   // strictly scoped to the originating project so switching projects mid-save can never leak drafts.
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
@@ -305,6 +327,58 @@ export function SettingsView() {
       void loadSshKeys();
     }
   }, [activeTab, loadSshKeys, settingsSection]);
+
+  // Query real OS autostart registration state when viewing General settings on desktop.
+  useEffect(() => {
+    if (!isTauri() || activeTab !== "general") {
+      return;
+    }
+    let active = true;
+    setAutostartSyncing(true);
+    void commands
+      .getAutostartEnabled()
+      .then((res) => {
+        if (!active) return;
+        if (res.status === "ok" && res.data && typeof res.data.enabled === "boolean") {
+          setOsAutostartEnabled(res.data.enabled);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) {
+          setAutostartSyncing(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
+
+  // Listen for signed updater download/verification/install progress events.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void events.updateProgressEvent
+      .listen((event) => {
+        if (!active) return;
+        setUpdateProgress(event.payload);
+      })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, []);
 
   const loadRepoTrackerConfig = useCallback(
     async (originProjectId: string) => {
@@ -574,11 +648,93 @@ export function SettingsView() {
     }
   };
 
+  const updateOperationActive = updateChecking || updateInstalling || updateRestarting;
+
   const handleSelectUpdateChannel = async (channel: UpdateChannel) => {
+    if (updateOperationActive) return;
+    updaterReqSeqRef.current += 1;
+    setUpdateCheckResult(null);
+    setUpdateProgress(null);
+    setUpdateInstallResult(null);
     await applySettingUpdate((curr) => ({
       ...curr,
       updateChannel: channel,
     }));
+  };
+
+  const handleCheckForUpdates = async () => {
+    if (!isTauri() || updateChecking || updateInstalling || updateRestarting) return;
+    const targetChannel = settings.updateChannel ?? "stable";
+    const seq = ++updaterReqSeqRef.current;
+    setUpdateChecking(true);
+    setUpdateCheckResult(null);
+    setUpdateInstallResult(null);
+    setUpdateProgress(null);
+    try {
+      const res = await commands.checkForUpdates(targetChannel);
+      if (updaterReqSeqRef.current !== seq) return;
+      if (res.status === "ok") {
+        setUpdateCheckResult(res.data);
+      } else {
+        const normalized = normalizeIpcError(res.error, "updater.check", "check_for_updates");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      }
+    } catch (err: unknown) {
+      if (updaterReqSeqRef.current !== seq) return;
+      const normalized = normalizeIpcError(err, "updater.check", "check_for_updates");
+      pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+    } finally {
+      if (updaterReqSeqRef.current === seq) {
+        setUpdateChecking(false);
+      }
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!isTauri() || updateChecking || updateInstalling || updateRestarting) return;
+    const targetChannel = updateCheckResult?.channel ?? settings.updateChannel ?? "stable";
+    const seq = ++updaterReqSeqRef.current;
+    setUpdateInstalling(true);
+    setUpdateInstallResult(null);
+    try {
+      const res = await commands.installUpdate(targetChannel);
+      if (updaterReqSeqRef.current !== seq) return;
+      if (res.status === "ok") {
+        setUpdateInstallResult(res.data);
+      } else {
+        const normalized = normalizeIpcError(res.error, "updater.install", "install_update");
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      }
+    } catch (err: unknown) {
+      if (updaterReqSeqRef.current !== seq) return;
+      const normalized = normalizeIpcError(err, "updater.install", "install_update");
+      pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+    } finally {
+      if (updaterReqSeqRef.current === seq) {
+        setUpdateInstalling(false);
+      }
+    }
+  };
+
+  const handleRestartAfterUpdate = async () => {
+    if (!isTauri() || updateRestarting) return;
+    setUpdateRestarting(true);
+    try {
+      const res = await commands.restartAfterUpdate();
+      if (res.status === "error") {
+        const normalized = normalizeIpcError(
+          res.error,
+          "updater.restart",
+          "restart_after_update",
+        );
+        pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+        setUpdateRestarting(false);
+      }
+    } catch (err: unknown) {
+      const normalized = normalizeIpcError(err, "updater.restart", "restart_after_update");
+      pushError(normalized.error, { isFallback: normalized.isFallback, projectId: null });
+      setUpdateRestarting(false);
+    }
   };
 
   const handleGenerateKey = async () => {
@@ -1044,22 +1200,57 @@ export function SettingsView() {
               <input
                 type="checkbox"
                 data-testid="settings-tray-autostart"
-                checked={currentTray.autostart}
+                checked={osAutostartEnabled ?? currentTray.autostart}
                 onChange={(e) => {
                   const checked = e.target.checked;
-                  void applySettingUpdate((curr) => ({
-                    ...curr,
-                    tray: {
-                      minimizeToTray: curr.tray?.minimizeToTray ?? false,
-                      startMinimized: curr.tray?.startMinimized ?? false,
-                      autostart: checked,
-                    },
-                  }));
+                  void (async () => {
+                    setSaving(true);
+                    try {
+                      const ok = await updateSettings((curr) => ({
+                        ...curr,
+                        tray: {
+                          minimizeToTray: curr.tray?.minimizeToTray ?? false,
+                          startMinimized: curr.tray?.startMinimized ?? false,
+                          autostart: checked,
+                        },
+                      }));
+                      if (ok) {
+                        if (osAutostartEnabled !== null) {
+                          setOsAutostartEnabled(checked);
+                        }
+                        flashSavedToast();
+                      }
+                    } finally {
+                      setSaving(false);
+                    }
+                  })();
                 }}
                 className="mt-0.5"
               />
               <span>
-                <span className="block font-medium">{t.settingsAutostartLabel}</span>
+                <span className="flex flex-wrap items-center gap-2 font-medium">
+                  <span>{t.settingsAutostartLabel}</span>
+                  {autostartSyncing ? (
+                    <span className="rounded-full bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)]">
+                      {t.settingsAutostartSyncing}
+                    </span>
+                  ) : (
+                    osAutostartEnabled !== null && (
+                      <span
+                        data-testid="settings-autostart-os-badge"
+                        className={
+                          osAutostartEnabled
+                            ? "rounded-full bg-[var(--gq-success-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--gq-success)]"
+                            : "rounded-full bg-[var(--gq-surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-text-muted)]"
+                        }
+                      >
+                        {osAutostartEnabled
+                          ? t.settingsAutostartEnabledBadge
+                          : t.settingsAutostartDisabledBadge}
+                      </span>
+                    )
+                  )}
+                </span>
                 <span className="block text-[var(--gq-text-muted)]">
                   {t.settingsAutostartHint}
                 </span>
@@ -1931,7 +2122,9 @@ export function SettingsView() {
                   <label
                     key={ch.id}
                     data-testid={`settings-channel-${ch.id}`}
-                    className={`flex items-start gap-2.5 rounded-xl border p-4 text-xs cursor-pointer ${
+                    className={`flex items-start gap-2.5 rounded-xl border p-4 text-xs ${
+                      updateOperationActive ? "opacity-60 cursor-not-allowed" : "cursor-pointer"
+                    } ${
                       selected
                         ? "border-[var(--gq-accent)] bg-[var(--gq-accent-soft)]/50"
                         : "border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)]"
@@ -1941,6 +2134,7 @@ export function SettingsView() {
                       type="radio"
                       name="update-channel"
                       checked={selected}
+                      disabled={updateOperationActive}
                       onChange={() => void handleSelectUpdateChannel(ch.id)}
                       className="mt-0.5"
                     />
@@ -1954,6 +2148,173 @@ export function SettingsView() {
                 );
               })}
             </div>
+
+            <div className="rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[var(--gq-text-subtle)]">{t.settingsUpdaterEndpointLabel}</span>
+              <code
+                data-testid="settings-updater-endpoint"
+                className="font-mono text-[var(--gq-text-muted)] break-all"
+              >
+                {UPDATER_ENDPOINTS[currentChannel]}
+              </code>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                data-testid="settings-updater-check-btn"
+                disabled={!isDesktopRuntime || updateChecking || updateInstalling}
+                onClick={() => void handleCheckForUpdates()}
+                className="rounded-lg bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 cursor-pointer"
+              >
+                {updateChecking ? t.settingsUpdaterChecking : t.settingsUpdaterCheckBtn}
+              </button>
+              {!isDesktopRuntime && (
+                <span className="text-xs text-[var(--gq-text-muted)]">
+                  {t.settingsUpdaterDesktopOnlyHint}
+                </span>
+              )}
+            </div>
+
+            {updateCheckResult && !updateCheckResult.updateAvailable && !updateInstallResult && (
+              <div
+                role="status"
+                data-testid="settings-updater-up-to-date"
+                className="rounded-lg border border-emerald-500/30 bg-[var(--gq-success-soft)] px-3.5 py-2.5 text-xs text-[var(--gq-success)]"
+              >
+                {t.settingsUpdaterUpToDate
+                  .replace("{version}", updateCheckResult.currentVersion)
+                  .replace(
+                    "{channel}",
+                    updateCheckResult.channel === "qa"
+                      ? t.settingsChannelQaTitle
+                      : t.settingsChannelStableTitle,
+                  )}
+              </div>
+            )}
+
+            {updateCheckResult && updateCheckResult.updateAvailable && !updateInstallResult && (
+              <div
+                data-testid="settings-updater-available"
+                className="rounded-xl border border-[var(--gq-accent)]/50 bg-[var(--gq-accent-soft)]/30 p-4 space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-semibold text-[var(--gq-text)]">
+                    {t.settingsUpdaterAvailableTitle.replace(
+                      "{version}",
+                      updateCheckResult.version ?? "",
+                    )}
+                  </h4>
+                  <span
+                    data-testid="settings-updater-signature-policy-badge"
+                    className="rounded-full bg-[var(--gq-surface-subtle)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--gq-text-muted)]"
+                  >
+                    {t.settingsUpdaterSignaturePolicyBadge.replace(
+                      "{algorithm}",
+                      updateCheckResult.signaturePolicy,
+                    )}
+                  </span>
+                </div>
+
+                {updateCheckResult.pubDate && (
+                  <p className="text-[11px] text-[var(--gq-text-muted)]">
+                    {t.settingsUpdaterPublishedLabel}:{" "}
+                    <span className="font-mono">{updateCheckResult.pubDate}</span>
+                  </p>
+                )}
+
+                {updateCheckResult.releaseNotes && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-semibold text-[var(--gq-text-subtle)]">
+                      {t.settingsUpdaterReleaseNotesTitle}
+                    </p>
+                    <pre
+                      data-testid="settings-updater-release-notes"
+                      className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface)] p-3 font-sans text-xs text-[var(--gq-text)]"
+                    >
+                      {updateCheckResult.releaseNotes}
+                    </pre>
+                  </div>
+                )}
+
+                {updateInstalling && updateProgress && (
+                  <div
+                    data-testid="settings-updater-progress"
+                    className="space-y-1.5 pt-1"
+                  >
+                    <div className="flex items-center justify-between text-[11px] text-[var(--gq-text-muted)]">
+                      <span>
+                        {updateProgress.stage === "VERIFYING"
+                          ? t.settingsUpdaterStageVerifying
+                          : updateProgress.stage === "INSTALLING"
+                            ? t.settingsUpdaterStageInstalling
+                            : updateProgress.percent != null
+                              ? t.settingsUpdaterStageDownloading.replace(
+                                  "{percent}",
+                                  String(updateProgress.percent),
+                                )
+                              : t.settingsUpdaterStageDownloadingBytes}
+                      </span>
+                      {updateProgress.percent != null && (
+                        <span className="font-mono">{updateProgress.percent}%</span>
+                      )}
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--gq-surface-subtle)]">
+                      <div
+                        className="h-full bg-[var(--gq-accent)] transition-all"
+                        style={{ width: `${updateProgress.percent ?? 15}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="settings-updater-install-btn"
+                  disabled={updateOperationActive}
+                  onClick={() => void handleInstallUpdate()}
+                  className="rounded-lg bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 cursor-pointer"
+                >
+                  {updateInstalling ? t.settingsUpdaterInstalling : t.settingsUpdaterInstallBtn}
+                </button>
+              </div>
+            )}
+
+            {updateInstallResult && (
+              <div
+                role="status"
+                data-testid="settings-updater-ready"
+                className="rounded-xl border border-emerald-500/40 bg-[var(--gq-success-soft)] p-4 space-y-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-[var(--gq-success)]">
+                    {t.settingsUpdaterReadyTitle.replace(
+                      "{version}",
+                      updateInstallResult.installedVersion,
+                    )}
+                  </p>
+                  <span
+                    data-testid="settings-updater-signature-verified-badge"
+                    className="rounded-full bg-[var(--gq-surface)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--gq-success)]"
+                  >
+                    {t.settingsUpdaterSignatureVerifiedBadge.replace(
+                      "{algorithm}",
+                      updateInstallResult.signatureVerifiedBy,
+                    )}
+                  </span>
+                </div>
+                <p className="text-[var(--gq-text)]">{t.settingsUpdaterReadyDescription}</p>
+                <button
+                  type="button"
+                  data-testid="settings-updater-restart-btn"
+                  disabled={updateRestarting}
+                  onClick={() => void handleRestartAfterUpdate()}
+                  className="rounded-lg bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 cursor-pointer"
+                >
+                  {updateRestarting ? t.settingsUpdaterRestarting : t.settingsUpdaterRestartBtn}
+                </button>
+              </div>
+            )}
 
             <p className="text-[11px] text-[var(--gq-text-subtle)]">
               {t.settingsUpdatesSignatureNote}

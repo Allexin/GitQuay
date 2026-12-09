@@ -7,6 +7,7 @@ use tauri_specta::{collect_commands, collect_events, Builder};
 
 use crate::commands;
 use crate::mcp::{McpUiCancelledEvent, McpUiRequestEvent};
+use crate::shell::{ExitGuardTriggeredEvent, UpdateProgressEvent};
 use crate::workflows::{CloneProgressEvent, OperationProgressEvent, ProjectUpdateEvent};
 
 /// Builds the configured `tauri-specta` builder with all registered IPC commands and events.
@@ -96,13 +97,22 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::run_tracker_action,
             commands::list_pending_mcp_ui_requests,
             commands::resolve_mcp_ui_request,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled,
+            commands::get_exit_guard_status,
+            commands::request_app_exit,
+            commands::check_for_updates,
+            commands::install_update,
+            commands::restart_after_update,
         ])
         .events(collect_events![
             CloneProgressEvent,
             OperationProgressEvent,
             ProjectUpdateEvent,
             McpUiRequestEvent,
-            McpUiCancelledEvent
+            McpUiCancelledEvent,
+            ExitGuardTriggeredEvent,
+            UpdateProgressEvent
         ])
 }
 
@@ -238,6 +248,24 @@ mod tests {
             "runTrackerAction",
             "listPendingMcpUiRequests",
             "resolveMcpUiRequest",
+            "getAutostartEnabled",
+            "setAutostartEnabled",
+            "getExitGuardStatus",
+            "requestAppExit",
+            "checkForUpdates",
+            "installUpdate",
+            "restartAfterUpdate",
+            "exitGuardTriggeredEvent",
+            "updateProgressEvent",
+            "AutostartStatus",
+            "ExitGuardStatus",
+            "ActiveMutationSummary",
+            "ExitGuardTriggeredEvent",
+            "RequestExitResult",
+            "UpdateCheckResult",
+            "UpdateInstallResult",
+            "UpdateProgressEvent",
+            "UpdateProgressStage",
             "mcpUiRequestEvent",
             "mcpUiCancelledEvent",
             "McpSettings",

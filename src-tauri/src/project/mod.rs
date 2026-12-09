@@ -12,7 +12,10 @@ mod tests;
 
 pub use actor::{MutationContentionPolicy, ProjectActorCore, PROJECT_EVENT_CHANNEL_CAPACITY};
 pub use events::{BackgroundOperation, MutationOperation, ProjectEvent};
-pub use manager::{ProjectActor, ProjectActorConfig, ProjectHandle, ProjectManager};
+pub use manager::{
+    ActiveProjectMutation, MutationAdmissionGuard, ProjectActor, ProjectActorConfig, ProjectHandle,
+    ProjectManager,
+};
 pub use poller::{
     diff_remote_refs, parse_fetch_refspec, parse_ls_remote_output, poll_remote_once,
     validate_remote_name, FetchRefspec, FetchRefspecRules, ProjectRemotePoller, RefPattern,

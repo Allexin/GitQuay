@@ -1,3 +1,4 @@
+import { ExitGuardDialog } from "./components/ExitGuardDialog";
 import { FirstLaunchLayoutPicker } from "./components/FirstLaunchLayoutPicker";
 import { McpUiOrchestrator } from "./components/McpUiOrchestrator";
 import { StructuredErrorBannerList } from "./components/StructuredErrorBanner";
@@ -89,6 +90,7 @@ function AppShellContent() {
     <>
       {layout === "classic" ? <ClassicLayout /> : <ModernLayout />}
       <McpUiOrchestrator />
+      <ExitGuardDialog />
     </>
   );
 }

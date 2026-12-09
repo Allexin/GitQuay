@@ -10,7 +10,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, Mutex as AsyncMutex, Notify, OwnedRwLockReadGuard, RwLock};
@@ -74,6 +74,9 @@ pub struct ProjectActorCore {
     fs_sync: Mutex<FsLaneSyncState>,
     /// Signals full actor shutdown (closes admission, cancels background ops, stops watcher/poller).
     shutdown_token: CancellationToken,
+    /// Shared app-level maintenance pause counter (e.g. during signed update install/restart).
+    /// When > 0, new exclusive mutations are rejected before acquiring the Mutation Lane.
+    mutations_paused: Arc<AtomicUsize>,
     /// Last known remote connectivity state reported by background remote polling.
     last_online: Mutex<Option<bool>>,
     /// Broadcast channel for project status and lifecycle events.
@@ -86,6 +89,16 @@ impl ProjectActorCore {
         project_id: impl Into<String>,
         repo_path: impl Into<PathBuf>,
         git_dirs: GitDirs,
+    ) -> Arc<Self> {
+        Self::with_mutations_paused(project_id, repo_path, git_dirs, Arc::new(AtomicUsize::new(0)))
+    }
+
+    /// Creates a new isolated [`ProjectActorCore`] sharing a manager-scoped maintenance pause counter.
+    pub fn with_mutations_paused(
+        project_id: impl Into<String>,
+        repo_path: impl Into<PathBuf>,
+        git_dirs: GitDirs,
+        mutations_paused: Arc<AtomicUsize>,
     ) -> Arc<Self> {
         let (events_tx, _) = broadcast::channel(PROJECT_EVENT_CHANNEL_CAPACITY);
         Arc::new(Self {
@@ -103,6 +116,7 @@ impl ProjectActorCore {
             background_tokens: Mutex::new(HashMap::new()),
             fs_sync: Mutex::new(FsLaneSyncState::default()),
             shutdown_token: CancellationToken::new(),
+            mutations_paused,
             last_online: Mutex::new(None),
             events_tx,
         })
@@ -288,6 +302,9 @@ impl ProjectActorCore {
         if self.shutdown_token.is_cancelled() {
             return Err(self.closed_mutation_error(operation));
         }
+        if self.mutations_paused.load(Ordering::SeqCst) > 0 {
+            return Err(self.updating_mutation_error(operation));
+        }
 
         let _gate_guard = match policy {
             MutationContentionPolicy::Reject => match self.mutation_gate.try_lock() {
@@ -321,6 +338,9 @@ impl ProjectActorCore {
         if self.shutdown_token.is_cancelled() {
             return Err(self.closed_mutation_error(operation));
         }
+        if self.mutations_paused.load(Ordering::SeqCst) > 0 {
+            return Err(self.updating_mutation_error(operation));
+        }
 
         // Mark mutation active and cancel all running background operations immediately.
         self.mutation_active.store(true, Ordering::SeqCst);
@@ -343,13 +363,19 @@ impl ProjectActorCore {
         // Wait for all cancelled background operations to unwind and release their read locks.
         let _write_guard = self.lane_lock.write().await;
 
-        // Recheck shutdown AFTER acquiring the write lock so a waiting mutation never starts
-        // once project shutdown has been signaled.
+        // Recheck shutdown and maintenance pause AFTER acquiring the write lock so a waiting
+        // mutation can never start once project shutdown or an update install has begun.
         if self.shutdown_token.is_cancelled() {
             drop(_write_guard);
             drop(release_guard);
             drop(_gate_guard);
             return Err(self.closed_mutation_error(operation));
+        }
+        if self.mutations_paused.load(Ordering::SeqCst) > 0 {
+            drop(_write_guard);
+            drop(release_guard);
+            drop(_gate_guard);
+            return Err(self.updating_mutation_error(operation));
         }
 
         // Transition FS sync state and emit MutationStarted atomically under `fs_sync`.
@@ -386,6 +412,21 @@ impl ProjectActorCore {
             TechnicalDetails::default(),
             Vec::new(),
             false,
+        )
+    }
+
+    fn updating_mutation_error(&self, operation: MutationOperation) -> AppError {
+        AppError::new(
+            ErrorCategory::InvalidInput,
+            "project.mutation.updating",
+            "Application Update In Progress",
+            format!(
+                "Cannot start {operation:?} on project '{}' while GitQuay is installing an update or restarting.",
+                self.project_id
+            ),
+            TechnicalDetails::default(),
+            vec![RecoveryAction::Retry],
+            true,
         )
     }
 
