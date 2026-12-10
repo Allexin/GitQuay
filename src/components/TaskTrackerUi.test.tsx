@@ -44,8 +44,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   gitPathOverride: null,
   remotePollIntervalSecs: 60,
   autoRegenSln: true,
-  autoPrefixCommitMessage: true,
-  branchUserHandle: null,
   lfsAutoUnlockOnCommit: false,
   lfsAutoUnlockOnRevert: false,
   tray: { minimizeToTray: false, startMinimized: false, autostart: false },
@@ -607,6 +605,9 @@ describe("Task Tracker UI (Task Card, Task Transition Dialog & Branch Mapping)",
 
     render(<App initialLocale="en" initialState={{ activeView: "branches" }} />);
 
+    const local = within(await screen.findByTestId("branch-section-local"));
+    fireEvent.click(await local.findByRole("button", { name: "fix" }));
+
     await waitFor(() => {
       expect(screen.getByTestId("branch-row-local-fix/checkout")).toBeInTheDocument();
       expect(screen.getByTestId("branch-task-row-PROJ-42")).toBeInTheDocument();
@@ -835,12 +836,7 @@ describe("Task Tracker UI (Task Card, Task Transition Dialog & Branch Mapping)",
       return null;
     });
 
-    render(<App initialLocale="en" initialState={{ activeView: "settings" }} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("settings-tab-task-tracker")).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByTestId("settings-tab-task-tracker"));
+    render(<App initialLocale="en" initialState={{ activeView: "project-settings" }} />);
 
     // Verify SHA-256 and EVERY origin are displayed before approval
     await waitFor(() => {
@@ -1029,12 +1025,7 @@ describe("Task Tracker UI (Task Card, Task Transition Dialog & Branch Mapping)",
       return null;
     });
 
-    render(<App initialLocale="en" initialState={{ activeView: "settings" }} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("settings-tab-task-tracker")).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByTestId("settings-tab-task-tracker"));
+    render(<App initialLocale="en" initialState={{ activeView: "project-settings" }} />);
 
     await waitFor(() => {
       expect(screen.getByTestId("tracker-field-apiToken")).toBeInTheDocument();

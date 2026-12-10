@@ -61,8 +61,6 @@ function makeBaseSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     gitPathOverride: null,
     remotePollIntervalSecs: 60,
     autoRegenSln: true,
-    autoPrefixCommitMessage: true,
-    branchUserHandle: null,
     lfsAutoUnlockOnCommit: false,
     lfsAutoUnlockOnRevert: false,
     tray: { minimizeToTray: false, startMinimized: false, autostart: false },

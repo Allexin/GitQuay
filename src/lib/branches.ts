@@ -46,6 +46,32 @@ export function filterBranchItems(items: BranchItem[], query: string): BranchIte
   );
 }
 
+export interface BranchFolder {
+  folders: Map<string, BranchFolder>;
+  branches: BranchItem[];
+  containsCurrent: boolean;
+}
+
+export function groupBranchesByPath(branches: BranchItem[]): BranchFolder {
+  const root: BranchFolder = { folders: new Map(), branches: [], containsCurrent: false };
+  for (const branch of branches) {
+    let parent = root;
+    const parts = branch.name.split("/");
+    for (const part of parts.slice(0, -1)) {
+      let folder = parent.folders.get(part);
+      if (!folder) {
+        folder = { folders: new Map(), branches: [], containsCurrent: false };
+        parent.folders.set(part, folder);
+      }
+      folder.containsCurrent ||= branch.isCurrent;
+      parent = folder;
+    }
+    parent.branches.push(branch);
+    root.containsCurrent ||= branch.isCurrent;
+  }
+  return root;
+}
+
 export function filterTaskItems(
   tasks: TaskTrackerBranchItem[],
   query: string,

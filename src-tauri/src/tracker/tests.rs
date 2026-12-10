@@ -389,6 +389,46 @@ fn provider_loader_validates_names_and_enforces_repo_over_app_over_bundled_prece
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn bundled_jira_uses_legacy_dgs_rest_api_and_keyring_token() {
+    let auth = format!("Basic {}", BASE64_STANDARD.encode("dev@studio.test:legacy-token"));
+    let (base_url, recorded) = start_mock_http_server(move |req| {
+        if req.method == "GET"
+            && req.target.starts_with("/rest/api/3/search/jql")
+            && req.headers.get("authorization") == Some(&auth)
+        {
+            return MockHttpResponse::json(200, &json!({ "isLast": true, "issues": [] }));
+        }
+        MockHttpResponse::json(401, &json!({ "errorMessages": ["Authentication required"] }))
+    })
+    .await;
+    let (repo, _app_base, paths, _pm, ctx) = setup_test_repo("legacy-jira").await;
+    fs::write(
+        repo.path().join("dgs.json"),
+        json!({
+            "TaskTracker": {
+                "Type": "jira",
+                "Config": { "RestAPI": base_url, "DeploymentType": "cloud", "Board": 7 },
+                "UserSettings": [{ "Name": "APIToken" }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let secrets = Arc::new(InMemorySecretStore::new());
+    let account = SecretManager::<OsKeyringStore>::tracker_secret_account("legacy-jira", "APIToken");
+    secrets
+        .set_secret(DEFAULT_KEYRING_SERVICE, &account, "legacy-token")
+        .unwrap();
+
+    let approval = approve_current_trust(&ctx, &paths, secrets.clone()).await.unwrap();
+    assert!(approval.trust_approved);
+    let fetched = fetch_tracker_tasks(&ctx, &paths, secrets).await.unwrap();
+    assert!(fetched.configured);
+    assert!(fetched.tasks.is_empty());
+    assert_eq!(recorded.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn bundled_jira_datacenter_full_v2_lifecycle_typed_transitions_and_validation_redaction() {
     let secret_token = "jira-super-secret-token";
     let secret_token_b64 = BASE64_STANDARD.encode(secret_token);

@@ -77,6 +77,7 @@ export function ModernLayout() {
     { id: "history", label: t.navHistory },
     ...(showWorldPartition ? [{ id: "world-partition" as const, label: t.navWorldPartition }] : []),
     { id: "scripts", label: t.navScripts },
+    { id: "project-settings", label: t.navProjectSettings },
     { id: "settings", label: t.navSettings },
   ];
 

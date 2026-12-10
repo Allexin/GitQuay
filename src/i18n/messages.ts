@@ -59,6 +59,7 @@ export interface Messages {
   navCloneProject: string;
   navScripts: string;
   navSettings: string;
+  navProjectSettings: string;
   sidebarProjects: string;
   sidebarNoProjects: string;
   sidebarFavorites: string;
@@ -777,7 +778,6 @@ export interface Messages {
   // Tabbed Settings Extensions
   settingsTabGeneral: string;
   settingsTabGitTools: string;
-  settingsTabTaskTracker: string;
   settingsTabUpdates: string;
   settingsSavedToast: string;
   settingsSaveButton: string;
@@ -819,7 +819,6 @@ export interface Messages {
   settingsSshConfigureHostPlaceholder: string;
   settingsSshConfigureHostAction: string;
   settingsTrackerSection: string;
-  settingsTrackerDescription: string;
   settingsBranchHandleLabel: string;
   settingsBranchHandlePlaceholder: string;
   settingsBranchHandleHint: string;
@@ -1126,6 +1125,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     navCloneProject: "Clone Project",
     navScripts: "Scripts",
     navSettings: "Settings",
+    navProjectSettings: "Project Settings",
     sidebarProjects: "Projects",
     sidebarNoProjects: "No projects registered yet",
     sidebarFavorites: "Favorites",
@@ -1382,7 +1382,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       "Global and project-local custom script runner with live Operation Drawer output will render in this shared pane.",
     settingsTitle: "Settings",
     settingsDescription:
-      "Configure workspace layout, automation, Git & diff tools, task tracker preferences, and update channels.",
+      "Configure workspace layout, automation, Git & diff tools, and update channels.",
     settingsWorkspaceSection: "Workspace Layout",
     settingsAppearanceSection: "Theme & Language",
     settingsSshSection: "SSH Key Manager",
@@ -1881,7 +1881,6 @@ export const MESSAGES: Record<Locale, Messages> = {
 
     settingsTabGeneral: "General",
     settingsTabGitTools: "Git & Diff Tools",
-    settingsTabTaskTracker: "Task Tracker",
     settingsTabUpdates: "Updates",
     settingsSavedToast: "Settings saved",
     settingsSaveButton: "Save Changes",
@@ -1929,14 +1928,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     settingsSshConfigureHostLabel: "Host to configure in ~/.ssh/config",
     settingsSshConfigureHostPlaceholder: "github.com",
     settingsSshConfigureHostAction: "Add to ~/.ssh/config",
-    settingsTrackerSection: "Task Tracker & Branch Preferences",
-    settingsTrackerDescription:
-      "Configure user-level defaults used with repository task tracker integrations and branch naming templates.",
+    settingsTrackerSection: "Branches and Commits",
     settingsBranchHandleLabel: "Branch {user} handle override",
     settingsBranchHandlePlaceholder: "Auto (Git user.name or OS username)",
     settingsBranchHandleHint:
       "Overrides the {user} placeholder in branchNaming templates when creating task branches.",
-    settingsTrackerRepoSection: "Active Repository Configuration",
+    settingsTrackerRepoSection: "Task Tracker",
     settingsTrackerNoProject:
       "Select a project to inspect its repository-level gitquay.json / dgs.json configuration.",
     settingsTrackerConfigSourceLabel: "Config Source",
@@ -2267,6 +2264,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     navCloneProject: "Клонировать проект",
     navScripts: "Скрипты",
     navSettings: "Настройки",
+    navProjectSettings: "Настройки проекта",
     sidebarProjects: "Проекты",
     sidebarNoProjects: "Проекты пока не добавлены",
     sidebarFavorites: "Избранное",
@@ -2523,7 +2521,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       "Запуск глобальных и проектных скриптов с потоковым выводом в панель операций будет отображаться в этом общем разделе.",
     settingsTitle: "Настройки",
     settingsDescription:
-      "Настройка компоновки, автоматизации, инструментов Git и diff, трекера задач и канала обновлений.",
+      "Настройка компоновки, автоматизации, инструментов Git и diff и канала обновлений.",
     settingsWorkspaceSection: "Компоновка рабочего пространства",
     settingsAppearanceSection: "Тема и язык",
     settingsSshSection: "Менеджер SSH-ключей",
@@ -3028,7 +3026,6 @@ export const MESSAGES: Record<Locale, Messages> = {
 
     settingsTabGeneral: "Основные",
     settingsTabGitTools: "Git и инструменты Diff",
-    settingsTabTaskTracker: "Трекер задач",
     settingsTabUpdates: "Обновления",
     settingsSavedToast: "Настройки сохранены",
     settingsSaveButton: "Сохранить изменения",
@@ -3076,14 +3073,12 @@ export const MESSAGES: Record<Locale, Messages> = {
     settingsSshConfigureHostLabel: "Хост для добавления в ~/.ssh/config",
     settingsSshConfigureHostPlaceholder: "github.com",
     settingsSshConfigureHostAction: "Добавить в ~/.ssh/config",
-    settingsTrackerSection: "Трекер задач и шаблоны веток",
-    settingsTrackerDescription:
-      "Пользовательские настройки для интеграции с трекерами задач и шаблонов именования веток.",
+    settingsTrackerSection: "Ветки и коммиты",
     settingsBranchHandleLabel: "Переопределение {user} в шаблонах веток",
     settingsBranchHandlePlaceholder: "Авто (Git user.name или имя пользователя ОС)",
     settingsBranchHandleHint:
       "Переопределяет подстановку {user} в правилах branchNaming при создании веток задач.",
-    settingsTrackerRepoSection: "Конфигурация активного репозитория",
+    settingsTrackerRepoSection: "Трекер задач",
     settingsTrackerNoProject:
       "Выберите проект для просмотра настроек репозитория из gitquay.json / dgs.json.",
     settingsTrackerConfigSourceLabel: "Источник конфигурации",

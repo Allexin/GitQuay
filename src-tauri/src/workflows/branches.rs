@@ -546,16 +546,20 @@ pub async fn get_branch_naming_rules(
     let git_dir = ctx.handle.git_dir().to_path_buf();
     let git = ctx.handle.git_runner().clone();
     let project_id = ctx.handle.project_id().to_string();
-    let settings_handle = ctx.project.settings.branch_user_handle.clone();
-
     ctx.handle
         .run_background(BackgroundOperation::Status, move |_cancel| async move {
             let loaded = load_repo_config(&repo_path, &git_dir)?;
+            let preferences = load_repo_state(&git_dir)?.preferences;
             let rules_opt = loaded.config.branch_naming.as_ref();
             let is_configured = is_branch_naming_configured(rules_opt);
             let available_templates = list_available_templates(rules_opt);
-            let resolved_user_handle =
-                resolve_user_handle(&git, &repo_path, None, settings_handle.as_deref()).await;
+            let resolved_user_handle = resolve_user_handle(
+                &git,
+                &repo_path,
+                None,
+                preferences.branch_user_handle.as_deref(),
+            )
+            .await;
 
             Ok(BranchNamingRulesResponse {
                 project_id,
@@ -580,16 +584,15 @@ pub async fn preview_branch_name(
     let git_dir = ctx.handle.git_dir().to_path_buf();
     let git = ctx.handle.git_runner().clone();
     let project_id = ctx.handle.project_id().to_string();
-    let settings_handle = ctx.project.settings.branch_user_handle.clone();
-
     ctx.handle
         .run_background(BackgroundOperation::Status, move |_cancel| async move {
             let loaded = load_repo_config(&repo_path, &git_dir)?;
+            let preferences = load_repo_state(&git_dir)?.preferences;
             let resolved_user = resolve_user_handle(
                 &git,
                 &repo_path,
                 req.user.as_deref(),
-                settings_handle.as_deref(),
+                preferences.branch_user_handle.as_deref(),
             )
             .await;
 
@@ -1109,8 +1112,6 @@ pub async fn create_branch(
     let req = request.clone();
     let adapter = ctx.adapter();
     let project_ctx = ctx.project.clone();
-    let settings_handle = ctx.project.settings.branch_user_handle.clone();
-
     ctx.handle
         .run_mutation(
             MutationOperation::CreateBranch,
@@ -1124,11 +1125,12 @@ pub async fn create_branch(
                     .await?;
 
                 let loaded_cfg = load_repo_config(repo_path, git_dir)?;
+                let preferences = load_repo_state(git_dir)?.preferences;
                 let resolved_user = resolve_user_handle(
                     git,
                     repo_path,
                     req.user.as_deref(),
-                    settings_handle.as_deref(),
+                    preferences.branch_user_handle.as_deref(),
                 )
                 .await;
 

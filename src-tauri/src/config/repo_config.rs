@@ -213,8 +213,7 @@ pub fn load_repo_config(repo_root: &Path, git_dir: &Path) -> Result<LoadedRepoCo
 
     match read_repo_config_file(&primary_path) {
         Ok(Some(config)) => {
-            let cache_warning =
-                write_json_atomic(&cache_path, &config, "config.repo.cache_write").err();
+            let cache_warning = refresh_repo_config_cache(&cache_path, &config).err();
             Ok(LoadedRepoConfig {
                 config,
                 source: RepoConfigSource::GitQuayJson,
@@ -226,8 +225,7 @@ pub fn load_repo_config(repo_root: &Path, git_dir: &Path) -> Result<LoadedRepoCo
             // Primary absent: try legacy `dgs.json`, then cached copy, then default.
             match read_repo_config_file(&legacy_path) {
                 Ok(Some(config)) => {
-                    let cache_warning =
-                        write_json_atomic(&cache_path, &config, "config.repo.cache_write").err();
+                    let cache_warning = refresh_repo_config_cache(&cache_path, &config).err();
                     Ok(LoadedRepoConfig {
                         config,
                         source: RepoConfigSource::LegacyDgsJson,
@@ -274,8 +272,7 @@ pub fn load_repo_config(repo_root: &Path, git_dir: &Path) -> Result<LoadedRepoCo
             }
 
             if let Ok(Some(config)) = read_repo_config_file(&legacy_path) {
-                let cache_warning =
-                    write_json_atomic(&cache_path, &config, "config.repo.cache_write").err();
+                let cache_warning = refresh_repo_config_cache(&cache_path, &config).err();
                 return Ok(LoadedRepoConfig {
                     config,
                     source: RepoConfigSource::LegacyDgsJson,
@@ -289,7 +286,27 @@ pub fn load_repo_config(repo_root: &Path, git_dir: &Path) -> Result<LoadedRepoCo
     }
 }
 
+fn refresh_repo_config_cache(path: &Path, config: &RepoConfig) -> Result<(), AppError> {
+    // The project watcher observes this file. Rewriting an unchanged copy invalidates
+    // the very dashboard read that refreshed it, creating a self-sustaining refresh loop.
+    if read_repo_config_file_raw(path).is_ok_and(|cached| cached.as_ref() == Some(config)) {
+        return Ok(());
+    }
+    write_json_atomic(path, config, "config.repo.cache_write").map(|_| ())
+}
+
 fn read_repo_config_file(path: &Path) -> Result<Option<RepoConfig>, AppError> {
+    let mut config = read_repo_config_file_raw(path)?;
+    if let Some(tracker) = config
+        .as_mut()
+        .and_then(|config| config.task_tracker.as_mut())
+    {
+        normalize_legacy_jira(tracker, path.ends_with(LEGACY_REPO_CONFIG_FILENAME));
+    }
+    Ok(config)
+}
+
+fn read_repo_config_file_raw(path: &Path) -> Result<Option<RepoConfig>, AppError> {
     let raw = match fs::read_to_string(path) {
         Ok(content) => content,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
@@ -320,4 +337,39 @@ fn read_repo_config_file(path: &Path) -> Result<Option<RepoConfig>, AppError> {
     })?;
 
     Ok(Some(config))
+}
+
+// TODO(remove-2027-12): Translate DGS Jira settings, including cached legacy configs.
+fn normalize_legacy_jira(tracker: &mut TaskTrackerConfig, legacy_file: bool) {
+    if !tracker
+        .provider_type
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("jira"))
+    {
+        return;
+    }
+    let legacy_url = tracker.config.get("RestAPI").and_then(Value::as_str);
+    if !legacy_file && legacy_url.is_none() {
+        return;
+    }
+    if let Some(url) = legacy_url.filter(|url| !url.trim().is_empty()) {
+        let standard_url = ["baseUrl", "BaseUrl", "url", "Url", "jiraUrl", "JiraUrl"];
+        if !standard_url.iter().any(|key| {
+            tracker
+                .config
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        }) {
+            tracker
+                .config
+                .insert("baseUrl".into(), Value::String(url.trim().into()));
+        }
+    }
+    for field in &mut tracker.user_settings {
+        if field.key.eq_ignore_ascii_case("apiToken") {
+            field.secret = true;
+            field.default_value = None;
+        }
+    }
 }

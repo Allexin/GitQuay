@@ -6,6 +6,7 @@ import {
   type BranchNamingRulesResponse,
   type McpTaskActionPolicy,
   type ProjectEntry,
+  type ProjectPreferences,
   type RepoConfigSource,
   type SshConfigUpdateStatus,
   type SshKeyInfo,
@@ -24,7 +25,7 @@ import { normalizeIpcError } from "../lib/errors";
 import { useWorkspace } from "../store/workspaceStore";
 import { RemoveProjectConfirmDialog } from "./RemoveProjectConfirmDialog";
 
-export type SettingsTabId = "general" | "git-tools" | "task-tracker" | "updates";
+type SettingsTabId = "general" | "git-tools" | "updates";
 
 const UPDATER_ENDPOINTS: Record<UpdateChannel, string> = {
   stable: "https://github.com/Allexin/GitQuay/releases/latest/download/latest.json",
@@ -42,9 +43,6 @@ function resolveTabForSection(section: string | null): SettingsTabId {
     normalized === "diff"
   ) {
     return "git-tools";
-  }
-  if (normalized === "task-tracker" || normalized === "tracker" || normalized === "jira") {
-    return "task-tracker";
   }
   if (normalized === "updates" || normalized === "update" || normalized === "about") {
     return "updates";
@@ -106,7 +104,7 @@ function buildExpectedTrackerTrust(
   };
 }
 
-export function SettingsView() {
+export function SettingsView({ projectScope = false }: { projectScope?: boolean }) {
   const { t, locale } = useI18n();
   const {
     appInfo,
@@ -136,9 +134,8 @@ export function SettingsView() {
 
   const [projectToRemove, setProjectToRemove] = useState<ProjectEntry | null>(null);
 
-  const [activeTab, setActiveTab] = useState<SettingsTabId>(() =>
-    resolveTabForSection(settingsSection),
-  );
+  const [appTab, setActiveTab] = useState(() => resolveTabForSection(settingsSection));
+  const activeTab = projectScope ? "task-tracker" : appTab;
 
   // Sync tab when deep-linked via OPEN_SETTINGS / OPEN_SSH_KEY_MANAGER
   useEffect(() => {
@@ -184,14 +181,15 @@ export function SettingsView() {
   const initialDiffToolVal = settings.externalTools?.diffTool ?? "";
   const initialMergeToolVal = settings.externalTools?.mergeTool ?? "";
   const initialTextEditorVal = settings.externalTools?.textEditor ?? "";
-  const initialBranchHandleVal = settings.branchUserHandle ?? "";
 
   const [pollIntervalDraft, setPollIntervalDraft] = useState<string>(initialPollVal);
   const [gitPathDraft, setGitPathDraft] = useState<string>(initialGitPathVal);
   const [diffToolDraft, setDiffToolDraft] = useState<string>(initialDiffToolVal);
   const [mergeToolDraft, setMergeToolDraft] = useState<string>(initialMergeToolVal);
   const [textEditorDraft, setTextEditorDraft] = useState<string>(initialTextEditorVal);
-  const [branchHandleDraft, setBranchHandleDraft] = useState<string>(initialBranchHandleVal);
+  const [projectPreferences, setProjectPreferences] = useState<ProjectPreferences | null>(null);
+  const [branchHandleDraft, setBranchHandleDraft] = useState("");
+  const [autoPrefixDraft, setAutoPrefixDraft] = useState(true);
 
   const lastSyncedPollRef = useRef<string>(initialPollVal);
   const lastSyncedGitPathRef = useRef<string>(initialGitPathVal);
@@ -200,7 +198,6 @@ export function SettingsView() {
     merge: initialMergeToolVal,
     editor: initialTextEditorVal,
   });
-  const lastSyncedBranchHandleRef = useRef<string>(initialBranchHandleVal);
 
   useEffect(() => {
     const next = String(settings.remotePollIntervalSecs ?? 60);
@@ -237,14 +234,6 @@ export function SettingsView() {
     settings.externalTools?.mergeTool,
     settings.externalTools?.textEditor,
   ]);
-
-  useEffect(() => {
-    const next = settings.branchUserHandle ?? "";
-    if (lastSyncedBranchHandleRef.current !== next) {
-      lastSyncedBranchHandleRef.current = next;
-      setBranchHandleDraft(next);
-    }
-  }, [settings.branchUserHandle]);
 
   // SSH Key Manager state
   const [sshKeys, setSshKeys] = useState<SshKeyInfo[]>([]);
@@ -355,10 +344,10 @@ export function SettingsView() {
   }, [pushError]);
 
   useEffect(() => {
-    if (isTauri() && (activeTab === "git-tools" || settingsSection === "ssh")) {
+    if (isTauri() && activeTab === "git-tools") {
       void loadSshKeys();
     }
-  }, [activeTab, loadSshKeys, settingsSection]);
+  }, [activeTab, loadSshKeys]);
 
   // Query real OS autostart registration state when viewing General settings on desktop.
   useEffect(() => {
@@ -388,7 +377,7 @@ export function SettingsView() {
 
   // Listen for signed updater download/verification/install progress events.
   useEffect(() => {
-    if (!isTauri()) return;
+    if (projectScope || !isTauri()) return;
     let active = true;
     let unlisten: (() => void) | null = null;
     void events.updateProgressEvent
@@ -410,7 +399,7 @@ export function SettingsView() {
         unlisten();
       }
     };
-  }, []);
+  }, [projectScope]);
 
   const loadRepoTrackerConfig = useCallback(
     async (originProjectId: string) => {
@@ -526,12 +515,61 @@ export function SettingsView() {
     }));
   };
 
-  const handleSaveTaskTrackerPrefs = async (e: React.FormEvent) => {
+  const loadProjectPreferences = useCallback(async () => {
+    const projectId = activeProjectId;
+    if (!projectScope || !projectId) return;
+    try {
+      const result = await commands.getProjectPreferences(projectId);
+      if (result.status === "error") throw result.error;
+      if (mountedRef.current && activeProjectIdRef.current === projectId) {
+        setProjectPreferences(result.data);
+        setBranchHandleDraft(result.data.branchUserHandle ?? "");
+        setAutoPrefixDraft(result.data.autoPrefixCommitMessage);
+      }
+    } catch (error) {
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      const normalized = normalizeIpcError(error, "settings.project.load", "get_project_preferences");
+      pushError(normalized.error, {
+        projectId,
+        isFallback: normalized.isFallback,
+        retryHandler: loadProjectPreferences,
+      });
+    }
+  }, [activeProjectId, projectScope, pushError]);
+
+  useEffect(() => {
+    if (projectScope && activeProjectId && isTauri()) void loadProjectPreferences();
+  }, [activeProjectId, loadProjectPreferences, projectScope]);
+
+  const handleSaveProjectPreferences = async (e: React.FormEvent) => {
     e.preventDefault();
-    await applySettingUpdate((curr) => ({
-      ...curr,
-      branchUserHandle: branchHandleDraft.trim() || null,
-    }));
+    const projectId = activeProjectId;
+    if (!projectId || !projectPreferences || saving) return;
+    setSaving(true);
+    try {
+      const result = await commands.saveProjectPreferences(projectId, {
+        branchUserHandle: branchHandleDraft.trim() || null,
+        autoPrefixCommitMessage: autoPrefixDraft,
+      });
+      if (result.status === "error") throw result.error;
+      if (!mountedRef.current || activeProjectIdRef.current !== projectId) return;
+      setProjectPreferences(result.data);
+      setBranchHandleDraft(result.data.branchUserHandle ?? "");
+      setAutoPrefixDraft(result.data.autoPrefixCommitMessage);
+      flashSavedToast();
+      void commands.getBranchNamingRules(projectId).then((rules) => {
+        if (rules.status === "ok" && mountedRef.current && activeProjectIdRef.current === projectId) {
+          setRepoRules(rules.data);
+        }
+      }).catch(() => {
+        // The save succeeded; this optional preview will reload next time settings opens.
+      });
+    } catch (error) {
+      const normalized = normalizeIpcError(error, "settings.project.save", "save_project_preferences");
+      pushError(normalized.error, { projectId, isFallback: normalized.isFallback });
+    } finally {
+      if (mountedRef.current && activeProjectIdRef.current === projectId) setSaving(false);
+    }
   };
 
   const handleSaveRepoTrackerSettings = async (e: React.FormEvent) => {
@@ -852,7 +890,6 @@ export function SettingsView() {
   const tabs: Array<{ id: SettingsTabId; label: string }> = [
     { id: "general", label: t.settingsTabGeneral },
     { id: "git-tools", label: t.settingsTabGitTools },
-    { id: "task-tracker", label: t.settingsTabTaskTracker },
     { id: "updates", label: t.settingsTabUpdates },
   ];
 
@@ -886,12 +923,18 @@ export function SettingsView() {
   const trackerApproving = Boolean(activeProjectId && trackerApprovingProjectId === activeProjectId);
 
   return (
-    <div data-testid="settings-view" className="max-w-3xl space-y-5">
+    <div data-testid={projectScope ? "project-settings-view" : "settings-view"} className="max-w-3xl space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold tracking-tight">{t.settingsTitle}</h2>
-          <p className="text-sm text-[var(--gq-text-muted)] mt-0.5">{t.settingsDescription}</p>
+          <h2 className="text-xl font-semibold tracking-tight">
+            {projectScope ? t.navProjectSettings : t.settingsTitle}
+          </h2>
+          {(projectScope ? activeProject?.name : t.settingsDescription) && (
+            <p className="text-sm text-[var(--gq-text-muted)] mt-0.5">
+              {projectScope ? activeProject?.name : t.settingsDescription}
+            </p>
+          )}
         </div>
         {savedToastVisible && (
           <span
@@ -904,40 +947,41 @@ export function SettingsView() {
         )}
       </div>
 
-      {/* Tab Bar */}
-      <div
-        role="tablist"
-        aria-label={t.settingsTitle}
-        className="flex flex-wrap items-center gap-1.5 border-b border-[var(--gq-border)] pb-2"
-      >
-        {tabs.map((tab) => {
-          const selected = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              id={`settings-tab-${tab.id}`}
-              aria-selected={selected}
-              aria-controls={`settings-panel-${tab.id}`}
-              data-testid={`settings-tab-${tab.id}`}
-              onClick={() => {
-                setActiveTab(tab.id);
-                if (settingsSection) {
-                  setSettingsSection(null);
+      {!projectScope && (
+        <div
+          role="tablist"
+          aria-label={t.settingsTitle}
+          className="flex flex-wrap items-center gap-1.5 border-b border-[var(--gq-border)] pb-2"
+        >
+          {tabs.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`settings-tab-${tab.id}`}
+                aria-selected={selected}
+                aria-controls={`settings-panel-${tab.id}`}
+                data-testid={`settings-tab-${tab.id}`}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (settingsSection) {
+                    setSettingsSection(null);
+                  }
+                }}
+                className={
+                  selected
+                    ? "rounded-lg bg-[var(--gq-accent-soft)] border border-[var(--gq-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--gq-accent-text)] cursor-pointer"
+                    : "rounded-lg border border-transparent hover:bg-[var(--gq-surface-elevated)] px-3.5 py-1.5 text-xs font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
                 }
-              }}
-              className={
-                selected
-                  ? "rounded-lg bg-[var(--gq-accent-soft)] border border-[var(--gq-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--gq-accent-text)] cursor-pointer"
-                  : "rounded-lg border border-transparent hover:bg-[var(--gq-surface-elevated)] px-3.5 py-1.5 text-xs font-medium text-[var(--gq-text-muted)] hover:text-[var(--gq-text)] cursor-pointer"
-              }
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* TAB 1: GENERAL */}
       {activeTab === "general" && (
@@ -1106,27 +1150,6 @@ export function SettingsView() {
                 </span>
               </label>
 
-              <label className="flex items-start gap-2.5 text-xs cursor-pointer">
-                <input
-                  type="checkbox"
-                  data-testid="settings-auto-prefix-commit"
-                  checked={settings.autoPrefixCommitMessage ?? true}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    void applySettingUpdate((curr) => ({
-                      ...curr,
-                      autoPrefixCommitMessage: checked,
-                    }));
-                  }}
-                  className="mt-0.5"
-                />
-                <span>
-                  <span className="block font-medium">{t.settingsAutoPrefixLabel}</span>
-                  <span className="block text-[var(--gq-text-muted)]">
-                    {t.settingsAutoPrefixHint}
-                  </span>
-                </span>
-              </label>
             </div>
 
             {/* Git LFS Locks Automation */}
@@ -1646,25 +1669,13 @@ export function SettingsView() {
         </div>
       )}
 
-      {/* TAB 3: TASK TRACKER */}
-      {activeTab === "task-tracker" && (
-        <div
-          role="tabpanel"
-          id="settings-panel-task-tracker"
-          aria-labelledby="settings-tab-task-tracker"
-          data-testid="settings-panel-task-tracker"
-          className="space-y-5"
-        >
+      {projectScope && (
+        <div data-testid="settings-panel-task-tracker" className="space-y-5">
           <form
-            onSubmit={(e) => void handleSaveTaskTrackerPrefs(e)}
+            onSubmit={(e) => void handleSaveProjectPreferences(e)}
             className="rounded-xl border border-[var(--gq-border)] bg-[var(--gq-surface)] p-5 space-y-4"
           >
-            <div>
-              <h3 className="text-sm font-semibold">{t.settingsTrackerSection}</h3>
-              <p className="text-xs text-[var(--gq-text-muted)] mt-1">
-                {t.settingsTrackerDescription}
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold">{t.settingsTrackerSection}</h3>
 
             <div className="space-y-1.5">
               <label htmlFor="settings-branch-handle" className="block text-xs font-medium">
@@ -1676,18 +1687,11 @@ export function SettingsView() {
                   data-testid="settings-branch-handle-input"
                   type="text"
                   value={branchHandleDraft}
+                  disabled={!projectPreferences || saving}
                   onChange={(e) => setBranchHandleDraft(e.target.value)}
                   placeholder={t.settingsBranchHandlePlaceholder}
                   className="flex-1 min-w-56 rounded-lg border border-[var(--gq-border-strong)] bg-[var(--gq-surface-elevated)] px-3 py-2 text-xs font-mono"
                 />
-                <button
-                  type="submit"
-                  data-testid="settings-tracker-save"
-                  disabled={saving}
-                  className="rounded-lg bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 cursor-pointer"
-                >
-                  {saving ? t.settingsSavingButton : t.settingsSaveButton}
-                </button>
               </div>
               <p className="text-[11px] text-[var(--gq-text-subtle)]">
                 {t.settingsBranchHandleHint}
@@ -1698,14 +1702,9 @@ export function SettingsView() {
               <input
                 type="checkbox"
                 data-testid="settings-tracker-auto-prefix"
-                checked={settings.autoPrefixCommitMessage ?? true}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  void applySettingUpdate((curr) => ({
-                    ...curr,
-                    autoPrefixCommitMessage: checked,
-                  }));
-                }}
+                checked={autoPrefixDraft}
+                disabled={!projectPreferences || saving}
+                onChange={(e) => setAutoPrefixDraft(e.target.checked)}
                 className="mt-0.5"
               />
               <span>
@@ -1715,6 +1714,14 @@ export function SettingsView() {
                 </span>
               </span>
             </label>
+            <button
+              type="submit"
+              data-testid="settings-tracker-save"
+              disabled={!projectPreferences || saving}
+              className="rounded-lg bg-[var(--gq-accent)] hover:bg-[var(--gq-accent-hover)] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 cursor-pointer"
+            >
+              {saving ? t.settingsSavingButton : t.settingsSaveButton}
+            </button>
           </form>
 
           {/* Active Repository Task Tracker Provider & User Settings */}

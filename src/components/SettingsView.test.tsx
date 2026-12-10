@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type {
   AppSettings,
+  ProjectPreferences,
   SaveTaskTrackerSettingsRequest,
   TaskTrackerSettingsResponse,
 } from "../bindings";
@@ -38,8 +39,6 @@ function makeBaseSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     gitPathOverride: null,
     remotePollIntervalSecs: 60,
     autoRegenSln: true,
-    autoPrefixCommitMessage: true,
-    branchUserHandle: null,
     lfsAutoUnlockOnCommit: false,
     lfsAutoUnlockOnRevert: false,
     tray: { minimizeToTray: false, startMinimized: false, autostart: false },
@@ -57,7 +56,7 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
     document.documentElement.classList.remove("dark", "light");
   });
 
-  it("persists General tab preferences (poll interval, autoRegenSln, autoPrefix, LFS unlock, tray/autostart, theme, EN/RU language, and Classic/Modern layout switcher)", async () => {
+  it("persists General tab preferences (poll interval, autoRegenSln, LFS unlock, tray/autostart, theme, EN/RU language, and Classic/Modern layout switcher)", async () => {
     vi.mocked(isTauri).mockReturnValue(true);
 
     const savedPayloads: AppSettings[] = [];
@@ -97,16 +96,14 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
       expect(screen.getByTestId("settings-saved-toast")).toBeInTheDocument();
     });
 
-    // Toggle autoRegenSln, autoPrefixCommitMessage, LFS auto-unlock, and tray settings
+    // Toggle autoRegenSln, LFS auto-unlock, and tray settings
     fireEvent.click(screen.getByTestId("settings-auto-regen-sln"));
     await waitFor(() => {
       expect(savedPayloads.at(-1)?.autoRegenSln).toBe(false);
     });
 
-    fireEvent.click(screen.getByTestId("settings-auto-prefix-commit"));
-    await waitFor(() => {
-      expect(savedPayloads.at(-1)?.autoPrefixCommitMessage).toBe(false);
-    });
+    expect(screen.queryByTestId("settings-tracker-auto-prefix")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("settings-branch-handle-input")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("settings-lfs-unlock-commit"));
     await waitFor(() => {
@@ -146,6 +143,8 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
 
     const savedPayloads: AppSettings[] = [];
     const savedTrackerCalls: SaveTaskTrackerSettingsRequest[] = [];
+    const savedPreferences: Array<{ projectId: string; preferences: ProjectPreferences }> = [];
+    let projectPreferences: ProjectPreferences = { autoPrefixCommitMessage: true, branchUserHandle: null };
     let currentSettings = makeBaseSettings();
 
     // Stateful mock simulating `.git/gitquay/state.json` + OS Keyring persistence across reopening Settings
@@ -190,6 +189,13 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
         return { name: "GitQuay", version: "0.1.0", os: "windows", arch: "x86_64" };
       }
       if (cmd === "get_app_settings") return currentSettings;
+      if (cmd === "get_project_preferences") return projectPreferences;
+      if (cmd === "save_project_preferences") {
+        const payload = args as { projectId: string; preferences: ProjectPreferences };
+        savedPreferences.push(payload);
+        projectPreferences = payload.preferences;
+        return projectPreferences;
+      }
       if (cmd === "save_app_settings") {
         const next = (args as { settings: AppSettings }).settings;
         currentSettings = next;
@@ -314,7 +320,7 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
     });
 
     // Tab 3: Task Tracker — inspects provider config & edits declared userSettings + OS Keyring secret + proxy
-    fireEvent.click(screen.getByTestId("settings-tab-task-tracker"));
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navProjectSettings }));
     await waitFor(() => {
       expect(screen.getByTestId("settings-panel-task-tracker")).toBeInTheDocument();
       expect(screen.getByTestId("settings-tracker-provider-type")).toHaveTextContent("jira");
@@ -328,9 +334,14 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
     fireEvent.change(screen.getByTestId("settings-branch-handle-input"), {
       target: { value: "allex_dev" },
     });
+    fireEvent.click(screen.getByTestId("settings-tracker-auto-prefix"));
     fireEvent.click(screen.getByTestId("settings-tracker-save"));
     await waitFor(() => {
-      expect(savedPayloads.at(-1)?.branchUserHandle).toBe("allex_dev");
+      expect(savedPreferences).toEqual([{
+        projectId: "proj-unreal",
+        preferences: { branchUserHandle: "allex_dev", autoPrefixCommitMessage: false },
+      }]);
+      expect(screen.getByTestId("settings-saved-toast")).toBeInTheDocument();
     });
 
     // Fill repo-level non-secret email, OS Keyring secret apiToken, and proxy settings
@@ -369,13 +380,11 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
       expect(screen.getByTestId("dashboard-view")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navSettings }));
-    await waitFor(() => {
-      expect(screen.getByTestId("settings-view")).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByTestId("settings-tab-task-tracker"));
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navProjectSettings }));
 
     await waitFor(() => {
+      expect(screen.getByTestId("settings-branch-handle-input")).toHaveValue("allex_dev");
+      expect(screen.getByTestId("settings-tracker-auto-prefix")).not.toBeChecked();
       expect(screen.getByTestId("tracker-field-email")).toHaveValue("allex@studio.dev");
       expect(screen.getByTestId("tracker-secret-stored-apiToken")).toBeInTheDocument();
       // Secret value is NEVER echoed back into the input
@@ -385,8 +394,9 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
       );
     });
 
-    // Tab 4: Updates (Stable -> QA)
-    fireEvent.click(screen.getByTestId("settings-tab-updates"));
+    // App Settings: Updates (Stable -> QA)
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navSettings }));
+    fireEvent.click(await screen.findByTestId("settings-tab-updates"));
     await waitFor(() => {
       const updatesPanel = screen.getByTestId("settings-panel-updates");
       expect(updatesPanel).toBeInTheDocument();
@@ -414,10 +424,7 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
         return { name: "GitQuay", version: "0.1.0", os: "windows", arch: "x86_64" };
       }
       if (cmd === "get_app_settings") {
-        return makeBaseSettings({
-          autoRegenSln: true,
-          autoPrefixCommitMessage: true,
-        });
+        return makeBaseSettings();
       }
       if (cmd === "save_app_settings") {
         const payload = (args as { settings: AppSettings }).settings;
@@ -436,19 +443,19 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("settings-auto-regen-sln")).toBeChecked();
-      expect(screen.getByTestId("settings-auto-prefix-commit")).toBeChecked();
+      expect(screen.getByTestId("settings-lfs-unlock-commit")).not.toBeChecked();
     });
 
     // Trigger two rapid overlapping toggles back-to-back
     fireEvent.click(screen.getByTestId("settings-auto-regen-sln"));
-    fireEvent.click(screen.getByTestId("settings-auto-prefix-commit"));
+    fireEvent.click(screen.getByTestId("settings-lfs-unlock-commit"));
 
     // Strict serialization: ONLY the first save IPC call is in flight until it settles!
     await waitFor(() => {
       expect(pendingSaves.length).toBe(1);
     });
     expect(pendingSaves[0].payload.autoRegenSln).toBe(false);
-    expect(pendingSaves[0].payload.autoPrefixCommitMessage).toBe(true);
+    expect(pendingSaves[0].payload.lfsAutoUnlockOnCommit).toBe(false);
 
     // First write fails!
     act(() => {
@@ -467,9 +474,9 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
       expect(pendingSaves.length).toBe(2);
     });
     expect(pendingSaves[1].payload.autoRegenSln).toBe(true);
-    expect(pendingSaves[1].payload.autoPrefixCommitMessage).toBe(false);
+    expect(pendingSaves[1].payload.lfsAutoUnlockOnCommit).toBe(true);
 
-    // Second write ALSO fails -> BOTH toggles must reconcile back to last confirmed state (true / true)!
+    // Second write ALSO fails -> BOTH toggles must reconcile back to last confirmed state (true / false)!
     act(() => {
       pendingSaves[1].reject(
         makeAppError({
@@ -484,7 +491,7 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
     await waitFor(() => {
       expect(screen.getByText("Settings Write Failed #2")).toBeInTheDocument();
       expect(screen.getByTestId("settings-auto-regen-sln")).toBeChecked();
-      expect(screen.getByTestId("settings-auto-prefix-commit")).toBeChecked();
+      expect(screen.getByTestId("settings-lfs-unlock-commit")).not.toBeChecked();
     });
     expect(screen.queryByTestId("settings-saved-toast")).not.toBeInTheDocument();
   });
@@ -570,12 +577,7 @@ describe("SettingsView (Tabbed Settings & Persistence)", () => {
       return null;
     });
 
-    render(<App initialLocale="en" initialState={{ activeView: "settings" }} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("settings-tab-task-tracker")).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByTestId("settings-tab-task-tracker"));
+    render(<App initialLocale="en" initialState={{ activeView: "project-settings" }} />);
 
     await waitFor(() => {
       expect(screen.getByTestId("tracker-field-email")).toHaveValue("alpha@studio.dev");

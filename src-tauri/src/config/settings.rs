@@ -136,12 +136,6 @@ pub struct AppSettings {
     /// Automatically regenerate `.sln` after updates adding/removing C++/C# files.
     #[serde(default = "default_true")]
     pub auto_regen_sln: bool,
-    /// Automatically prefix commit messages with the branch/task key.
-    #[serde(default = "default_true")]
-    pub auto_prefix_commit_message: bool,
-    /// Optional user handle override for `{user}` branch naming templates.
-    #[serde(default)]
-    pub branch_user_handle: Option<String>,
     /// Automatically unlock Git LFS locks on committed files (standard Git LFS).
     #[serde(default)]
     pub lfs_auto_unlock_on_commit: bool,
@@ -168,8 +162,6 @@ impl Default for AppSettings {
             git_path_override: None,
             remote_poll_interval_secs: DEFAULT_REMOTE_POLL_INTERVAL_SECS,
             auto_regen_sln: true,
-            auto_prefix_commit_message: true,
-            branch_user_handle: None,
             lfs_auto_unlock_on_commit: false,
             lfs_auto_unlock_on_revert: false,
             tray: TraySettings::default(),

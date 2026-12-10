@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import type { PreviewBranchNameRequest } from "../bindings";
+import type { BranchTreeResponse, PreviewBranchNameRequest } from "../bindings";
 import { MESSAGES } from "../i18n";
 import {
   makeAppError,
@@ -55,6 +55,80 @@ describe("BranchesView & CreateBranchDialog", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps the branch list, selection and scroll through refresh and tab navigation", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    const original = makeBranchTree();
+    const other = makeProject({ id: "other", name: "Other Project" });
+    let finishRefresh: ((value: BranchTreeResponse) => void) | undefined;
+    let branchRequests = 0;
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === "get_app_settings") return DEFAULT_SETTINGS_MOCK;
+      if (cmd === "list_projects") return { version: 1, projects: [makeProject(), other] };
+      if (cmd === "get_project_dashboard") {
+        const { projectId } = args as { projectId: string };
+        return makeDashboard({ projectId });
+      }
+      if (cmd === "list_lfs_locks") return makeLfsLocks();
+      if (cmd === "list_branch_tree") {
+        if ((args as { projectId: string }).projectId === other.id) {
+          return { ...original, projectId: other.id };
+        }
+        branchRequests++;
+        return branchRequests === 1
+          ? original
+          : new Promise<BranchTreeResponse>((resolve) => { finishRefresh = resolve; });
+      }
+      return null;
+    });
+
+    render(<App initialLocale="en" initialState={{ activeView: "branches" }} />);
+    const mainRow = await screen.findByTestId("branch-row-local-main");
+    const mainButton = within(mainRow).getByRole("button", { name: "main" });
+    fireEvent.click(mainButton);
+    const scroll = screen.getByTestId("branch-tree-scroll");
+    scroll.scrollTop = 120;
+    fireEvent.scroll(scroll);
+
+    fireEvent.click(within(screen.getByTestId("branches-view")).getByRole("button", { name: MESSAGES.en.refresh }));
+    await waitFor(() => expect(finishRefresh).toBeDefined());
+    expect(screen.getByTestId("branch-row-local-main")).toBe(mainRow);
+    expect(mainButton).toHaveAttribute("aria-pressed", "true");
+    expect(scroll.scrollTop).toBe(120);
+    await act(async () => {
+      finishRefresh?.({
+        ...original,
+        local: [...original.local, {
+          ...original.local[0],
+          name: "next",
+          branchName: "next",
+          refname: "refs/heads/next",
+          isCurrent: false,
+        }],
+      });
+    });
+    expect(await screen.findByTestId("branch-row-local-next")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-row-local-main")).toBe(mainRow);
+    expect(scroll.scrollTop).toBe(120);
+
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navDashboard }));
+    expect(screen.queryByTestId("branches-view")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: MESSAGES.en.navBranches }));
+
+    const restored = await screen.findByTestId("branch-row-local-main");
+    expect(within(restored).getByRole("button", { name: "main" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("branch-tree-scroll").scrollTop).toBe(120);
+    fireEvent.click(screen.getByRole("button", { name: /Other Project/ }));
+    const otherRow = await screen.findByTestId("branch-row-local-main");
+    expect(within(otherRow).getByRole("button", { name: "main" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("branch-tree-scroll").scrollTop).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /StarlightGame/ }));
+    const returned = await screen.findByTestId("branch-row-local-main");
+    expect(within(returned).getByRole("button", { name: "main" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("branch-tree-scroll").scrollTop).toBe(120);
+    expect(branchRequests).toBe(2);
+  });
+
   it("renders Favorites, My Tasks (empty placeholder and task status badges), Local, and Remotes tree with instant filtering", async () => {
     vi.mocked(isTauri).mockReturnValue(true);
 
@@ -83,9 +157,12 @@ describe("BranchesView & CreateBranchDialog", () => {
     expect(screen.getByTestId("branch-my-tasks-empty")).toHaveTextContent(
       MESSAGES.en.branchesMyTasksPlaceholder,
     );
-    expect(screen.getByTestId("branch-row-fav-main")).toBeInTheDocument();
+    expect(within(screen.getByTestId("branch-section-favorites")).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+    expect(within(screen.getByTestId("branch-section-remotes")).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("branch-row-fav-main")).not.toBeInTheDocument();
     expect(screen.getByTestId("branch-row-local-main")).toBeInTheDocument();
-    expect(screen.getByTestId("branch-row-remote-origin/release/1.2")).toBeInTheDocument();
+    expect(screen.queryByTestId("branch-row-remote-origin/release/1.2")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("branch-section-local")).getByRole("button", { name: "feature" })).toHaveAttribute("aria-expanded", "true");
 
     // Instant filtering across all sections
     const filterInput = screen.getByTestId("branch-filter-input");
@@ -545,6 +622,10 @@ describe("BranchesView & CreateBranchDialog", () => {
     });
 
     // Selecting a different branch clears the previous branch's diff panel instead of mismatching
+    const remotes = within(screen.getByTestId("branch-section-remotes"));
+    fireEvent.click(remotes.getByRole("button", { name: /remotes/i }));
+    fireEvent.click(remotes.getByRole("button", { name: "origin" }));
+    fireEvent.click(remotes.getByRole("button", { name: "release" }));
     const remoteRowBtn = screen
       .getByTestId("branch-row-remote-origin/release/1.2")
       .querySelector("button")!;

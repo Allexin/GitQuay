@@ -37,8 +37,6 @@ function makeBaseSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     gitPathOverride: null,
     remotePollIntervalSecs: 60,
     autoRegenSln: true,
-    autoPrefixCommitMessage: true,
-    branchUserHandle: null,
     lfsAutoUnlockOnCommit: false,
     lfsAutoUnlockOnRevert: false,
     tray: { minimizeToTray: false, startMinimized: false, autostart: false },
@@ -231,14 +229,14 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
 
     // Zero chrome clutter in top strip: single Settings button, no Theme/Locale, no Classic badge, no version badge in top header
     const topStrip = screen.getByTestId("classic-top-strip");
-    expect(within(topStrip).getAllByRole("button", { name: new RegExp(MESSAGES.en.navSettings) })).toHaveLength(1);
+    expect(within(topStrip).getAllByRole("button", { name: MESSAGES.en.navSettings })).toHaveLength(1);
     expect(within(topStrip).queryByText(MESSAGES.en.themeDark)).not.toBeInTheDocument();
     expect(within(topStrip).queryByText("RU")).not.toBeInTheDocument();
     expect(within(topStrip).queryByText(MESSAGES.en.layoutClassic)).not.toBeInTheDocument();
     expect(within(topStrip).queryByText("v0.1.0-qa.3")).not.toBeInTheDocument();
 
     // Separate project path bar and dedicated action toolbar with short labels (no false active highlight)
-    expect(screen.getByTestId("classic-project-path-bar")).toBeInTheDocument();
+    expect(within(screen.getByTestId("classic-project-path-bar")).getByTestId("classic-project-settings-btn")).toHaveTextContent(MESSAGES.en.navProjectSettings);
     expect(screen.getByTestId("classic-toolbar-path")).toHaveTextContent(
       "E:/Projects/StarlightGame/StarlightGame.uproject",
     );
@@ -392,7 +390,7 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
     });
     unmount();
 
-    // Dev-only ?demo=classic-generic hides UE UI, collapses empty unconfigured My Tasks to 1-line link, AND renders seeded inline diff
+    // Dev-only ?demo=classic-generic hides UE UI and exposes tracker setup next to My Tasks
     window.history.replaceState({}, "", "/?demo=classic-generic");
     const resGeneric = render(<App />);
     await waitFor(() => {
@@ -400,16 +398,17 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
       expect(screen.queryByTestId("classic-plugin-badge")).not.toBeInTheDocument();
       expect(screen.queryByTestId("classic-toolbar-action-install_plugin")).not.toBeInTheDocument();
       expect(screen.queryByTestId("classic-action-external-assets")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("branch-my-tasks-empty")).not.toBeInTheDocument();
+      expect(screen.getByTestId("branch-my-tasks-empty")).toBeInTheDocument();
       expect(screen.getByTestId("branch-connect-tracker-link")).toHaveTextContent(
         MESSAGES.en.branchesConnectTaskTracker,
       );
     });
     // Non-current branch row exposes 1-click Switch button while current branch does not
+    fireEvent.click(within(screen.getByTestId("branch-section-local")).getByRole("button", { name: "feature" }));
     expect(screen.getByTestId("branch-switch-btn-local-feature/ui-redesign")).toBeInTheDocument();
     expect(screen.queryByTestId("branch-switch-btn-local-main")).not.toBeInTheDocument();
 
-    // Clicking Connect task tracker... opens Settings -> Task Tracker
+    // Tracker setup opens Project Settings, not app settings
     fireEvent.click(screen.getByTestId("branch-connect-tracker-link"));
     await waitFor(() => {
       expect(screen.getByTestId("settings-panel-task-tracker")).toBeInTheDocument();
@@ -633,6 +632,10 @@ describe("Classic Layout Redesign, Empty Workspace, Project Management & AIDE St
       );
     });
     const overlay2 = screen.getByTestId("classic-overlay-dialog");
+    const remotes = within(within(overlay2).getByTestId("branch-section-remotes"));
+    fireEvent.click(remotes.getByRole("button", { name: /remotes/i }));
+    fireEvent.click(remotes.getByRole("button", { name: "origin" }));
+    fireEvent.click(remotes.getByRole("button", { name: "release" }));
     fireEvent.click(
       within(within(overlay2).getByTestId("branch-row-remote-origin/release/1.2")).getAllByRole(
         "button",

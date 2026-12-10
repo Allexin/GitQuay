@@ -7,8 +7,10 @@ use specta::Type;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
+use crate::config::repo_state::ProjectPreferences;
 use crate::config::{
-    load_app_settings, load_projects_registry, save_app_settings as persist_app_settings,
+    load_app_settings, load_projects_registry, load_repo_state,
+    save_app_settings as persist_app_settings, save_repo_state,
     AppSettings, ProjectEntry, ProjectsRegistry, UpdateChannel,
 };
 use crate::error::AppError;
@@ -182,6 +184,44 @@ pub async fn get_project_dashboard(
 ) -> Result<ProjectDashboardResponse, AppError> {
     let ctx = services.resolve_workflow_context(&project_id).await?;
     workflows::get_project_dashboard(&ctx, Some(services.plugin_service.as_ref())).await
+}
+
+/// Reads user preferences for a single repository.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_project_preferences(
+    project_id: String,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ProjectPreferences, AppError> {
+    let handle = services.ensure_project_open(&project_id).await?;
+    Ok(load_repo_state(handle.git_dir())?.preferences)
+}
+
+/// Saves user preferences for a single repository without modifying other repository state.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_project_preferences(
+    project_id: String,
+    mut preferences: ProjectPreferences,
+    services: State<'_, Arc<DesktopServices>>,
+) -> Result<ProjectPreferences, AppError> {
+    let handle = services.ensure_project_open(&project_id).await?;
+    preferences.branch_user_handle = preferences
+        .branch_user_handle
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    handle
+        .with_repo_state_lock(|| async {
+            let mut state = load_repo_state(handle.git_dir())?;
+            if state.preferences != preferences {
+                state.preferences = preferences.clone();
+                save_repo_state(handle.git_dir(), &state)?;
+            }
+            Ok(preferences)
+        })
+        .await
 }
 
 /// Updates repo-local `user.email` (and optionally `user.name`) without touching `~/.gitconfig`.

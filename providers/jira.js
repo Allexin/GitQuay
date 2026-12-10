@@ -107,6 +107,7 @@
     var token = readUserSettingString(settings, [
       "apiToken",
       "ApiToken",
+      "APIToken", // TODO(remove-2027-12): DGS Jira credential key.
       "token",
       "Token",
       "pat",

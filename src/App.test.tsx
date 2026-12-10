@@ -180,7 +180,7 @@ describe("App shell, First-Launch Layout Picker, Classic & Modern layouts, Theme
 
     const filterInput = screen.getByPlaceholderText(MESSAGES.en.classicBranchFilterPlaceholder);
     fireEvent.change(filterInput, { target: { value: "release" } });
-    expect(screen.getByText("origin/release/1.2")).toBeInTheDocument();
+    expect(screen.getByTestId("branch-row-remote-origin/release/1.2")).toBeInTheDocument();
 
     // Single Settings button in Classic top strip (no duplicates)
     const settingsBtn = screen.getByTestId("classic-settings-btn");

@@ -307,6 +307,8 @@ describe.runIf(Boolean(chromiumExe))("Classic Layout rendered 1280x820 browser v
         branchCopyGap: branchCopy.getBoundingClientRect().left - branchText.getBoundingClientRect().right,
         switchMetaRightGap: pane.getBoundingClientRect().right - switchMeta.getBoundingClientRect().right,
         branchRowHeights: branchRows.map((li) => Math.round(li.getBoundingClientRect().height)),
+        myTasksExpanded: document.querySelector('[data-testid="branch-section-my-tasks"] button').getAttribute("aria-expanded"),
+        remotesExpanded: document.querySelector('[data-testid="branch-section-remotes"] button').getAttribute("aria-expanded"),
       };
     `);
 
@@ -331,7 +333,9 @@ describe.runIf(Boolean(chromiumExe))("Classic Layout rendered 1280x820 browser v
     expect(layoutMetrics.switchMetaRightGap).toBeLessThan(120);
 
     // Compact branch rows are 24-26px tall
-    expect(layoutMetrics.branchRowHeights.length).toBeGreaterThan(4);
+    expect(layoutMetrics.branchRowHeights.length).toBeGreaterThan(0);
+    expect(layoutMetrics.myTasksExpanded).toBe("true");
+    expect(layoutMetrics.remotesExpanded).toBe("false");
     for (const h of layoutMetrics.branchRowHeights) {
       expect(h).toBeGreaterThanOrEqual(24);
       expect(h).toBeLessThanOrEqual(26);
@@ -611,13 +615,13 @@ describe.runIf(Boolean(chromiumExe))("Classic Layout rendered 1280x820 browser v
       const link = document.querySelector('[data-testid="branch-connect-tracker-link"]');
       const footer = document.querySelector('[data-testid="operation-drawer"]');
       return {
-        hasEmptyTasksParagraph: Boolean(document.querySelector('[data-testid="branch-my-tasks-empty"]')),
+        connectInMyTasks: Boolean(link.closest('[data-testid="branch-section-my-tasks"]')),
         connectLinkHeight: Math.round(link.getBoundingClientRect().height),
         footerBottom: footer.getBoundingClientRect().bottom,
         hasCollapsedCopyBtn: Boolean(document.querySelector('[data-testid="drawer-copy-diagnostics-btn"]')),
       };
     `);
-    expect(genericMetrics.hasEmptyTasksParagraph).toBe(false);
+    expect(genericMetrics.connectInMyTasks).toBe(true);
     expect(genericMetrics.connectLinkHeight).toBeLessThanOrEqual(24);
     expect(genericMetrics.footerBottom).toBeLessThanOrEqual(VIEWPORT.height);
     expect(genericMetrics.hasCollapsedCopyBtn).toBe(false);

@@ -97,10 +97,14 @@ export function SharedViewRouter({ view }: SharedViewRouterProps) {
           <LazyScriptsView key={`scripts-${projectKey}`} />
         </Suspense>
       );
+    case "project-settings":
     case "settings":
       return (
         <Suspense fallback={<ViewLoadingFallback label={t.loadingMetadata} />}>
-          <LazySettingsView />
+          <LazySettingsView
+            key={view === "project-settings" ? `project-settings-${projectKey}` : "app-settings"}
+            projectScope={view === "project-settings"}
+          />
         </Suspense>
       );
   }

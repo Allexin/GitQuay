@@ -27,7 +27,8 @@ use crate::adapter::{
     AdapterRegistry, DiffMergeTool, DiffMergeToolKind, EngineAdapter, ProjectContext,
 };
 use crate::config::{
-    load_local_ignore, load_repo_config, save_local_ignore, validate_and_normalize_ignore_path,
+    load_local_ignore, load_repo_config, load_repo_state, save_local_ignore,
+    validate_and_normalize_ignore_path,
 };
 use crate::error::{AppError, ErrorCategory, RecoveryAction, TechnicalDetails};
 use crate::git::parsers::{parse_diff_name_status_z, parse_push_porcelain, DiffEntry, DiffStatus};
@@ -136,7 +137,7 @@ pub struct LocalChangesResponse {
     /// Optional suggested commit message prefix derived from the current branch / task key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_commit_prefix: Option<String>,
-    /// Effective `AppSettings::auto_prefix_commit_message` flag.
+    /// Effective repository preference for automatic commit prefixes.
     pub auto_prefix_enabled: bool,
     pub items: Vec<LocalChangeItem>,
     pub local_ignore_paths: Vec<String>,
@@ -251,7 +252,7 @@ pub struct CommitRequest {
     /// locally ignored paths when deliberately selected by the user).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paths: Option<Vec<String>>,
-    /// Overrides `AppSettings::auto_prefix_commit_message` for this commit when set.
+    /// Overrides the repository's automatic commit prefix preference for this commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_prefix: Option<bool>,
     /// Optional explicit task key (e.g., `"PROJ-123"`) used instead of parsing the branch name.
@@ -682,10 +683,10 @@ pub async fn list_local_changes(ctx: &WorkflowContext) -> Result<LocalChangesRes
     let git_dir = ctx.handle.git_dir().to_path_buf();
     let git = ctx.handle.git_runner().clone();
     let project_id = ctx.handle.project_id().to_string();
-    let auto_prefix_enabled = ctx.project.settings.auto_prefix_commit_message;
-
     ctx.handle
         .run_background(BackgroundOperation::Status, move |cancel| async move {
+            let auto_prefix_enabled =
+                load_repo_state(&git_dir)?.preferences.auto_prefix_commit_message;
             let status = git.status(&repo_path, Some(cancel)).await?;
             let local_ignore_paths = load_local_ignore(&git_dir)?;
 
@@ -1816,12 +1817,13 @@ pub async fn suggest_commit_prefix(
     explicit_task_key: Option<String>,
 ) -> Result<CommitPrefixSuggestion, AppError> {
     let repo_path = ctx.handle.repo_path().to_path_buf();
+    let git_dir = ctx.handle.git_dir().to_path_buf();
     let git = ctx.handle.git_runner().clone();
     let project_id = ctx.handle.project_id().to_string();
-    let auto_prefix_enabled = ctx.project.settings.auto_prefix_commit_message;
-
     ctx.handle
         .run_background(BackgroundOperation::Status, move |cancel| async move {
+            let auto_prefix_enabled =
+                load_repo_state(&git_dir)?.preferences.auto_prefix_commit_message;
             let status = git.status(&repo_path, Some(cancel)).await?;
             let branch = status.branch.head;
             let resolved_task_key = explicit_task_key
@@ -2052,9 +2054,10 @@ where
 
     // Determine and apply optional commit message auto-prefix using the authoritative checked-out
     // branch inside the Exclusive Mutation Lane.
-    let auto_prefix_enabled = request
-        .auto_prefix
-        .unwrap_or(ctx.project.settings.auto_prefix_commit_message);
+    let auto_prefix_enabled = match request.auto_prefix {
+        Some(override_value) => override_value,
+        None => load_repo_state(git_dir)?.preferences.auto_prefix_commit_message,
+    };
     let resolved_prefix = if auto_prefix_enabled {
         let explicit_prefix = request
             .commit_prefix

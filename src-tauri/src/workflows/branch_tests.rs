@@ -288,11 +288,10 @@ async fn branch_naming_rules_work_with_gitquay_json_settings_override_and_strict
 
     let manager = ProjectManager::new();
     let handle = open_test_handle(&manager, "naming-proj", repo, git.clone()).await;
-    let settings = AppSettings {
-        branch_user_handle: Some("AllexOverride".to_string()),
-        ..AppSettings::default()
-    };
-    let project_ctx = ProjectContext::new(repo).with_settings(settings);
+    let mut state = crate::config::load_repo_state(handle.git_dir()).unwrap();
+    state.preferences.branch_user_handle = Some("AllexOverride".to_string());
+    crate::config::save_repo_state(handle.git_dir(), &state).unwrap();
+    let project_ctx = ProjectContext::new(repo);
     let ctx = WorkflowContext::new(
         handle.clone(),
         project_ctx,

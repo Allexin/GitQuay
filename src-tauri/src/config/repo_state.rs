@@ -57,6 +57,23 @@ pub struct TrackerTrustApproval {
     pub allowed_origins: Vec<String>,
 }
 
+/// User preferences for a single repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectPreferences {
+    pub auto_prefix_commit_message: bool,
+    pub branch_user_handle: Option<String>,
+}
+
+impl Default for ProjectPreferences {
+    fn default() -> Self {
+        Self {
+            auto_prefix_commit_message: true,
+            branch_user_handle: None,
+        }
+    }
+}
+
 /// Per-repository local user state stored in `<git_dir>/gitquay/state.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", default)]
@@ -66,6 +83,7 @@ pub struct RepoLocalState {
     /// User-pinned favorite branch names for this repository.
     #[serde(default)]
     pub favorite_branches: Vec<String>,
+    pub preferences: ProjectPreferences,
     /// Optional per-repo task tracker proxy (non-secret fields only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_tracker_proxy: Option<ProxyConfig>,
@@ -83,6 +101,7 @@ impl Default for RepoLocalState {
         Self {
             version: REPO_STATE_VERSION,
             favorite_branches: Vec::new(),
+            preferences: ProjectPreferences::default(),
             task_tracker_proxy: None,
             task_tracker_settings: BTreeMap::new(),
             task_tracker_trust: None,

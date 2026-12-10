@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   commands,
   type AppError,
@@ -7,7 +7,6 @@ import {
   type BranchDiffResponse,
   type BranchFileDiffResponse,
   type BranchItem,
-  type BranchTreeResponse,
   type CreateBranchResult,
   type IntegratePreflightResult,
   type SwitchBranchPreflightResult,
@@ -23,6 +22,8 @@ import {
   formatLaunchDiffFeedback,
   getDiffStatusBadge,
   getTaskStatusBadgeClass,
+  groupBranchesByPath,
+  type BranchFolder,
   isSafeHttpUrl,
   openSafeExternalUrl,
   type TaskTrackerBranchItem,
@@ -87,14 +88,15 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
   const {
     activeProjectId,
     dashboard,
-    branchTree: storeBranchTree,
+    branchTree: effectiveTree,
+    branchViewStates,
+    dashboardLoading: loadingTree,
     myTasks,
     trackerCapabilities,
     trackerConfigured,
     trackerLoading,
     trackerError,
     refreshTasks,
-    projectDataVersion,
     branchDiffTarget,
     openBranchDiff,
     clearBranchDiffTarget,
@@ -105,19 +107,36 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     toggleFavoriteBranch,
     markLiveTransaction,
     setActiveView,
-    setSettingsSection,
     pushError,
   } = useWorkspace();
 
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
 
-  const [localBranchTree, setLocalBranchTree] = useState<BranchTreeResponse | null>(null);
-  const [loadingTree, setLoadingTree] = useState(false);
-  const [filterQuery, setFilterQuery] = useState("");
-  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
-  const [selectedRefname, setSelectedRefname] = useState<string | null>(null);
-  const [selectedTaskKey, setSelectedTaskKey] = useState<string | null>(null);
+  const viewStateKey = `${compact ? "compact" : "full"}:${activeProjectId}`;
+  const cachedView = branchViewStates.get(viewStateKey);
+  const [filterQuery, setFilterQuery] = useState(cachedView?.filterQuery ?? "");
+  const [collapsedSections, setCollapsedSections] = useState(cachedView?.collapsedSections ?? {});
+  const [selectedRefname, setSelectedRefname] = useState(cachedView?.selectedRefname ?? null);
+  const [selectedTaskKey, setSelectedTaskKey] = useState(cachedView?.selectedTaskKey ?? null);
+  const treeScrollRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (treeScrollRef.current) {
+      treeScrollRef.current.scrollTop = branchViewStates.get(viewStateKey)?.scrollTop ?? 0;
+    }
+  }, [branchViewStates, viewStateKey]);
+
+  useLayoutEffect(() => {
+    if (!activeProjectId) return;
+    branchViewStates.set(viewStateKey, {
+      filterQuery,
+      collapsedSections,
+      selectedRefname,
+      selectedTaskKey,
+      scrollTop: branchViewStates.get(viewStateKey)?.scrollTop ?? 0,
+    });
+  }, [activeProjectId, branchViewStates, viewStateKey, filterQuery, collapsedSections, selectedRefname, selectedTaskKey]);
   const [taskDetailsRefreshSeq, setTaskDetailsRefreshSeq] = useState(0);
   const [transitionDialog, setTransitionDialog] = useState<TransitionDialogState | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -163,7 +182,6 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
   const [launchFeedback, setLaunchFeedback] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
-  const treeReqSeqRef = useRef(0);
   const branchDiffReqSeqRef = useRef(0);
   const fileDiffReqSeqRef = useRef(0);
   const switchPreflightSeqRef = useRef(0);
@@ -174,7 +192,6 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      treeReqSeqRef.current += 1;
       branchDiffReqSeqRef.current += 1;
       fileDiffReqSeqRef.current += 1;
       switchPreflightSeqRef.current += 1;
@@ -185,17 +202,6 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     };
   }, [clearPendingBranchAction, compact]);
 
-  const effectiveTree: BranchTreeResponse | null = useMemo(() => {
-    if (!activeProjectId) return null;
-    if (localBranchTree && localBranchTree.projectId === activeProjectId) {
-      return localBranchTree;
-    }
-    if (storeBranchTree && storeBranchTree.projectId === activeProjectId) {
-      return storeBranchTree;
-    }
-    return null;
-  }, [activeProjectId, localBranchTree, storeBranchTree]);
-
   // Clear project-scoped view state and invalidate in-flight preflights when activeProjectId changes.
   // Skip initial mount so passive mount effects cannot wipe interactions opened immediately after first paint.
   const prevProjectIdRef = useRef<string | null>(activeProjectId);
@@ -204,12 +210,10 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
       return;
     }
     prevProjectIdRef.current = activeProjectId;
-    treeReqSeqRef.current += 1;
     branchDiffReqSeqRef.current += 1;
     fileDiffReqSeqRef.current += 1;
     switchPreflightSeqRef.current += 1;
     integratePreflightSeqRef.current += 1;
-    setLocalBranchTree(null);
     setSelectedRefname(null);
     setSelectedTaskKey(null);
     setTransitionDialog(null);
@@ -232,54 +236,12 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     setCreateDialog({ open: false, startPoint: null, taskKey: null, taskType: null, task: null });
   }, [activeProjectId]);
 
-  const loadBranchTree = useCallback(
-    async (targetProjectId?: string) => {
-      const originProjectId = targetProjectId ?? activeProjectIdRef.current;
-      if (!originProjectId || !isTauri()) return;
-
-      const seq = ++treeReqSeqRef.current;
-      setLoadingTree(true);
-      try {
-        const res = await commands.listBranchTree(originProjectId);
-        if (treeReqSeqRef.current !== seq || activeProjectIdRef.current !== originProjectId) return;
-        if (res.status === "ok") {
-          setLocalBranchTree(res.data);
-        } else {
-          const normalized = normalizeIpcError(res.error, "branch.list", "list_branch_tree");
-          pushError(normalized.error, {
-            isFallback: normalized.isFallback,
-            projectId: originProjectId,
-            retryHandler: () => loadBranchTree(originProjectId),
-          });
-        }
-      } catch (err: unknown) {
-        if (treeReqSeqRef.current !== seq || activeProjectIdRef.current !== originProjectId) return;
-        const normalized = normalizeIpcError(err, "branch.list", "list_branch_tree");
-        pushError(normalized.error, {
-          isFallback: normalized.isFallback,
-          projectId: originProjectId,
-          retryHandler: () => loadBranchTree(originProjectId),
-        });
-      } finally {
-        if (treeReqSeqRef.current === seq && activeProjectIdRef.current === originProjectId) {
-          setLoadingTree(false);
-        }
-      }
-    },
-    [pushError],
-  );
-
+  const requestedTreeProject = useRef<string | null>(null);
   useEffect(() => {
-    if (!activeProjectId || !isTauri()) return;
-    void loadBranchTree(activeProjectId);
-  }, [activeProjectId, projectDataVersion, loadBranchTree]);
-
-  // Keep localBranchTree synced with store refreshes when non-Tauri or after store updates
-  useEffect(() => {
-    if (storeBranchTree && storeBranchTree.projectId === activeProjectId) {
-      setLocalBranchTree(storeBranchTree);
-    }
-  }, [storeBranchTree, activeProjectId]);
+    if (!activeProjectId || requestedTreeProject.current === activeProjectId) return;
+    requestedTreeProject.current = activeProjectId;
+    if (!effectiveTree) void refreshDashboard(activeProjectId, { coalesce: true });
+  }, [activeProjectId, effectiveTree, refreshDashboard]);
 
   // Honor branchDiffTarget when opened from Classic compact tree
   useEffect(() => {
@@ -581,7 +543,6 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           if (!pausedInReviewOrConflict) {
             setStatusBanner(t.branchesSwitchSuccess.replace("{branch}", res.data.resolvedBranch));
           }
-          await loadBranchTree(originProjectId);
           if (pausedInReviewOrConflict) {
             setActiveView("conflicts");
           }
@@ -782,7 +743,6 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
         // Only apply local component UI updates and automatic navigation when still mounted on the same project.
         if (mountedRef.current && activeProjectIdRef.current === originProjectId) {
           setIntegrateIntoModal(null);
-          await loadBranchTree(originProjectId);
           if (pausedInReviewOrConflict) {
             setActiveView("conflicts");
           }
@@ -857,7 +817,6 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
                   .replace("{remote}", res.data.remote)
                   .replace("{target}", res.data.targetBranch),
           );
-          await loadBranchTree(originProjectId);
         }
       } else {
         const normalized = normalizeIpcError(
@@ -923,7 +882,6 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
             setDiffTargetRef(null);
             setBranchDiff(null);
           }
-          await loadBranchTree(originProjectId);
         }
       } else {
         const normalized = normalizeIpcError(res.error, "branch.delete", "delete_local_branch");
@@ -1068,7 +1026,6 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     );
     if (activeProjectId) {
       await refreshDashboard(activeProjectId);
-      await loadBranchTree(activeProjectId);
     }
   };
 
@@ -1083,8 +1040,13 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     });
   };
 
-  const toggleSection = (sectionKey: string) => {
-    setCollapsedSections((prev) => ({ ...prev, [sectionKey]: !prev[sectionKey] }));
+  const filtering = filterQuery.trim().length > 0;
+  const isCollapsed = (key: string, expandedByDefault: boolean) =>
+    collapsedSections[filtering ? `search:${key}` : key] ?? !(filtering || expandedByDefault);
+
+  const toggleSection = (key: string, expandedByDefault: boolean) => {
+    const stateKey = filtering ? `search:${key}` : key;
+    setCollapsedSections((prev) => ({ ...prev, [stateKey]: !isCollapsed(key, expandedByDefault) }));
   };
 
   const filteredDiffFiles = useMemo(() => {
@@ -1098,7 +1060,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     );
   }, [branchDiff?.files, diffFileFilter]);
 
-  const renderBranchRow = (branch: BranchItem, sectionPrefix: string) => {
+  const renderBranchRow = (branch: BranchItem, sectionPrefix: string, label = branch.name) => {
     const linkedTask = findLinkedTaskForBranch(branch, myTasks);
     const isSelected = selectedRefname === branch.refname;
     return (
@@ -1119,6 +1081,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
       >
         <button
           type="button"
+          aria-pressed={isSelected}
           onClick={() => handleBranchRowPrimaryClick(branch)}
           onDoubleClick={() => {
             if (
@@ -1145,7 +1108,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
             }`}
             title={branch.name}
           >
-            {branch.isCurrent ? `● ${branch.name}` : branch.name}
+            {branch.isCurrent ? `● ${label}` : label}
           </span>
           {branch.isCurrent && (
             <span className="shrink-0 rounded bg-[var(--gq-accent-soft)] px-1.5 py-0 text-[10px] leading-4 font-semibold text-[var(--gq-accent-text)]">
@@ -1434,32 +1397,88 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
     );
   };
 
-  const hideEmptyCompactTasksSection =
-    compact && !trackerConfigured && myTasks.length === 0 && !trackerLoading && !trackerError;
+
+  const localTree = useMemo(() => groupBranchesByPath(filteredLocal), [filteredLocal]);
+  const remoteTree = useMemo(() => groupBranchesByPath(filteredRemotes), [filteredRemotes]);
+
+  useLayoutEffect(() => {
+    if (!effectiveTree?.currentBranch) return;
+    const folders = effectiveTree.currentBranch.split("/").slice(0, -1);
+    const openedPath = ["local"];
+    for (const folder of folders) {
+      openedPath.push(`${openedPath.at(-1)}/${folder}`);
+    }
+    setCollapsedSections((prev) => {
+      if (openedPath.every((key) => key in prev)) return prev;
+      const next = { ...prev };
+      for (const key of openedPath) next[key] ??= false;
+      return next;
+    });
+  }, [effectiveTree?.currentBranch]);
+
+  const renderBranchFolder = (folder: BranchFolder, section: string, path: string) => (
+    <ul className={compact ? "space-y-px" : "space-y-0.5"}>
+      {[...folder.folders].map(([name, child]) => {
+        const childPath = `${path}/${name}`;
+        const collapsed = isCollapsed(childPath, child.containsCurrent);
+        return (
+          <li key={childPath}>
+            <button
+              type="button"
+              aria-expanded={!collapsed}
+              title={childPath.slice(section.length + 1)}
+              onClick={() => toggleSection(childPath, child.containsCurrent)}
+              className="w-full min-w-0 truncate rounded px-2 py-1 text-left font-mono text-[var(--gq-text-muted)] hover:bg-[var(--gq-surface-elevated)] cursor-pointer"
+            >
+              <span aria-hidden="true">{collapsed ? "? " : "? "}</span>{name}
+            </button>
+            {!collapsed && (
+              <div className="ml-2 border-l border-[var(--gq-border)] pl-2">
+                {renderBranchFolder(child, section, childPath)}
+              </div>
+            )}
+          </li>
+        );
+      })}
+      {folder.branches.map((branch) =>
+        renderBranchRow(branch, section, branch.name.slice(branch.name.lastIndexOf("/") + 1)),
+      )}
+    </ul>
+  );
 
   const renderCategorizedTree = () => (
     <div
+      ref={treeScrollRef}
+      data-testid="branch-tree-scroll"
+      onScroll={(event) => {
+        const state = branchViewStates.get(viewStateKey);
+        if (state) state.scrollTop = event.currentTarget.scrollTop;
+      }}
       className={
         compact
           ? "flex-1 min-h-0 overflow-y-auto p-1.5 space-y-2 text-xs"
           : "flex-1 min-h-0 overflow-y-auto p-3 space-y-4 text-xs"
       }
     >
+      {loadingTree && !effectiveTree && (
+        <p role="status" className="px-1 text-[var(--gq-text-muted)]">{t.branchesLoading}</p>
+      )}
       {/* Favorites */}
       <section data-testid="branch-section-favorites" className="space-y-0.5">
         <button
           type="button"
-          onClick={() => toggleSection("favorites")}
+          aria-expanded={!isCollapsed("favorites", false)}
+          onClick={() => toggleSection("favorites", false)}
           className="w-full flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
         >
           <span>
-            {collapsedSections.favorites ? "▸" : "▾"} {t.branchSectionFavorites}
+            {isCollapsed("favorites", false) ? "▸" : "▾"} {t.branchSectionFavorites}
           </span>
           <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
             {filteredFavorites.length}
           </span>
         </button>
-        {!collapsedSections.favorites && (
+        {!isCollapsed("favorites", false) && (
           filteredFavorites.length === 0 ? (
             <p className="text-[var(--gq-text-subtle)] py-0.5 pl-3">
               {filterQuery.trim() ? t.branchNoMatches : t.sidebarFavoritesEmpty}
@@ -1472,106 +1491,104 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
         )}
       </section>
 
-      {/* My Tasks (hidden/collapsed to a subtle 1-line link in compact sidebar when unconfigured & 0 tasks) */}
-      {!hideEmptyCompactTasksSection && (
-        <section data-testid="branch-section-my-tasks" className="space-y-1">
-          <div className="flex items-center justify-between gap-2 px-1">
+      {/* My Tasks */}
+      <section data-testid="branch-section-my-tasks" className="space-y-1">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <button
+            type="button"
+            aria-expanded={!isCollapsed("myTasks", true)}
+            onClick={() => toggleSection("myTasks", true)}
+            className="flex-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
+          >
+            <span>
+              {isCollapsed("myTasks", true) ? "▸" : "▾"} {t.branchSectionMyTasks}
+            </span>
+            <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
+              {filteredTasks.length}
+            </span>
+          </button>
+          {activeProjectId && (
             <button
               type="button"
-              onClick={() => toggleSection("myTasks")}
-              className="flex-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
+              data-testid="branch-connect-tracker-link"
+              onClick={() => setActiveView("project-settings")}
+              className="shrink-0 px-1 text-[11px] text-[var(--gq-accent-text)] hover:underline cursor-pointer"
             >
-              <span>
-                {collapsedSections.myTasks ? "▸" : "▾"} {t.branchSectionMyTasks}
-              </span>
-              <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
-                {filteredTasks.length}
-              </span>
+              {trackerConfigured ? t.trackerOpenSettings : t.branchesConnectTaskTracker}
             </button>
-            {trackerConfigured && activeProjectId && (
-              <button
-                type="button"
-                data-testid="branch-my-tasks-refresh-btn"
-                disabled={trackerLoading}
-                title={t.trackerRefreshTasks}
-                onClick={() => void refreshTasks(activeProjectId, { force: true })}
-                className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[var(--gq-text-muted)] cursor-pointer"
-              >
-                ↻
-              </button>
-            )}
-          </div>
-          {!collapsedSections.myTasks && (
-            trackerLoading && filteredTasks.length === 0 ? (
-              <p className="text-[var(--gq-text-subtle)] py-0.5 pl-3">{t.trackerLoadingTasks}</p>
-            ) : trackerError && filteredTasks.length === 0 ? (
-              <div
-                data-testid="branch-my-tasks-error"
-                className="rounded-lg border border-rose-500/40 bg-[var(--gq-danger-soft)] p-2.5 space-y-1.5 text-[11px]"
-              >
-                <p className="font-semibold text-[var(--gq-danger)]">{t.trackerLoadError}</p>
-                <p className="text-[var(--gq-text-muted)]">{trackerError.message}</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {activeProjectId && (
-                    <button
-                      type="button"
-                      onClick={() => void refreshTasks(activeProjectId, { force: true })}
-                      className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium cursor-pointer"
-                    >
-                      {t.trackerRefreshTasks}
-                    </button>
-                  )}
+          )}
+          {trackerConfigured && activeProjectId && (
+            <button
+              type="button"
+              data-testid="branch-my-tasks-refresh-btn"
+              disabled={trackerLoading}
+              title={t.trackerRefreshTasks}
+              onClick={() => void refreshTasks(activeProjectId, { force: true })}
+              className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[var(--gq-text-muted)] cursor-pointer"
+            >
+              ↻
+            </button>
+          )}
+        </div>
+        {!isCollapsed("myTasks", true) && (
+          trackerLoading && filteredTasks.length === 0 ? (
+            <p className="text-[var(--gq-text-subtle)] py-0.5 pl-3">{t.trackerLoadingTasks}</p>
+          ) : trackerError && filteredTasks.length === 0 ? (
+            <div
+              data-testid="branch-my-tasks-error"
+              className="rounded-lg border border-rose-500/40 bg-[var(--gq-danger-soft)] p-2.5 space-y-1.5 text-[11px]"
+            >
+              <p className="font-semibold text-[var(--gq-danger)]">{t.trackerLoadError}</p>
+              <p className="text-[var(--gq-text-muted)]">{trackerError.message}</p>
+              <div className="flex flex-wrap gap-1.5">
+                {activeProjectId && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setSettingsSection("task-tracker");
-                      setActiveView("settings");
-                    }}
-                    className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--gq-accent-text)] cursor-pointer"
+                    onClick={() => void refreshTasks(activeProjectId, { force: true })}
+                    className="rounded border border-[var(--gq-border)] bg-[var(--gq-surface)] px-2 py-0.5 text-[10px] font-medium cursor-pointer"
                   >
-                    {t.trackerOpenSettings}
+                    {t.trackerRefreshTasks}
                   </button>
-                </div>
+                )}
               </div>
-            ) : filteredTasks.length === 0 ? (
-              <p
-                data-testid="branch-my-tasks-empty"
-                className="text-[var(--gq-text-subtle)] py-0.5 pl-3 leading-relaxed"
-              >
-                {filterQuery.trim() ? t.branchNoMatches : t.branchesMyTasksPlaceholder}
-              </p>
-            ) : (
-              <ul className={compact ? "space-y-1" : "space-y-1.5"}>
-                {filteredTasks.map(renderTaskRow)}
-              </ul>
-            )
-          )}
-        </section>
-      )}
+            </div>
+          ) : filteredTasks.length === 0 ? (
+            <p
+              data-testid="branch-my-tasks-empty"
+              className="text-[var(--gq-text-subtle)] py-0.5 pl-3 leading-relaxed"
+            >
+              {filterQuery.trim() ? t.branchNoMatches : t.branchesMyTasksPlaceholder}
+            </p>
+          ) : (
+            <ul className={compact ? "space-y-1" : "space-y-1.5"}>
+              {filteredTasks.map(renderTaskRow)}
+            </ul>
+          )
+        )}
+      </section>
 
       {/* Local */}
       <section data-testid="branch-section-local" className="space-y-0.5">
         <button
           type="button"
-          onClick={() => toggleSection("local")}
+          aria-expanded={!isCollapsed("local", localTree.containsCurrent)}
+          onClick={() => toggleSection("local", localTree.containsCurrent)}
           className="w-full flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
         >
           <span>
-            {collapsedSections.local ? "▸" : "▾"} {t.branchSectionLocal}
+            {isCollapsed("local", localTree.containsCurrent) ? "▸" : "▾"} {t.branchSectionLocal}
           </span>
           <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
             {filteredLocal.length}
           </span>
         </button>
-        {!collapsedSections.local && (
+        {!isCollapsed("local", localTree.containsCurrent) && (
           filteredLocal.length === 0 ? (
             <p className="text-[var(--gq-text-subtle)] py-0.5 pl-3">
               {filterQuery.trim() ? t.branchNoMatches : t.branchesEmptyLocal}
             </p>
           ) : (
-            <ul className={compact ? "space-y-px" : "space-y-0.5"}>
-              {filteredLocal.map((b) => renderBranchRow(b, "local"))}
-            </ul>
+            renderBranchFolder(localTree, "local", "local")
           )
         )}
       </section>
@@ -1580,45 +1597,28 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
       <section data-testid="branch-section-remotes" className="space-y-0.5">
         <button
           type="button"
-          onClick={() => toggleSection("remotes")}
+          aria-expanded={!isCollapsed("remotes", remoteTree.containsCurrent)}
+          onClick={() => toggleSection("remotes", remoteTree.containsCurrent)}
           className="w-full flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--gq-text-subtle)] hover:text-[var(--gq-text)] cursor-pointer"
         >
           <span>
-            {collapsedSections.remotes ? "▸" : "▾"} {t.branchSectionRemotes}
+            {isCollapsed("remotes", remoteTree.containsCurrent) ? "▸" : "▾"} {t.branchSectionRemotes}
           </span>
           <span className="font-mono tabular-nums text-[var(--gq-text-muted)]">
             {filteredRemotes.length}
           </span>
         </button>
-        {!collapsedSections.remotes && (
+        {!isCollapsed("remotes", remoteTree.containsCurrent) && (
           filteredRemotes.length === 0 ? (
             <p className="text-[var(--gq-text-subtle)] py-0.5 pl-3">
               {filterQuery.trim() ? t.branchNoMatches : t.branchesEmptyRemotes}
             </p>
           ) : (
-            <ul className={compact ? "space-y-px" : "space-y-0.5"}>
-              {filteredRemotes.map((b) => renderBranchRow(b, "remote"))}
-            </ul>
+            renderBranchFolder(remoteTree, "remote", "remote")
           )
         )}
       </section>
 
-      {/* Subtle 1-line Connect task tracker link in compact mode when unconfigured & 0 tasks */}
-      {hideEmptyCompactTasksSection && (
-        <div className="pt-1 border-t border-[var(--gq-border)]/60 px-1">
-          <button
-            type="button"
-            data-testid="branch-connect-tracker-link"
-            onClick={() => {
-              setSettingsSection("task-tracker");
-              setActiveView("settings");
-            }}
-            className="text-[11px] text-[var(--gq-text-subtle)] hover:text-[var(--gq-accent-text)] hover:underline cursor-pointer"
-          >
-            {t.branchesConnectTaskTracker}
-          </button>
-        </div>
-      )}
     </div>
   );
 
@@ -2247,7 +2247,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
           <button
             type="button"
             disabled={loadingTree}
-            onClick={() => void loadBranchTree(activeProjectId)}
+            onClick={() => void refreshDashboard(activeProjectId)}
             className="rounded-lg border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-[var(--gq-text)] cursor-pointer"
           >
             {t.refresh}
@@ -2329,11 +2329,7 @@ export function BranchesView({ compact = false }: BranchesViewProps) {
             )}
           </div>
 
-          {loadingTree && !effectiveTree && myTasks.length === 0 ? (
-            <div className="p-5 text-xs text-[var(--gq-text-muted)]">{t.branchesLoading}</div>
-          ) : (
-            renderCategorizedTree()
-          )}
+          {renderCategorizedTree()}
         </div>
 
         {/* Right Pane: Task Details Card OR Branch Details, Quick Actions & Diff with Current */}

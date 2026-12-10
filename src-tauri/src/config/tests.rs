@@ -8,6 +8,43 @@ use crate::config::*;
 use crate::error::ErrorCategory;
 
 #[test]
+fn legacy_jira_config_is_normalized_and_unchanged_cache_is_not_rewritten() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    let git_dir = repo.join(".git");
+    let legacy = repo.join(LEGACY_REPO_CONFIG_FILENAME);
+    let original = r#"{"TaskTracker":{"Type":"jira","Config":{"RestAPI":"https://jira.example.test/","Board":7},"UserSettings":[{"Name":"APIToken","DefaultValue":"must-not-be-used"}]}}"#;
+    fs::write(&legacy, original).unwrap();
+
+    let first = load_repo_config(repo, &git_dir).unwrap();
+    assert_eq!(first.source, RepoConfigSource::LegacyDgsJson);
+    let tracker = first.config.task_tracker.unwrap();
+    assert_eq!(tracker.config["baseUrl"], "https://jira.example.test/");
+    assert_eq!(tracker.config["Board"], 7);
+    assert!(tracker.user_settings[0].secret);
+    assert!(tracker.user_settings[0].default_value.is_none());
+
+    let cache_path = repo_config_cache_path(&git_dir);
+    let cache = fs::read_to_string(&cache_path).unwrap();
+    assert!(!cache.contains("must-not-be-used"));
+    // A semantically identical cache with different formatting must not get a filesystem update.
+    let unchanged = format!("\n{cache}");
+    fs::write(&cache_path, &unchanged).unwrap();
+    load_repo_config(repo, &git_dir).unwrap();
+    assert_eq!(fs::read_to_string(&cache_path).unwrap(), unchanged);
+
+    fs::write(&legacy, original.replace("jira.example.test", "other.example.test")).unwrap();
+    load_repo_config(repo, &git_dir).unwrap();
+    fs::remove_file(&legacy).unwrap();
+    let cached = load_repo_config(repo, &git_dir).unwrap();
+    assert_eq!(cached.source, RepoConfigSource::Cached);
+    assert_eq!(
+        cached.config.task_tracker.unwrap().config["baseUrl"],
+        "https://other.example.test/"
+    );
+}
+
+#[test]
 fn app_settings_defaults_round_trip_and_unknown_fields_degrade_cleanly() {
     let dir = tempfile::tempdir().expect("tempdir should be created");
     let paths = ConfigPaths::from_base_dir(dir.path());
@@ -23,7 +60,6 @@ fn app_settings_defaults_round_trip_and_unknown_fields_degrade_cleanly() {
         DEFAULT_REMOTE_POLL_INTERVAL_SECS
     );
     assert!(defaults.auto_regen_sln);
-    assert!(defaults.auto_prefix_commit_message);
     assert_eq!(defaults.update_channel, UpdateChannel::Stable);
 
     // Save custom settings atomically and round-trip.
@@ -40,8 +76,6 @@ fn app_settings_defaults_round_trip_and_unknown_fields_degrade_cleanly() {
         git_path_override: Some("/usr/local/bin/git".to_string()),
         remote_poll_interval_secs: 30,
         auto_regen_sln: false,
-        auto_prefix_commit_message: true,
-        branch_user_handle: Some("Allex".to_string()),
         lfs_auto_unlock_on_commit: true,
         lfs_auto_unlock_on_revert: false,
         tray: TraySettings {
@@ -87,7 +121,6 @@ fn app_settings_defaults_round_trip_and_unknown_fields_degrade_cleanly() {
         DEFAULT_REMOTE_POLL_INTERVAL_SECS
     );
     assert!(degraded.auto_regen_sln);
-    assert!(degraded.auto_prefix_commit_message);
 }
 
 #[test]
@@ -447,6 +480,10 @@ fn repo_state_and_local_ignore_persist_and_normalize_cleanly() {
         }),
         task_tracker_settings: settings,
         task_tracker_trust: None,
+        preferences: crate::config::repo_state::ProjectPreferences {
+            auto_prefix_commit_message: false,
+            branch_user_handle: Some("allex".into()),
+        },
     };
     save_repo_state(&git_dir, &state).expect("save repo state");
     assert_eq!(load_repo_state(&git_dir).expect("reload state"), state);

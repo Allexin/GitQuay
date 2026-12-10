@@ -101,6 +101,28 @@ async getProjectDashboard(projectId: string) : Promise<Result<ProjectDashboardRe
 }
 },
 /**
+ * Reads user preferences for a single repository.
+ */
+async getProjectPreferences(projectId: string) : Promise<Result<ProjectPreferences, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_project_preferences", { projectId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Saves user preferences for a single repository without modifying other repository state.
+ */
+async saveProjectPreferences(projectId: string, preferences: ProjectPreferences) : Promise<Result<ProjectPreferences, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_project_preferences", { projectId, preferences }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Updates repo-local `user.email` (and optionally `user.name`) without touching `~/.gitconfig`.
  */
 async updateRepoIdentity(request: UpdateRepoIdentityRequest) : Promise<Result<RepoIdentityResponse, AppError>> {
@@ -1186,14 +1208,6 @@ remotePollIntervalSecs?: number;
  */
 autoRegenSln?: boolean;
 /**
- * Automatically prefix commit messages with the branch/task key.
- */
-autoPrefixCommitMessage?: boolean;
-/**
- * Optional user handle override for `{user}` branch naming templates.
- */
-branchUserHandle?: string | null;
-/**
  * Automatically unlock Git LFS locks on committed files (standard Git LFS).
  */
 lfsAutoUnlockOnCommit?: boolean;
@@ -1528,7 +1542,7 @@ export type CommitRequest = { projectId: string; message: string;
  */
 paths?: string[] | null;
 /**
- * Overrides `AppSettings::auto_prefix_commit_message` for this commit when set.
+ * Overrides the repository's automatic commit prefix preference for this commit.
  */
 autoPrefix?: boolean | null;
 /**
@@ -2170,7 +2184,7 @@ export type LocalChangesResponse = { projectId: string; branch: BranchHeader;
  */
 suggestedCommitPrefix?: string | null;
 /**
- * Effective `AppSettings::auto_prefix_commit_message` flag.
+ * Effective repository preference for automatic commit prefixes.
  */
 autoPrefixEnabled: boolean; items: LocalChangeItem[]; localIgnorePaths: string[]; hasUnmerged: boolean; totalCount: number; stagedCount: number; unstagedCount: number; untrackedCount: number; locallyIgnoredCount: number }
 /**
@@ -2405,6 +2419,10 @@ enginePathOverride?: string | null;
  * Additional per-project key/value overrides.
  */
 customOverrides: Partial<{ [key in string]: string }> }
+/**
+ * User preferences for a single repository.
+ */
+export type ProjectPreferences = { autoPrefixCommitMessage: boolean; branchUserHandle: string | null }
 /**
  * Candidate project root discovered via `git ls-tree` + registered `EngineAdapter`s.
  */

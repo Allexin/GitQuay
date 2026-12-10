@@ -395,11 +395,11 @@ pub trait EngineAdapter: Send + Sync {
 
 | Scope | Location | Contents |
 |---|---|---|
-| **App Settings** | `%AppData%/GitQuay/settings.json` | Theme, language (`en`/`ru`), external diff/merge/text tools, poll interval, auto-regen `.sln`, auto-prefix commit message, tray/autostart, update channel |
+| **App Settings** | `%AppData%/GitQuay/settings.json` | Theme, language (`en`/`ru`), external diff/merge/text tools, poll interval, auto-regen `.sln`, tray/autostart, update channel |
 | **Projects Registry** | `%AppData%/GitQuay/projects.json` | Registered projects, adapter ID, custom engine path overrides |
 | **Secrets** | Windows Credential Manager (`keyring`) | Jira API tokens, proxy passwords (never plaintext on disk) |
 | **Repo Config** | `<Repo>/gitquay.json` (fallback: `<Repo>/dgs.json`) + cached `.git/gitquay/config.cached.json` | `version`/`Version`, `taskTracker`/`TaskTracker` (provider type/config/userSettings/helpUrl), `branchNaming` (templates, validationRegex, strict), `sshPublicUrl`/`SSHPublicURL`, `commitFilters`, `lfsLocks`/`Locks` (`enabled`, `unlockOnCommit`). Unknown/legacy fields are safely ignored. |
-| **Per-Repo Local State** | `.git/gitquay/state.json` & `.git/gitquay/ignore` | Favorite branches, local ignore list, per-repo Jira proxy |
+| **Per-Repo Local State** | `.git/gitquay/state.json` & `.git/gitquay/ignore` | Favorite branches, local ignore list, automatic commit prefix, branch user handle override, per-repo Jira proxy |
 | **Transaction Journal** | `.git/gitquay/transaction.json` | Active Zero-Stash transaction state |
 | **Logs** | `%AppData%/GitQuay/logs/` | Rotating per-project & global diagnostic logs |
 

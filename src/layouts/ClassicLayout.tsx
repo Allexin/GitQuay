@@ -357,6 +357,7 @@ export function ClassicLayout() {
     "world-partition": t.navWorldPartition,
     scripts: t.navScripts,
     settings: t.navSettings,
+    "project-settings": t.navProjectSettings,
     clone: t.navCloneProject,
   };
   const overlayTitle = overlayTitleMap[activeView] ?? activeView;
@@ -521,7 +522,7 @@ export function ClassicLayout() {
             )}
           </div>
 
-          {/* Right: Single Settings Button */}
+          {/* Right: Application settings */}
           <div className="flex items-center gap-1.5 pb-1 shrink-0">
             <button
               type="button"
@@ -552,6 +553,14 @@ export function ClassicLayout() {
               >
                 {toolbarPath}
               </span>
+              <button
+                type="button"
+                data-testid="classic-project-settings-btn"
+                onClick={() => setActiveView("project-settings")}
+                className="ml-auto shrink-0 rounded border border-[var(--gq-border)] bg-[var(--gq-surface-elevated)] hover:bg-[var(--gq-surface-subtle)] px-2 text-[11px] leading-4 font-medium cursor-pointer"
+              >
+                {t.navProjectSettings}
+              </button>
             </div>
 
             {/* Dedicated Project Action Toolbar Row (~36px medium buttons with distinct icons + short labels) */}

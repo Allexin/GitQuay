@@ -22,6 +22,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::add_existing_project,
             commands::remove_project,
             commands::get_project_dashboard,
+            commands::get_project_preferences,
+            commands::save_project_preferences,
             commands::update_repo_identity,
             commands::update_repo_remote_url,
             commands::execute_adapter_action,

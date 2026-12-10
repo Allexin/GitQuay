@@ -61,7 +61,16 @@ export type WorkspaceView =
   | "world-partition"
   | "clone"
   | "scripts"
+  | "project-settings"
   | "settings";
+
+export interface BranchViewState {
+  filterQuery: string;
+  collapsedSections: Record<string, boolean>;
+  selectedRefname: string | null;
+  selectedTaskKey: string | null;
+  scrollTop: number;
+}
 
 export type PendingBranchAction =
   | "integrate-into-current"
@@ -123,8 +132,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   gitPathOverride: null,
   remotePollIntervalSecs: 60,
   autoRegenSln: true,
-  autoPrefixCommitMessage: true,
-  branchUserHandle: null,
   lfsAutoUnlockOnCommit: false,
   lfsAutoUnlockOnRevert: false,
   tray: {
@@ -228,6 +235,7 @@ export interface WorkspaceContextValue {
   dashboardStale: boolean;
   branchTree: BranchTreeResponse | null;
   branchTreesByProject: Record<string, BranchTreeResponse>;
+  branchViewStates: Map<string, BranchViewState>;
   myTasks: TaskTrackerBranchItem[];
   myTasksByProject: Record<string, TaskTrackerBranchItem[]>;
   trackerCapabilities: TaskTrackerCapabilities | null;
@@ -251,7 +259,7 @@ export interface WorkspaceContextValue {
   initialLocalChanges: LocalChangesResponse | null;
   initialFileDiffs: Record<string, FileDiffResponse>;
   initialTransactionStatus: TransactionStatusResponse | null;
-  refreshDashboard: (targetProjectId?: string) => Promise<void>;
+  refreshDashboard: (targetProjectId?: string, options?: { coalesce?: boolean }) => Promise<void>;
   refreshLfsLocks: (targetProjectId?: string) => Promise<void>;
 
   // Primary Dashboard & Inline Edit Actions (explicitly project-scoped)
@@ -502,6 +510,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
     Record<string, boolean>
   >({});
 
+  const branchViewStates = useRef(new Map<string, BranchViewState>()).current;
   const [branchTreesByProject, setBranchTreesByProject] = useState<
     Record<string, BranchTreeResponse>
   >(() => ({
@@ -1392,7 +1401,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
   );
 
   const refreshDashboard = useCallback(
-    async (targetProjectId?: string) => {
+    async (targetProjectId?: string, options?: { coalesce?: boolean }) => {
       const projectId = targetProjectId ?? activeProjectIdRef.current;
       if (!projectId || !isTauri()) {
         return;
@@ -1402,7 +1411,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       // at most 1 queued trailing rerun if requested/invalidated during flight.
       const existingPromise = inFlightDashboardByProjectRef.current.get(projectId);
       if (existingPromise) {
-        pendingDashboardRefreshRef.current.add(projectId);
+        if (!options?.coalesce) pendingDashboardRefreshRef.current.add(projectId);
         return existingPromise;
       }
 
@@ -1437,15 +1446,17 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
             return;
           }
 
+          const branchRes = branchSettled.status === "fulfilled"
+            ? branchSettled.value
+            : { status: "error" as const, error: branchSettled.reason as unknown };
+          if (branchRes.status === "ok") {
+            setBranchTreesByProject((prev) => ({ ...prev, [projectId]: branchRes.data }));
+          }
+
           if (dashSettled.status === "rejected") {
             throw dashSettled.reason;
           }
-          if (branchSettled.status === "rejected") {
-            throw branchSettled.reason;
-          }
-
           const dashRes = dashSettled.value;
-          const branchRes = branchSettled.value;
 
           if (dashRes.status === "ok") {
             setDashboardsByProject((prev) => ({ ...prev, [projectId]: dashRes.data }));
@@ -1482,8 +1493,13 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
             });
           }
 
-          if (branchRes.status === "ok") {
-            setBranchTreesByProject((prev) => ({ ...prev, [projectId]: branchRes.data }));
+          if (dashRes.status === "ok" && branchRes.status === "error") {
+            const normalized = normalizeIpcError(branchRes.error, "branch.list", "list_branch_tree");
+            pushError(normalized.error, {
+              isFallback: normalized.isFallback,
+              projectId,
+              retryHandler: () => refreshDashboard(projectId),
+            });
           }
         } catch (err: unknown) {
           const invalidatedDuringFlight =
@@ -2174,7 +2190,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         const entry = addRes.data;
         await loadProjectsFromBackend(entry.id);
         setActiveView((curr) => (curr === "clone" ? "dashboard" : curr));
-        void refreshDashboard(entry.id);
+        void refreshDashboard(entry.id, { coalesce: true });
         return entry;
       }
 
@@ -2237,6 +2253,8 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         setDashboardsByProject(omitKey);
         setDashboardLoadingByProject(omitKey);
         setBranchTreesByProject(omitKey);
+        branchViewStates.delete(`compact:${projectId}`);
+        branchViewStates.delete(`full:${projectId}`);
         setLfsByProject(omitKey);
         setMyTasksByProject(omitKey);
         setTrackerCapabilitiesByProject(omitKey);
@@ -2290,7 +2308,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
         setRemovingProjectId((curr) => (curr === projectId ? null : curr));
       }
     },
-    [clearLiveTransaction, clearProjectStale, projects, pushError, setMcpPartialCommit],
+    [branchViewStates, clearLiveTransaction, clearProjectStale, projects, pushError, setMcpPartialCommit],
   );
 
   const openProjectFolder = useCallback(
@@ -3418,6 +3436,11 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
           break;
         }
         case "OPEN_SETTINGS":
+          if (action.section === "task-tracker" && originProjectId) {
+            selectProject(originProjectId);
+            setActiveView("project-settings");
+            break;
+          }
           setSettingsSection(action.section ?? null);
           setActiveView("settings");
           break;
@@ -3534,6 +3557,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       pushError,
       refreshDashboard,
       rollbackTransaction,
+      selectProject,
       updateFromServer,
     ],
   );
@@ -3712,6 +3736,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       dashboardStale,
       branchTree,
       branchTreesByProject,
+      branchViewStates,
       myTasks,
       myTasksByProject,
       trackerCapabilities,
@@ -3825,6 +3850,7 @@ export function WorkspaceProvider({ initialState, children }: WorkspaceProviderP
       dashboardStale,
       branchTree,
       branchTreesByProject,
+      branchViewStates,
       myTasks,
       myTasksByProject,
       trackerCapabilities,
