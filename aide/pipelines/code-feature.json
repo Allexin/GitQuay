@@ -1,7 +1,7 @@
 {
   "id": "code-feature",
-  "name": "Code feature (Neon -> Tests -> Sol 6.2)",
-  "description": "Implements any GitQuay code change (feature, refactor, or small fix): Implementer (Gemini 4 Neon) -> Build & Test checks -> Reviewer (Sol 6.2) -> Commit.",
+  "name": "Code feature (Sol 6.2 -> Tests -> Sol 6.2)",
+  "description": "Implements any GitQuay code change (feature, refactor, or small fix): Implementer (Sol 6.2) -> Build & Test checks -> Reviewer (Sol 6.2) -> Commit.",
   "engineVersion": 6,
   "params": {
     "taskSpec": {
@@ -14,7 +14,7 @@
     }
   },
   "defaults": {
-    "cli": "antigravity",
+    "cli": "codex",
     "effort": "medium",
     "timeoutMin": 45
   },
@@ -28,9 +28,9 @@
         {
           "type": "agent",
           "id": "implement",
-          "summary": "implements the task using Gemini 4 Neon; on later iterations fixes check failures or review findings",
-          "cli": "antigravity",
-          "model": "gemini-4-neon",
+          "summary": "implements the task using Sol 6.2; on later iterations fixes check failures or review findings",
+          "cli": "codex",
+          "model": "gpt-6.2-sol",
           "effort": "high",
           "role": "roles/implementer.md",
           "output": "implementerReport",
@@ -75,8 +75,8 @@
         "type": "agent",
         "id": "commitPrep",
         "summary": "stages the change and writes the commit message",
-        "cli": "antigravity",
-        "model": "gemini-4-neon",
+        "cli": "codex",
+        "model": "gpt-6.2-sol",
         "effort": "low",
         "role": "roles/commit-prep.md",
         "session": "continue:implement",
