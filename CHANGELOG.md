@@ -2,6 +2,11 @@
 
 All notable changes to GitQuay are documented in this file.
 
+## [v0.1.0-qa.7] - 2026-12-10 (QA)
+
+- Keep branch trees stable and separate project settings (9c56141)
+- Switch the AIDE pipeline implementation runner (f1771d0)
+
 ## [v0.1.0-qa.6] - 2026-12-09 (QA)
 
 - Release v0.1.0-qa.6
